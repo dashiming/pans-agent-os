@@ -43,6 +43,7 @@
   let newHerdrSession = $state('');
   let newHerdrCwd = $state('');
   let editingAgent = $state(null);
+  let mapPanelOpen = $state(null);
   let editName = $state('');
   let editKind = $state('echo');
   let editSessionAgent = $state('pi');
@@ -157,7 +158,6 @@
     const s = stats || {};
     return [
       { label: '待审批', value: Number(s.pending_approvals || 0), color: '#d29922' },
-      { label: '记忆', value: Number(s.memories || 0), color: '#a371f7' },
       { label: '工具调用', value: Number(s.tool_calls || 0), color: '#39c5cf' },
       { label: '产物', value: Number(s.artifacts || 0), color: '#58a6ff' },
       { label: 'Agent 连线', value: Number(s.agent_links || 0), color: '#3fb950' },
@@ -649,6 +649,7 @@
       }
       await api('/agents', { method: 'POST', body: JSON.stringify({ id: newAgentId.trim(), name: newAgentName.trim(), kind: newAgentKind, config, workspace: newHerdrCwd.trim(), session_key: newHerdrSession.trim() }) });
       newAgentId = ''; newAgentName = ''; newHerdrAgent = 'pi'; newHerdrSession = ''; newHerdrCwd = '';
+      mapPanelOpen = null;
       await Promise.all([loadAgents(), loadModels()]);
     } catch (e) { alert(e.message); }
   }
@@ -669,6 +670,22 @@
     editCwd = cfg.cwd || a.workspace || '';
     editEnabled = !!a.enabled;
   }
+  function openMapAdd() {
+    editingAgent = null;
+    mapPanelOpen = mapPanelOpen === 'add' ? null : 'add';
+  }
+  function openMapEdit(a) {
+    startEditAgent(a);
+    mapPanelOpen = 'edit';
+  }
+  async function submitNewAgent() {
+    await registerAgent();
+    mapPanelOpen = null;
+  }
+  function closeMapPanel() {
+    mapPanelOpen = null;
+    editingAgent = null;
+  }
   async function saveAgentEdit(id) {
     try {
       const payload = { name: editName.trim(), kind: editKind, enabled: editEnabled };
@@ -682,6 +699,7 @@
       }
       await api('/agents/' + id, { method: 'PATCH', body: JSON.stringify(payload) });
       editingAgent = null;
+      mapPanelOpen = null;
       await Promise.all([loadAgents(), loadLinks(), loadModels()]);
     } catch (e) { alert(e.message); }
   }
@@ -1597,7 +1615,65 @@
 {:else}
   <div class="console-view">
     <section class="map-card">
-      <h2>Agent 协调地图 <span class="muted map-sub">· 点击节点拉出虚线再点目标 Agent，或拖节点到目标上连线；点击连线取消；拖到空白处调整布局</span></h2>
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <h2>Agent 协调地图 <span class="muted map-sub">· 点击节点拉出虚线再点目标 Agent，或拖节点到目标上连线；点击连线取消；拖到空白处调整布局</span></h2>
+        <button class="ghost mini" onclick={openMapAdd} title="在地图中新增 Agent">＋ 新增 Agent</button>
+      </div>
+      {#if mapPanelOpen}
+        <div class="map-agent-panel">
+          {#if mapPanelOpen === 'add'}
+            <div class="muted" style="font-size:11px;margin-bottom:6px">新增 Agent</div>
+            <div class="row" style="flex-wrap:wrap;gap:6px">
+              <input bind:value={newAgentId} placeholder="id（小写）" style="width:90px" />
+              <input bind:value={newAgentName} placeholder="名称" style="flex:1;min-width:110px" />
+              <select bind:value={newAgentKind}>
+                <option value="echo">测试回声 (echo)</option>
+                <option value="hermes">Hermes Agent</option>
+                <option value="pi">Pi（直接任务）</option>
+                <option value="session">Still Agent</option>
+              </select>
+              <button onclick={submitNewAgent}>添加</button>
+              <button class="ghost" onclick={closeMapPanel}>取消</button>
+            </div>
+            {#if newAgentKind === 'session' || newAgentKind === 'herdr'}
+              <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">
+                <input bind:value={newHerdrAgent} list="harness-list" placeholder="终端 Agent（pi/codex/claude）" style="width:200px" />
+                <input bind:value={newHerdrSession} placeholder="session（可选）" style="width:110px" />
+                <input bind:value={newHerdrCwd} placeholder="工作目录 cwd（可选）" style="flex:1;min-width:130px" />
+              </div>
+            {/if}
+            <datalist id="harness-list"><option value="pi"></option><option value="codex"></option><option value="claude"></option></datalist>
+          {:else if mapPanelOpen === 'edit'}
+            {@const ea = (agents || []).find((a) => a.id === editingAgent)}
+            {#if ea}
+              <div class="muted" style="font-size:11px;margin-bottom:6px">编辑 Agent <b>{ea.id}</b></div>
+              <div class="row" style="flex-wrap:wrap;gap:6px">
+                <input value={ea.id} disabled style="width:90px" title="id 不可改" />
+                <input bind:value={editName} placeholder="名称" style="flex:1;min-width:110px" />
+                <select bind:value={editKind}>
+                  <option value="echo">测试回声 (echo)</option>
+                  <option value="hermes">Hermes Agent</option>
+                  <option value="pi">Pi（直接任务）</option>
+                  <option value="session">Still Agent</option>
+                </select>
+                <label class="muted" style="font-size:11px"><input type="checkbox" bind:checked={editEnabled} /> 启用</label>
+              </div>
+              {#if editKind === 'session' || editKind === 'herdr'}
+                <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">
+                  <input bind:value={editSessionAgent} list="harness-list" placeholder="终端 Agent（pi/codex/claude）" style="width:200px" />
+                  <input bind:value={editSession} placeholder="session（可选）" style="width:110px" />
+                  <input bind:value={editCwd} placeholder="工作目录 cwd（可选）" style="flex:1;min-width:130px" />
+                </div>
+              {/if}
+              <div class="row" style="margin-top:8px;gap:6px">
+                <button onclick={() => saveAgentEdit(ea.id)}>保存</button>
+                <button class="ghost" onclick={closeMapPanel}>取消</button>
+              </div>
+              <datalist id="harness-list"><option value="pi"></option><option value="codex"></option><option value="claude"></option></datalist>
+            {/if}
+          {/if}
+        </div>
+      {/if}
       {#if pendingFrom}
         <div class="connect-banner">
           连线中：<b>{pendingFrom}</b>{#if connectTarget} → <b>{connectTarget}</b>{/if} · 点击目标 Agent 完成，点击空白或按 Esc 取消
@@ -1667,7 +1743,10 @@
               {#if a.workspace}<div class="node-ws muted" title={a.workspace}>{a.workspace.split('/').pop() || a.workspace}</div>{/if}
               {#if a.model_name}<div class="node-ws muted" title={'已分配模型: ' + a.model_name}>模型 {a.model_name}</div>{/if}
               <div class="agent-actions">
-                <button class="mini" onclick={(e) => { e.stopPropagation(); dispatchTo(a); }}>派任务</button>
+                <button class="mini" onclick={(e) => { e.stopPropagation(); dispatchTo(a); }} title="在对话框中派任务">派任务</button>
+                <button class="ghost mini" onclick={(e) => { e.stopPropagation(); openMapEdit(a); }} title="编辑 Agent">编辑</button>
+                <button class="ghost mini" onclick={(e) => { e.stopPropagation(); toggleAgent(a.id, !a.enabled); }} title={a.enabled ? '停用' : '启用'}>{a.enabled ? '停' : '启'}</button>
+                <button class="ghost mini" onclick={(e) => { e.stopPropagation(); deleteAgent(a.id); }} title="删除 Agent">删</button>
               </div>
             </div>
           </div>
@@ -1816,157 +1895,5 @@
           {/if}
         </section>
       </div>
-
-      <section class="chart-card">
-        <h2>任务列表</h2>
-        {#if allTasks.length === 0}
-          <span class="muted">暂无任务</span>
-        {:else}
-          <div class="bars">
-            {#each allTasks.slice(0, 20) as tk (tk.id)}
-              <button class="task-bar-row" onclick={() => { openTask(tk.id); }} title={tk.prompt}>
-                <span class="pill status-{tk.status}">{tk.status}</span>
-                <span class="task-bar-label">{tk.prompt.slice(0, 60)}</span>
-                <span class="hbar-track"><span class="hbar-fill" style="width:{tk.status === 'completed' ? 100 : tk.status === 'failed' ? 100 : tk.status === 'running' ? 72 : tk.status === 'queued' ? 35 : 55}%;background:{tk.status === 'completed' ? '#3fb950' : tk.status === 'failed' ? '#f85149' : tk.status === 'running' ? '#58a6ff' : tk.status === 'queued' ? '#d29922' : '#a371f7'}"></span></span>
-                <span class="muted task-bar-agent">{tk.agent_id}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </section>
-
-      <div class="chart-grid">
-        <section class="chart-card">
-          <h2>Agent Manager <span class="muted" style="font-size:10px;font-weight:400">· 全部注册 Agent（含暂无对话）</span></h2>
-          {#each agents as a (a.id)}
-            <div class="agent-mgr-row">
-              <div class="row" style="justify-content:space-between;margin-bottom:6px">
-                <span><span class="pill">{a.id}</span> <span class="muted">{a.name} · {kindLabel(a.kind)}{#if a.host} · 🖥 {a.host}{/if}</span> <span class="pill {statusClass(a)}">{statusLabel(a)}</span> <span class="pill" class:ok-conv={(conversationCounts[a.id] || 0) > 0} title="该 Agent 的对话数">💬 {conversationCounts[a.id] || 0}</span></span>
-                <span class="row" style="gap:5px">
-                  <button class="ghost mini" onclick={() => startEditAgent(a)}>编辑</button>
-                  <button class="ghost mini" onclick={() => toggleAgent(a.id, !a.enabled)}>{a.enabled ? '停用' : '启用'}</button>
-                  <button class="ghost mini" onclick={() => deleteAgent(a.id)}>删除</button>
-                </span>
-              </div>
-              {#if editingAgent === a.id}
-                <div class="agent-edit-box">
-                  <div class="row" style="flex-wrap:wrap;gap:6px">
-                    <input value={a.id} disabled style="width:100px" title="id 不可改" />
-                    <input bind:value={editName} placeholder="名称" style="flex:1;min-width:100px" />
-                    <select bind:value={editKind}>
-                      <option value="echo">测试回声 (echo)</option>
-                      <option value="hermes">Hermes Agent</option>
-                      <option value="pi">Pi（直接任务）</option>
-                      <option value="session">Still Agent</option>
-                    </select>
-                    <label class="muted" style="font-size:11px"><input type="checkbox" bind:checked={editEnabled} /> 启用</label>
-                  </div>
-                  {#if editKind === 'session' || editKind === 'herdr'}
-                    <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px">
-                      <input bind:value={editSessionAgent} list="harness-list" placeholder="终端 Agent（pi/codex/claude）" style="width:195px" />
-                      <input bind:value={editSession} placeholder="session（可选）" style="width:110px" />
-                      <input bind:value={editCwd} placeholder="工作目录 cwd（可选）" style="flex:1;min-width:120px" />
-                    </div>
-                  {/if}
-                  <div class="row" style="margin-top:8px;gap:6px">
-                    <button onclick={() => saveAgentEdit(a.id)}>保存</button>
-                    <button class="ghost" onclick={() => editingAgent = null}>取消</button>
-                  </div>
-                </div>
-              {/if}
-            </div>
-          {/each}
-          <div class="agent-add-box">
-            <div class="muted" style="font-size:11px;margin-bottom:6px">新增 Agent</div>
-            <div class="row" style="flex-wrap:wrap;gap:6px">
-              <input bind:value={newAgentId} placeholder="id（小写）" style="width:80px" />
-              <input bind:value={newAgentName} placeholder="名称" style="flex:1;min-width:90px" />
-              <select bind:value={newAgentKind}>
-                <option value="echo">测试回声 (echo)</option>
-                <option value="hermes">Hermes Agent</option>
-                <option value="pi">Pi（直接任务）</option>
-                <option value="session">Still Agent</option>
-              </select>
-              <button class="ghost" onclick={registerAgent}>添加</button>
-            </div>
-            {#if newAgentKind === 'session' || newAgentKind === 'herdr'}
-              <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">
-                <input bind:value={newHerdrAgent} list="harness-list" placeholder="终端 Agent（pi/codex/claude）" style="width:195px" />
-                <input bind:value={newHerdrSession} placeholder="session（可选）" style="width:110px" />
-                <input bind:value={newHerdrCwd} placeholder="工作目录 cwd（可选）" style="flex:1;min-width:120px" />
-              </div>
-            {/if}
-            <datalist id="harness-list"><option value="pi"></option><option value="codex"></option><option value="claude"></option></datalist>
-          </div>
-        </section>
-
-        <section class="chart-card">
-          <h2>审批中心</h2>
-          {#if pendingApprovals.length === 0}
-            <span class="muted">暂无待审批</span>
-          {:else}
-            <div class="row" style="gap:12px;align-items:center;margin-bottom:8px">
-              <svg viewBox="0 0 100 100" width="76" height="76">
-                <circle cx="50" cy="50" r="38" fill="none" stroke="#1c2a38" stroke-width="9" />
-                <circle cx="50" cy="50" r="38" fill="none" stroke="#d29922" stroke-width="9" stroke-dasharray={`${APPROVAL_C} ${APPROVAL_C}`} transform="rotate(-90 50 50)" />
-                <text x="50" y="57" text-anchor="middle" fill="#e6edf3" font-size="19" font-weight="700">{pendingApprovals.length}</text>
-              </svg>
-              <span class="muted">条待处理审批</span>
-            </div>
-            {#each pendingApprovals as a (a.id)}
-              <div class="event">
-                <div><span class="pill">{a.kind}</span> <span class="muted">{a.id}</span></div>
-                <pre>{JSON.stringify(a.payload, null, 2)}</pre>
-                <div class="row" style="margin-top:6px">
-                  <button onclick={() => decide(a.id, 'approve')}>批准</button>
-                  <button class="warn" onclick={() => decide(a.id, 'deny')}>拒绝</button>
-                </div>
-              </div>
-            {/each}
-          {/if}
-        </section>
-
-        <section class="chart-card">
-          <h2>记忆</h2>
-          <div class="row">
-            <input bind:value={memQuery} placeholder="搜索记忆…" onkeydown={(e) => e.key === 'Enter' && searchMemories()} />
-            <button class="ghost" onclick={searchMemories}>搜索</button>
-          </div>
-          <div style="margin-top:8px">
-            {#if memResults.length === 0}
-              <span class="muted">暂无搜索结果</span>
-            {:else}
-              {#each memResults as m (m.id || m.content)}
-                <div class="event"><pre>{m.content}</pre></div>
-              {/each}
-            {/if}
-          </div>
-        </section>
-      </div>
-
-      <div class="grid">
-      <div>
-        <section>
-          <h2>任务详情 <span class="muted">{selected || ''}</span></h2>
-          {#if !taskDetail}
-            <div class="muted">选择一个任务</div>
-          {:else}
-            <div>
-              <span class="pill">{taskDetail.status}</span> · agent={taskDetail.agent_id} · run={taskDetail.run_id || '-'}
-              <pre>{taskDetail.result || taskDetail.error || ''}</pre>
-            </div>
-            <div style="margin-top:10px">
-              {#each taskEvents as e (e.seq)}
-                <div class="event">
-                  <div class="muted">#{e.seq} · {e.actor} · {e.kind}</div>
-                  <pre>{JSON.stringify(e.payload, null, 2)}</pre>
-                </div>
-              {/each}
-            </div>
-            <div style="margin-top:10px"><button class="ghost" onclick={cancelTask}>取消任务</button></div>
-          {/if}
-        </section>
-      </div>
-    </div>
   </div>
 {/if}
