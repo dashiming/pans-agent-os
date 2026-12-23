@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -16,6 +16,187 @@ fn truncate(s: &str, n: usize) -> String {
     } else {
         s.to_string()
     }
+}
+
+
+fn host_from_url(base_url: &str) -> String {
+    let rest = base_url
+        .split_once("://")
+        .map(|x| x.1)
+        .unwrap_or(base_url);
+    let hostport = rest.split('/').next().unwrap_or(rest);
+    // IPv6 not expected in LAN scans; handle [::1]:port minimally
+    if let Some(stripped) = hostport.strip_prefix('[') {
+        return stripped.split(']').next().unwrap_or("").to_string();
+    }
+    hostport.split(':').next().unwrap_or("").to_string()
+}
+
+fn local_ipv4s() -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let Ok(txt) = std::process::Command::new("ifconfig").output() {
+        let s = String::from_utf8_lossy(&txt.stdout);
+        for line in s.lines() {
+            let l = line.trim();
+            if !l.starts_with("inet ") {
+                continue;
+            }
+            if let Some(ip) = l.split_whitespace().nth(1) {
+                out.insert(ip.split('/').next().unwrap_or(ip).to_string());
+            }
+        }
+    }
+    if let Ok(txt) = std::process::Command::new("ip").args(["-4", "-o", "addr"]).output() {
+        let s = String::from_utf8_lossy(&txt.stdout);
+        for tok in s.split_whitespace() {
+            if let Some((ip, _)) = tok.split_once('/') {
+                if ip.parse::<Ipv4Addr>().is_ok() {
+                    out.insert(ip.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn tailscale_hostname_for(ip: &str) -> Option<String> {
+    let candidates = [
+        "tailscale".to_string(),
+        "/usr/local/bin/tailscale".to_string(),
+        "/usr/bin/tailscale".to_string(),
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale".to_string(),
+    ];
+    for bin in candidates {
+        let Ok(out) = std::process::Command::new(&bin)
+            .args(["status", "--json"])
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
+            continue;
+        };
+        let mut entries: Vec<&Value> = Vec::new();
+        if let Some(s) = v.get("Self") {
+            entries.push(s);
+        }
+        if let Some(obj) = v.get("Peer").and_then(|p| p.as_object()) {
+            for peer in obj.values() {
+                entries.push(peer);
+            }
+        }
+        for entry in entries {
+            let mut ips: Vec<String> = Vec::new();
+            if let Some(arr) = entry.get("TailscaleIPs").and_then(|x| x.as_array()) {
+                for x in arr {
+                    if let Some(s) = x.as_str() {
+                        ips.push(s.to_string());
+                    }
+                }
+            }
+            for key in ["CurAddr", "Addr"] {
+                if let Some(s) = entry.get(key).and_then(|x| x.as_str()) {
+                    let ip_only = s.split(':').next().unwrap_or(s);
+                    ips.push(ip_only.to_string());
+                }
+            }
+            if ips.iter().any(|x| x == ip) {
+                let hn = entry
+                    .get("HostName")
+                    .and_then(|x| x.as_str())
+                    .or_else(|| entry.get("DNSName").and_then(|x| x.as_str()))
+                    .unwrap_or("");
+                if !hn.trim().is_empty() {
+                    return Some(hn.trim().trim_end_matches('.').to_string());
+                }
+            }
+        }
+        return None;
+    }
+    None
+}
+
+fn reverse_dns_name(ip: &str) -> Option<String> {
+    if ip.parse::<Ipv4Addr>().is_err() {
+        return None;
+    }
+    let try_cmds: Vec<(&str, Vec<String>)> = vec![
+        ("/usr/bin/dig", vec!["+short".into(), "-x".into(), ip.into()]),
+        ("/usr/bin/host", vec![ip.into()]),
+        ("/usr/bin/getent", vec!["hosts".into(), ip.into()]),
+    ];
+    for (bin, args) in try_cmds {
+        let Ok(out) = std::process::Command::new(bin).args(&args).output() else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let l = line.trim();
+            if l.is_empty() || l.contains("in-addr.arpa") {
+                continue;
+            }
+            let candidate = if let Some(idx) = l.to_ascii_lowercase().find("pointer ") {
+                l[idx + 8..].trim().split_whitespace().next().unwrap_or("")
+            } else {
+                l.split_whitespace().next().unwrap_or("")
+            };
+            let h = candidate.trim_end_matches('.').to_string();
+            if !h.is_empty() && h != ip {
+                return Some(h);
+            }
+        }
+    }
+    None
+}
+
+fn friendly_machine(raw: &str, fallback_node: &str) -> String {
+    let host = raw.trim().trim_end_matches('.').split('.').next().unwrap_or("").trim();
+    if host.is_empty() {
+        return fallback_node.to_string();
+    }
+    let lower = host.to_lowercase();
+    if lower.contains("spark") {
+        return "DGX Spark".to_string();
+    }
+    if lower.contains("macbook") {
+        return "Mac M5".to_string();
+    }
+    if lower.contains("mac-mini") || lower.contains("macmin") || lower.contains("hiscene") {
+        return "Mac mini".to_string();
+    }
+    host.to_string()
+}
+
+/// Auto-detect a human machine label for a model server host.
+/// Priority: explicit MODEL_MACHINE_LABELS map -> local machine -> Tailscale peer names -> reverse DNS.
+pub fn resolve_machine_label(state: &AppState, host: &str) -> String {
+    let h = host.trim();
+    if h.is_empty() {
+        return String::new();
+    }
+    for pair in std::env::var("MODEL_MACHINE_LABELS").unwrap_or_default().split(',') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k.trim() == h && !v.trim().is_empty() {
+                return v.trim().to_string();
+            }
+        }
+    }
+    if h == "127.0.0.1" || h == "localhost" || h == "::1" || local_ipv4s().contains(h) {
+        return state.cfg.node_name.clone();
+    }
+    if let Some(hn) = tailscale_hostname_for(h) {
+        return friendly_machine(&hn, &state.cfg.node_name);
+    }
+    if let Some(hn) = reverse_dns_name(h) {
+        return friendly_machine(&hn, &state.cfg.node_name);
+    }
+    String::new()
 }
 
 /// Normalize an endpoint URL: trim whitespace/trailing slash, keep `/v1` if the user included it.
@@ -237,12 +418,12 @@ async fn probe_http(
 
 /// Probe all saved endpoints and update their status/models/active counts.
 pub async fn refresh_all(state: &AppState) -> anyhow::Result<()> {
-    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT id, base_url, api_key FROM pans_model_endpoints ORDER BY created_at",
+    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id, base_url, api_key, machine FROM pans_model_endpoints ORDER BY created_at",
     )
     .fetch_all(&state.pool)
     .await?;
-    for (id, base_url, api_key) in rows {
+    for (id, base_url, api_key, machine) in rows {
         let started = std::time::Instant::now();
         match probe_http(&state.http, &base_url, &api_key).await {
             Some(p) => {
@@ -259,6 +440,18 @@ pub async fn refresh_all(state: &AppState) -> anyhow::Result<()> {
                 .bind(p.active_requests)
                 .execute(&state.pool)
                 .await?;
+                if machine.trim().is_empty() {
+                    let label = resolve_machine_label(state, &host_from_url(&base_url));
+                    if !label.is_empty() {
+                        let _ = sqlx::query(
+                            "UPDATE pans_model_endpoints SET machine = $2 WHERE id = $1 AND machine = ''",
+                        )
+                        .bind(id)
+                        .bind(label)
+                        .execute(&state.pool)
+                        .await;
+                    }
+                }
             }
             None => {
                 sqlx::query(
@@ -505,17 +698,19 @@ async fn upsert_and_probe(
     };
     let ms = started.elapsed().as_millis() as i32;
     let id = explicit_id.unwrap_or_else(Uuid::new_v4);
+    let detected_machine = resolve_machine_label(state, &host_from_url(base_url));
     let row: Uuid = sqlx::query_scalar(
         "INSERT INTO pans_model_endpoints \
-         (id, name, base_url, api_key, protocol, source, status, latency_ms, models, active_requests, last_seen) \
-         VALUES ($1,$2,$3,$4,$5,$6,'online',$7,$8,$9,now()) \
+         (id, name, base_url, api_key, protocol, source, status, latency_ms, models, active_requests, last_seen, machine) \
+         VALUES ($1,$2,$3,$4,$5,$6,'online',$7,$8,$9,now(),$10) \
          ON CONFLICT (base_url) DO UPDATE SET \
            status='online', latency_ms=EXCLUDED.latency_ms, models=EXCLUDED.models, \
            protocol=EXCLUDED.protocol, active_requests=EXCLUDED.active_requests, \
            last_seen=now(), last_error=NULL, updated_at=now(), \
            source=CASE WHEN pans_model_endpoints.source='manual' THEN 'manual' ELSE EXCLUDED.source END, \
            name=CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE pans_model_endpoints.name END, \
-           api_key=CASE WHEN EXCLUDED.api_key <> '' THEN EXCLUDED.api_key ELSE pans_model_endpoints.api_key END \
+           api_key=CASE WHEN EXCLUDED.api_key <> '' THEN EXCLUDED.api_key ELSE pans_model_endpoints.api_key END, \
+           machine=CASE WHEN pans_model_endpoints.machine = '' THEN EXCLUDED.machine ELSE pans_model_endpoints.machine END \
          RETURNING id",
     )
     .bind(id)
@@ -527,6 +722,7 @@ async fn upsert_and_probe(
     .bind(ms)
     .bind(&p.models)
     .bind(p.active_requests)
+    .bind(&detected_machine)
     .fetch_one(&state.pool)
     .await?;
     Ok(Some(row))

@@ -72,7 +72,9 @@ Model adapter — LAN-discovered LLM endpoints/models, active calls, and model a
   `MAX_CHAIN_DEPTH` (default 3) stops cycles. Each hop is audited/approvable on its own.
 - **Model adapter (大模型 tab)**: scan the LAN (`POST /pans/api/models/scan`: local `/24` + `MODEL_SCAN_HOSTS`
   + `MODEL_SCAN_PORTS`) for OpenAI-compatible `/v1/models` and Ollama servers, keep a registry in
-  `pans_model_endpoints`, show online/offline, latency, machine label (editable via
+  `pans_model_endpoints`, show online/offline, latency, **auto-detected machine label** (local IP →
+  `PANS_NODE_NAME`, Tailscale peer hostname via `tailscale status --json` including its `CurAddr` LAN
+  IP, reverse DNS fallback; `MODEL_MACHINE_LABELS=ip=label,...` override; editable via
   `PATCH /pans/api/models/endpoints/{id}`), model ids + context length, server-reported active
   requests (`/metrics`, `/slots`) and a live **正在调用** panel listing machine + address, model,
   agent + its host (`PANS_NODE_NAME`), status and prompt per active kernel task; add/remove manual
@@ -150,6 +152,7 @@ PANS_MCP_TOKEN=pans-dev-mcp-token \
 | `MODEL_SCAN_SUBNETS` | auto local `/24` | CIDR list for LAN scan (defaults from local IPv4 /24) |
 | `MODEL_SCAN_PORTS` | common list | comma-separated ports scanned (3425,8000,8080-8083,11434,64187,...) |
 | `PANS_NODE_NAME` | hostname | machine label shown on agents (`Mac M5`, `DGX Spark`) |
+| `MODEL_MACHINE_LABELS` | — | optional `ip=label,...` overrides for model endpoint machine auto-detection |
 
 ## API quick reference
 

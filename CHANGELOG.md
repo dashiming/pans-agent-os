@@ -36,8 +36,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   assignments are recorded for orchestration/stats.
 - **Model machine labels & live call details**: `pans_agent_profiles.host` (`PANS_NODE_NAME`: `Mac M5`,
   `DGX Spark`) shown on map cards, Dashboard, Agent Manager and model-assignment rows;
-  `pans_model_endpoints.machine` (editable via `PATCH /pans/api/models/endpoints/{id}`, UI
-  “标注机器”); new “正在调用（实时）” panel in 大模型 tab lists machine + address, model, agent@host,
+  machine labels are also auto-detected for model endpoints (local IP → node name, Tailscale peer
+  hostname incl. `CurAddr` LAN IP with `spark`→`DGX Spark` normalization, reverse DNS fallback,
+  `MODEL_MACHINE_LABELS` override) and remain editable via `PATCH /pans/api/models/endpoints/{id}`
+  (UI “标注机器”); new “正在调用（实时）” panel in 大模型 tab lists machine + address, model, agent@host,
   status and prompt for every active kernel task calling a model, plus server-reported active
   requests for external callers.
 - **Agent runtime state**: `status` (idle/working/blocked/error), `current_task_id`, `last_heartbeat`,
