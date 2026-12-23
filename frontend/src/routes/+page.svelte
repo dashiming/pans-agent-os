@@ -337,6 +337,12 @@
   function agentIcon(kind) {
     return ({ echo: 'E', native: 'E', hermes: 'H', pi: 'π', herdr: '◉', session: '◉' })[kind] || 'AI';
   }
+  function agentColor(id) {
+    const palette = ['#58a6ff', '#3fb950', '#d29922', '#a371f7', '#f778ba', '#39c5cf'];
+    let h = 0;
+    for (const ch of String(id || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return palette[h % palette.length];
+  }
   function kindLabel(kind) {
     return ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: 'Still Agent', herdr: 'Still Agent' })[kind] || kind;
   }
@@ -922,7 +928,7 @@
       </div>
       <div class="sidebar-scroll">
         {#each agentConversations as g (g.agent.id)}
-          <div class="conv-group">
+          <div class="conv-group" style="--accent: {agentColor(g.agent.id)}">
             <div class="conv-agent" role="button" tabindex="0" aria-expanded={!collapsedAgents[g.agent.id]} onclick={() => toggleAgentCollapse(g.agent.id)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAgentCollapse(g.agent.id); } }} title="点击展开/收起对话">
               <span class="conv-chevron">{collapsedAgents[g.agent.id] ? '▸' : '▾'}</span>
               <span class="agent-icon sm kind-{g.agent.kind}">{agentIcon(g.agent.kind)}</span>
