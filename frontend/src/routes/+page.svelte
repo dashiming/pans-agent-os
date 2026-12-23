@@ -1001,13 +1001,13 @@
   <h1>Pans Agent OS</h1>
   <div class="tabs">
     <button class:active={tab === 'chat'} onclick={() => switchTab('chat')}>对话</button>
+    <button class:active={tab === 'console'} onclick={() => switchTab('console')}>
+      控制台{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
+    </button>
     <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>Dashboard</button>
     <button class:active={tab === 'models'} onclick={() => switchTab('models')}>大模型</button>
     <button class:active={tab === 'plugins'} onclick={() => switchTab('plugins')}>Plugins</button>
     <button class:active={tab === 'memory'} onclick={() => switchTab('memory')}>记忆</button>
-    <button class:active={tab === 'console'} onclick={() => switchTab('console')}>
-      控制台{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
-    </button>
   </div>
 </header>
 
