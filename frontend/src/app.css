@@ -177,3 +177,38 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .agent-edit-box { margin-top: 6px; padding: 8px; border: 1px dashed #2a4a66; border-radius: 8px; background: #0b1219; }
 .agent-add-box { margin-top: 10px; padding: 8px; border: 1px solid #1a2531; border-radius: 8px; background: #0b1219; }
 .ghost.mini { padding: 3px 8px; font-size: 11px; }
+
+/* Dashboard visual charts */
+.mem-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 12px; margin-top: 10px; }
+.mem-card { border: 1px solid #1c2733; border-radius: 12px; background: #0d141c; padding: 12px; }
+.mem-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.mem-body { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.mem-ring { flex: 0 0 auto; }
+.mem-spark { flex: 1; min-width: 210px; }
+.spark-svg { width: 100%; height: 92px; display: block; margin-top: 4px; background: #0a1017; border: 1px solid #16202b; border-radius: 7px; }
+.mem-offline { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+.chart-card { border: 1px solid #1c2733; border-radius: 12px; background: #0d141c; padding: 12px; }
+.chart-card h2 { margin: 0 0 8px; font-size: 13px; }
+.chart-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.chart-donut { width: 128px; height: 128px; flex: 0 0 auto; }
+.chart-legend { flex: 1; min-width: 140px; display: flex; flex-direction: column; gap: 6px; }
+.legend-row { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.legend-dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+.legend-label { flex: 1; color: #c9d4df; }
+.legend-val { font-weight: 700; color: #e6edf3; }
+.bars { display: flex; flex-direction: column; gap: 8px; }
+.bar-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.bar-label { width: 76px; flex: 0 0 auto; color: #c9d4df; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-val { width: 34px; text-align: right; flex: 0 0 auto; }
+.hbar-track { flex: 1; height: 10px; border-radius: 6px; background: #16212c; overflow: hidden; }
+.hbar-fill { height: 100%; border-radius: 6px; transition: width .35s ease; }
+.agent-dots { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.agent-dot { background: #0b1219; border: 1px solid #1c2733; border-radius: 9px; padding: 5px 7px; display: flex; flex-direction: column; align-items: center; gap: 3px; color: inherit; cursor: pointer; min-width: 62px; }
+.agent-dot:hover { border-color: #2f4f6b; }
+.agent-dot-ring { width: 26px; height: 26px; border-radius: 50%; border: 2px solid #3fb950; display: flex; align-items: center; justify-content: center; font-size: 12px; }
+.agent-dot-name { font-size: 10px; color: #c9d4df; }
+.agent-dot-bar { width: 100%; height: 4px; border-radius: 3px; background: #16212c; overflow: hidden; display: block; }
+.agent-dot-bar > span { display: block; height: 100%; border-radius: 3px; }
+.health-rings { display: flex; flex-wrap: wrap; gap: 12px; }
+.health-ring-card { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 92px; padding: 6px; border: 1px solid #1a2531; border-radius: 10px; background: #0b1219; }

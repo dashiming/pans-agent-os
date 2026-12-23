@@ -80,6 +80,11 @@ Model adapter — LAN-discovered LLM endpoints/models, active calls, and model a
   into normal downstream tasks (`parent_task_id`, `chain_depth`, `source_link_id`) carrying the
   upstream result + label; background dispatcher starts queued hops within `MAX_ACTIVE_TASKS`;
   `MAX_CHAIN_DEPTH` (default 3) stops cycles. Each hop is audited/approvable on its own.
+- **Dashboard visual charts + host memory monitor**: Dashboard is all SVG charts — per-host live
+  memory rings + 15-minute history sparklines (local node via sysctl/vm_stat or `/proc/meminfo`,
+  remote hosts over SSH via `HOST_MONITORS=Name=user@host,...`; sampled every 3s, 300-point ring;
+  `GET /pans/api/hosts/memory`), task-status donut, agent-status donut + clickable agent tiles,
+  key-metrics bars, model-service donut/bars, recent-tasks-by-agent bars, and health rings.
 - **Model adapter (大模型 tab)**: scan the LAN (`POST /pans/api/models/scan`: local `/24` + `MODEL_SCAN_HOSTS`
   + `MODEL_SCAN_PORTS`) for OpenAI-compatible `/v1/models` and Ollama servers, keep a registry in
   `pans_model_endpoints`, show online/offline, latency, **auto-detected machine label** (local IP →
@@ -162,6 +167,7 @@ PANS_MCP_TOKEN=pans-dev-mcp-token \
 | `MODEL_SCAN_SUBNETS` | auto local `/24` | CIDR list for LAN scan (defaults from local IPv4 /24) |
 | `MODEL_SCAN_PORTS` | common list | comma-separated ports scanned (3425,8000,8080-8083,11434,64187,...) |
 | `PANS_NODE_NAME` | hostname | machine label shown on agents (`Mac M5`, `DGX Spark`) |
+| `HOST_MONITORS` | — | Dashboard SSH memory targets: `Name=user@host,Name2=user@host2` (e.g. `DGX Spark=dashi@100.82.102.7`) |
 | `MODEL_MACHINE_LABELS` | — | optional `ip=label,...` overrides for model endpoint machine auto-detection |
 
 ## API quick reference
@@ -197,6 +203,7 @@ POST /pans/api/agents/{id}/model    { "endpoint_id": "..."|null, "model": "..." 
 GET  /pans/api/still                Still Agent core status (core/latest version, path, update flags)
 POST /pans/api/still/check          check upstream latest release manifest
 POST /pans/api/still/update         download + sha256 verify + atomically replace core binary
+GET  /pans/api/hosts/memory         per-host memory usage + 15-min history (Dashboard charts)
 POST /pans/mcp                    MCP JSON-RPC (initialize, tools/list, tools/call) — Bearer PANS_MCP_TOKEN
 ```
 

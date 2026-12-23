@@ -441,6 +441,10 @@ pub async fn delete_agent(
     Ok(Json(json!({"deleted": id, "soft": soft})).into_response())
 }
 
+pub async fn host_memory(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(state.host_monitor.snapshot().await))
+}
+
 pub async fn still_core_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(state.still.status().await))
 }

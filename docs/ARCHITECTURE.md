@@ -156,3 +156,9 @@ Still Agent 适配器细节：派发前检查目标核心 agent 必须 `idle/don
 ## 10. Phase 1 明确未包含
 
 Qdrant/独立向量库 · HNSW/IVF 索引 · Redis/队列 · S3 · 多租户/RBAC · 多活跃任务并发调度 · 工作区文档 RAG 分块 · 代码语义检索（`code_search` 仍为字面匹配）· 语义检索相似度阈值与重排。
+
+### 9.1 主机内存监控与 Dashboard 图表
+
+- `hosts.rs::HostMonitor`：本地节点（`PANS_NODE_NAME`）用便携 shell 探测（Linux 读 `/proc/meminfo`，macOS 读 `sysctl hw.memsize` + `vm_stat` + `vm.swapusage`），远端主机通过 SSH BatchMode 采样（`HOST_MONITORS=Name=user@host,...`，ConnectTimeout 4s）；每 3 秒并行采样一次，内存中保存 300 个历史点（约 15 分钟），`GET /pans/api/hosts/memory` 返回 `{name, online, total_bytes, used_bytes, available_bytes, swap_*, used_percent, history[]}`。
+- Dashboard（`frontend/src/routes/+page.svelte`）全部改为 SVG 可视化：每台主机内存环 + 15 分钟面积/折线图 + swap 进度条；任务状态环图；Agent 状态环图 + 可点击 Agent 磁贴（状态环/状态条）；关键指标横向条形图；模型服务环图 + 条形图；最近任务按 Agent 条形图；运行健康环图。
+- 运行时：Mac `HOST_MONITORS="DGX Spark=dashi@100.82.102.7"`；Spark `.env` 可配置反向监视 Mac（若 SSH 可达）。

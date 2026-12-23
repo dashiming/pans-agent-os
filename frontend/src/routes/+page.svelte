@@ -60,6 +60,7 @@
   let stillInfo = $state(null);
   let stillBusy = $state(false);
   let stillMsg = $state('');
+  let hostMem = $state({ hosts: [] });
   let positions = $state({});
   let mapEl = $state(null);
   let connectTarget = $state(null);
@@ -71,6 +72,78 @@
 
   let enabledAgents = $derived(agents.filter((a) => a.enabled));
   let chatDownstream = $derived(links.filter((l) => l.from_agent === chatAgent).map((l) => l.to_agent));
+  const CHART_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#f85149', '#a371f7', '#39c5cf', '#f0883e', '#db61a2'];
+  function donutSegments(items) {
+    const list = (items || []).filter((i) => Number(i.value) > 0);
+    const total = list.reduce((s, i) => s + Number(i.value || 0), 0);
+    const C = 2 * Math.PI * 44;
+    let acc = 0;
+    return list.map((it, idx) => {
+      const frac = total > 0 ? Number(it.value) / total : 0;
+      const len = frac * C;
+      const seg = { label: it.label, value: Number(it.value), color: CHART_COLORS[idx % CHART_COLORS.length], len, offset: -acc * C, pct: total > 0 ? Math.round(frac * 100) : 0 };
+      acc += frac;
+      return seg;
+    });
+  }
+  function fmtBytes(n) {
+    const v = Number(n || 0);
+    if (v >= 1024 ** 4) return (v / 1024 ** 4).toFixed(2) + ' TB';
+    if (v >= 1024 ** 3) return (v / 1024 ** 3).toFixed(1) + ' GB';
+    if (v >= 1024 ** 2) return (v / 1024 ** 2).toFixed(0) + ' MB';
+    return v + ' B';
+  }
+  function memColor(pct) { return pct >= 85 ? '#f85149' : pct >= 65 ? '#d29922' : '#3fb950'; }
+  function sparkPaths(host) {
+    const pts = host.history || [];
+    const w = 320, h = 92, pad = 4;
+    if (pts.length === 0) return { line: '', area: '' };
+    const n = pts.length;
+    const coords = pts.map((p, i) => {
+      const x = n === 1 ? w / 2 : (i / (n - 1)) * w;
+      const y = pad + (1 - Math.max(0, Math.min(100, Number(p.used_percent || 0))) / 100) * (h - pad * 2);
+      return [x, y];
+    });
+    let line = `M ${coords[0][0].toFixed(1)} ${coords[0][1].toFixed(1)}`;
+    for (let i = 1; i < coords.length; i++) line += ` L ${coords[i][0].toFixed(1)} ${coords[i][1].toFixed(1)}`;
+    const first = coords[0], last = coords[coords.length - 1];
+    const area = `${line} L ${last[0].toFixed(1)} ${h} L ${first[0].toFixed(1)} ${h} Z`;
+    return { line, area };
+  }
+  function fmtClock(ms) {
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+  }
+  let taskDonut = $derived(donutSegments(Object.entries(stats?.tasks_by_status || {}).map(([label, value]) => ({ label, value: Number(value) || 0 }))));
+  let agentStatusMap = $derived((() => { const m = {}; for (const a of agents || []) { const s = a.status || (a.enabled ? 'idle' : 'disabled'); m[s] = (m[s] || 0) + 1; } return m; })());
+  let agentDonut = $derived(donutSegments(Object.entries(agentStatusMap).map(([label, value]) => ({ label, value }))));
+  let metricBars = $derived((() => {
+    const s = stats || {};
+    return [
+      { label: '待审批', value: Number(s.pending_approvals || 0), color: '#d29922' },
+      { label: '记忆', value: Number(s.memories || 0), color: '#a371f7' },
+      { label: '工具调用', value: Number(s.tool_calls || 0), color: '#39c5cf' },
+      { label: '产物', value: Number(s.artifacts || 0), color: '#58a6ff' },
+      { label: 'Agent 连线', value: Number(s.agent_links || 0), color: '#3fb950' },
+    ];
+  })());
+  let metricMax = $derived(Math.max(1, ...metricBars.map((b) => b.value)));
+  let tasksByAgentBars = $derived((() => {
+    const m = {};
+    for (const tk of (allTasks || []).slice(0, 200)) m[tk.agent_id] = (m[tk.agent_id] || 0) + 1;
+    const arr = Object.entries(m).map(([label, value], i) => ({ label, value, color: CHART_COLORS[i % CHART_COLORS.length] })).sort((a, b) => b.value - a.value).slice(0, 8);
+    return arr;
+  })());
+  let tasksByAgentMax = $derived(Math.max(1, ...tasksByAgentBars.map((b) => b.value)));
+  let modelDonut = $derived(donutSegments([
+    { label: '在线', value: modelSummary.online },
+    { label: '离线', value: Math.max(0, modelSummary.endpoints - modelSummary.online) },
+  ]));
+  let healthRings = $derived([
+    { label: '内核', ok: health.status === 'ok', color: CHART_COLORS[0] },
+    { label: 'PostgreSQL', ok: !!health.db, color: CHART_COLORS[1] },
+    { label: 'Hermes', ok: !!health.hermes_configured, color: CHART_COLORS[4] },
+  ]);
   let activeCalls = $derived((modelsEndpoints || []).flatMap((ep) =>
     (ep.active_calls || []).map((c) => ({ ...c, ep }))
   ));
@@ -210,6 +283,10 @@
 
   async function loadLinks() {
     try { links = await api('/links'); } catch { /* ignore */ }
+  }
+
+  async function loadHostMemory() {
+    try { hostMem = await api('/hosts/memory'); } catch { /* ignore */ }
   }
 
   async function loadStill() {
@@ -641,7 +718,7 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadStill(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
+    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadStill(), loadHostMemory(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
     if (tab === 'console' || tab === 'dashboard') {
       await loadTasks();
       if (tab === 'console' && selected) await openTask(selected);
@@ -679,6 +756,7 @@
       loadStats();
       loadSessions();
       loadModels();
+      if (tab === 'dashboard') loadHostMemory();
       if (tab === 'console' || tab === 'dashboard') {
         loadTasks();
         loadArtifacts();
@@ -796,78 +874,206 @@
   <div class="console-view">
     <div class="dash">
       <section>
-        <h2>Dashboard</h2>
-        {#if stats}
-          <div class="stats dash-stats">
-            {#each Object.entries(stats.tasks_by_status || {}) as [k, v] (k)}
-              <div class="stat"><b>{v}</b><span>任务 · {k}</span></div>
-            {/each}
-            <div class="stat"><b>{stats.pending_approvals}</b><span>待审批</span></div>
-            <div class="stat"><b>{stats.memories}</b><span>记忆</span></div>
-            <div class="stat"><b>{stats.tool_calls}</b><span>工具调用</span></div>
-            <div class="stat"><b>{stats.artifacts}</b><span>产物</span></div>
-            <div class="stat"><b>{stats.agent_links ?? 0}</b><span>Agent 连线</span></div>
-          </div>
-        {:else}
-          <span class="muted">加载中…</span>
-        {/if}
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+          <h2>Dashboard <span class="muted map-sub">· 主机内存实时监控 · 全指标可视化</span></h2>
+          <span class="muted" style="font-size:11px">每 3 秒采样 · 保留最近 15 分钟 · 刷新 {hostMem?.sampled_at ? fmtClock(hostMem.sampled_at) : '…'}</span>
+        </div>
+        <div class="mem-grid">
+          {#each hostMem.hosts || [] as host (host.name)}
+            {@const sp = sparkPaths(host)}
+            {@const C = 2 * Math.PI * 40}
+            {@const dashLen = Math.max(0, Math.min(100, host.used_percent || 0)) / 100 * C}
+            <div class="mem-card">
+              <div class="mem-head">
+                <div class="row" style="gap:7px">
+                  <b>🖥 {host.name}</b>
+                  <span class="pill {host.online ? 'status-idle' : 'status-error'}">{host.online ? 'online' : 'offline'}</span>
+                  {#if host.target}<span class="muted" style="font-size:11px">{host.target}</span>{/if}
+                </div>
+                <span class="muted" style="font-size:11px">{host.updated_at ? fmtClock(host.updated_at) : '—'}</span>
+              </div>
+              {#if host.online}
+                <div class="mem-body">
+                  <svg class="mem-ring" viewBox="0 0 100 100" width="112" height="112">
+                    <circle cx="50" cy="50" r="40" fill="none" stroke="#1c2a38" stroke-width="9" />
+                    <circle cx="50" cy="50" r="40" fill="none" stroke={memColor(host.used_percent)} stroke-width="9"
+                      stroke-linecap="round" stroke-dasharray={`${dashLen.toFixed(2)} ${C.toFixed(2)}`} transform="rotate(-90 50 50)" />
+                    <text x="50" y="47" text-anchor="middle" fill="#e6edf3" font-size="17" font-weight="700">{(host.used_percent || 0).toFixed(1)}%</text>
+                    <text x="50" y="63" text-anchor="middle" fill="#8b949e" font-size="8">内存占用</text>
+                  </svg>
+                  <div class="mem-spark">
+                    <div class="row" style="justify-content:space-between;font-size:11px">
+                      <span><b style="color:{memColor(host.used_percent)}">{fmtBytes(host.used_bytes)}</b> <span class="muted">/ {fmtBytes(host.total_bytes)}</span></span>
+                      <span class="muted">可用 {fmtBytes(host.available_bytes)}</span>
+                    </div>
+                    <svg viewBox="0 0 320 92" preserveAspectRatio="none" class="spark-svg">
+                      <defs>
+                        <linearGradient id={'memgrad-' + host.name.replace(/[^a-zA-Z0-9]/g, '-')} x1="0" x2="0" y1="0" y2="1">
+                          <stop offset="0%" stop-color={memColor(host.used_percent)} stop-opacity="0.35" />
+                          <stop offset="100%" stop-color={memColor(host.used_percent)} stop-opacity="0.02" />
+                        </linearGradient>
+                      </defs>
+                      <line x1="0" y1="23" x2="320" y2="23" stroke="#1c2733" stroke-width="0.6" />
+                      <line x1="0" y1="46" x2="320" y2="46" stroke="#1c2733" stroke-width="0.6" />
+                      <line x1="0" y1="69" x2="320" y2="69" stroke="#1c2733" stroke-width="0.6" />
+                      {#if sp.area}<path d={sp.area} fill={'url(#memgrad-' + host.name.replace(/[^a-zA-Z0-9]/g, '-') + ')'} />{/if}
+                      {#if sp.line}<path d={sp.line} fill="none" stroke={memColor(host.used_percent)} stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />{/if}
+                    </svg>
+                    <div class="row" style="justify-content:space-between;font-size:10px;color:#8b949e">
+                      <span>{(host.history || []).length > 0 ? fmtClock(host.history[0].t) : ''}</span>
+                      <span>峰值 {(host.history || []).reduce((m, p) => Math.max(m, Number(p.used_percent || 0)), 0).toFixed(1)}%</span>
+                      <span>现在 {fmtClock(host.updated_at)}</span>
+                    </div>
+                    {#if host.swap_total_bytes > 0}
+                      <div class="row" style="margin-top:4px;font-size:10px;gap:6px">
+                        <span class="muted">Swap</span>
+                        <div class="hbar-track" style="flex:1"><div class="hbar-fill" style="width:{Math.min(100, host.swap_total_bytes ? host.swap_used_bytes / host.swap_total_bytes * 100 : 0)}%;background:#a371f7"></div></div>
+                        <span class="muted">{fmtBytes(host.swap_used_bytes)} / {fmtBytes(host.swap_total_bytes)}</span>
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {:else}
+                <div class="mem-offline">
+                  <svg viewBox="0 0 100 100" width="90" height="90">
+                    <circle cx="50" cy="50" r="40" fill="none" stroke="#2a1215" stroke-width="9" />
+                    <text x="50" y="56" text-anchor="middle" fill="#f85149" font-size="22">!</text>
+                  </svg>
+                  <div class="muted" style="font-size:11px">离线：{host.error || '无法采样'}</div>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
       </section>
 
-      <div class="grid">
-        <div>
-          <section>
-            <h2>接入 Agent</h2>
-            <div class="dash-agents">
-              {#each agents as a (a.id)}
-                <div class="dash-agent" onclick={() => dispatchTo(a)} title="点击把任务分派给该 Agent">
-                  <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
-                  <div class="dash-agent-info">
-                    <b>{a.id}</b>
-                    <span class="muted">{a.name} · {kindLabel(a.kind)}{#if a.host} · 🖥 {a.host}{/if}</span>
-                  </div>
-                  <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
-                </div>
+      <div class="chart-grid">
+        <section class="chart-card">
+          <h2>任务状态分布</h2>
+          {#if taskDonut.length === 0}
+            <span class="muted">暂无任务数据</span>
+          {:else}
+            <div class="chart-row">
+              <svg viewBox="0 0 120 120" class="chart-donut">
+                <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
+                {#each taskDonut as seg, i (seg.label + i)}
+                  <circle cx="60" cy="60" r="44" fill="none" stroke={seg.color} stroke-width="14" stroke-dasharray={`${seg.len.toFixed(2)} ${(2 * Math.PI * 44 - seg.len).toFixed(2)}`} stroke-dashoffset={seg.offset} transform="rotate(-90 60 60)" />
+                {/each}
+                <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{taskDonut.reduce((s, x) => s + x.value, 0)}</text>
+                <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">任务</text>
+              </svg>
+              <div class="chart-legend">
+                {#each taskDonut as seg (seg.label)}
+                  <div class="legend-row"><span class="legend-dot" style="background:{seg.color}"></span><span class="legend-label">{seg.label}</span><span class="legend-val">{seg.value}</span><span class="muted">{seg.pct}%</span></div>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        </section>
+
+        <section class="chart-card">
+          <h2>Agent 状态分布</h2>
+          <div class="chart-row">
+            <svg viewBox="0 0 120 120" class="chart-donut">
+              <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
+              {#each agentDonut as seg, i (seg.label + i)}
+                <circle cx="60" cy="60" r="44" fill="none" stroke={seg.color} stroke-width="14" stroke-dasharray={`${seg.len.toFixed(2)} ${(2 * Math.PI * 44 - seg.len).toFixed(2)}`} stroke-dashoffset={seg.offset} transform="rotate(-90 60 60)" />
+              {/each}
+              <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{agents.length}</text>
+              <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">Agent</text>
+            </svg>
+            <div class="chart-legend">
+              {#each agentDonut as seg (seg.label)}
+                <div class="legend-row"><span class="legend-dot" style="background:{seg.color}"></span><span class="legend-label">{seg.label}</span><span class="legend-val">{seg.value}</span><span class="muted">{seg.pct}%</span></div>
               {/each}
             </div>
-          </section>
+          </div>
+          <div class="agent-dots">
+            {#each agents as a (a.id)}
+              <button class="agent-dot" onclick={() => dispatchTo(a)} title={a.name + ' · ' + kindLabel(a.kind) + ' · ' + statusLabel(a)}>
+                <span class="agent-dot-ring" style="border-color:{a.status === 'working' ? '#58a6ff' : a.status === 'blocked' ? '#d29922' : a.status === 'error' ? '#f85149' : '#3fb950'}">{agentIcon(a.kind)}</span>
+                <span class="agent-dot-name">{a.id}</span>
+                <span class="agent-dot-bar"><span style="width:{a.status === 'working' ? 100 : a.status === 'blocked' ? 65 : a.status === 'error' ? 100 : 25}%;background:{a.status === 'working' ? '#58a6ff' : a.status === 'blocked' ? '#d29922' : a.status === 'error' ? '#f85149' : '#3fb950'}"></span></span>
+              </button>
+            {/each}
+          </div>
+        </section>
 
-          <section>
-            <h2>最近任务</h2>
-            {#if allTasks.length === 0}
-              <span class="muted">暂无任务</span>
-            {:else}
-              <table>
-                <tbody>
-                  {#each allTasks.slice(0, 10) as t (t.id)}
-                    <tr class="task" onclick={() => { switchTab('console'); openTask(t.id); }}>
-                      <td><span class="pill">{t.status}</span></td>
-                      <td>{t.prompt.slice(0, 80)}</td>
-                      <td class="muted">{t.agent_id}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            {/if}
-          </section>
-        </div>
+        <section class="chart-card">
+          <h2>关键指标</h2>
+          <div class="bars">
+            {#each metricBars as b (b.label)}
+              <div class="bar-row">
+                <span class="bar-label">{b.label}</span>
+                <div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / metricMax * 100).toFixed(1)}%;background:{b.color}"></div></div>
+                <b class="bar-val">{b.value}</b>
+              </div>
+            {/each}
+          </div>
+        </section>
 
-        <div>
-          <section>
-            <h2>运行健康</h2>
-            <div class="kv"><span class="muted">内核状态</span><span class:ok={health.status === 'ok'} class:bad={health.status !== 'ok'}>{health.status}</span></div>
-            <div class="kv"><span class="muted">PostgreSQL</span><span class:ok={health.db} class:bad={!health.db}>{health.db ? '在线' : '离线'}</span></div>
-            <div class="kv"><span class="muted">Hermes 配置</span><span>{health.hermes_configured ? '已配置' : '未配置'}</span></div>
-            <div class="kv"><span class="muted">待审批</span><span>{pendingApprovals.length}</span></div>
-            <div class="kv"><span class="muted">Agent 连线</span><span>{links.length}</span></div>
-          </section>
-          <section>
-            <h2>提示</h2>
-            <p class="muted" style="line-height:1.6;margin:0;font-size:12px">
-              在「控制台」的 Agent 协调地图里可以给 Agent 连线、调整布局，并从卡片直接派单；
-              对话框里可以用「分派给」选择本次任务的执行 Agent。
-            </p>
-          </section>
-        </div>
+        <section class="chart-card">
+          <h2>模型服务</h2>
+          <div class="chart-row">
+            <svg viewBox="0 0 120 120" class="chart-donut">
+              <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
+              {#each modelDonut as seg, i (seg.label + i)}
+                <circle cx="60" cy="60" r="44" fill="none" stroke={seg.color} stroke-width="14" stroke-dasharray={`${seg.len.toFixed(2)} ${(2 * Math.PI * 44 - seg.len).toFixed(2)}`} stroke-dashoffset={seg.offset} transform="rotate(-90 60 60)" />
+              {/each}
+              <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{modelSummary.models}</text>
+              <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">模型</text>
+            </svg>
+            <div class="chart-legend">
+              <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">端点数</span><span class="legend-val">{modelSummary.endpoints}</span></div>
+              <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">在线</span><span class="legend-val">{modelSummary.online}</span></div>
+              <div class="legend-row"><span class="legend-dot" style="background:#f85149"></span><span class="legend-label">正在调用</span><span class="legend-val">{modelSummary.active}</span></div>
+            </div>
+          </div>
+          <div class="bars" style="margin-top:8px">
+            {#each [{label:'端点',v:modelSummary.endpoints,c:'#58a6ff'},{label:'在线',v:modelSummary.online,c:'#3fb950'},{label:'模型',v:modelSummary.models,c:'#a371f7'},{label:'调用中',v:modelSummary.active,c:'#d29922'}] as m (m.label)}
+              <div class="bar-row"><span class="bar-label">{m.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{Math.min(100, m.v / Math.max(1, modelSummary.endpoints + modelSummary.models) * 100)}%;background:{m.c}"></div></div><b class="bar-val">{m.v}</b></div>
+            {/each}
+          </div>
+        </section>
+
+        <section class="chart-card">
+          <h2>最近任务 · 按 Agent</h2>
+          {#if tasksByAgentBars.length === 0}
+            <span class="muted">暂无任务数据</span>
+          {:else}
+            <div class="bars">
+              {#each tasksByAgentBars as b (b.label)}
+                <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / tasksByAgentMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+
+        <section class="chart-card">
+          <h2>运行健康</h2>
+          <div class="health-rings">
+            {#each healthRings as r (r.label)}
+              <div class="health-ring-card">
+                <svg viewBox="0 0 100 100" width="86" height="86">
+                  <circle cx="50" cy="50" r="38" fill="none" stroke="#1c2a38" stroke-width="9" />
+                  <circle cx="50" cy="50" r="38" fill="none" stroke={r.ok ? '#3fb950' : '#f85149'} stroke-width="9" stroke-dasharray={`${(r.ok ? 1 : 0.18) * 2 * Math.PI * 38} ${2 * Math.PI * 38}`} stroke-linecap="round" transform="rotate(-90 50 50)" />
+                  <text x="50" y="58" text-anchor="middle" fill={r.ok ? '#3fb950' : '#f85149'} font-size="24">{r.ok ? '✓' : '✗'}</text>
+                </svg>
+                <span class="muted" style="font-size:11px">{r.label}</span>
+                <b style="font-size:11px;color:{r.ok ? '#3fb950' : '#f85149'}">{r.ok ? '正常' : '异常'}</b>
+              </div>
+            {/each}
+            <div class="health-ring-card">
+              <svg viewBox="0 0 100 100" width="86" height="86">
+                <circle cx="50" cy="50" r="38" fill="none" stroke="#1c2a38" stroke-width="9" />
+                <circle cx="50" cy="50" r="38" fill="none" stroke="#d29922" stroke-width="9" stroke-dasharray={`${Math.min(100, pendingApprovals.length / Math.max(1, pendingApprovals.length + 1) * 100) / 100 * 2 * Math.PI * 38} ${2 * Math.PI * 38}`} stroke-linecap="round" transform="rotate(-90 50 50)" />
+                <text x="50" y="57" text-anchor="middle" fill="#e6edf3" font-size="19" font-weight="700">{pendingApprovals.length}</text>
+              </svg>
+              <span class="muted" style="font-size:11px">待审批</span>
+              <b style="font-size:11px">{pendingApprovals.length ? '需处理' : '无'}</b>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   </div>

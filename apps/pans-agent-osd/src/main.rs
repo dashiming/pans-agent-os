@@ -2,6 +2,7 @@ mod agent;
 mod api;
 mod config;
 mod events;
+mod hosts;
 mod still;
 mod mcp;
 mod models;
@@ -111,6 +112,8 @@ async fn main() -> anyhow::Result<()> {
     .execute(&pool)
     .await;
 
+    let host_monitor = crate::hosts::HostMonitor::new(cfg.node_name.clone(), cfg.host_monitors.clone());
+    host_monitor.spawn_sampler();
     let state = AppState {
         cfg: Arc::new(cfg.clone()),
         pool,
@@ -118,6 +121,7 @@ async fn main() -> anyhow::Result<()> {
             .timeout(std::time::Duration::from_secs(120))
             .build()?,
         still: crate::still::StillAgent::new(cfg.still_agent_bin.clone()),
+        host_monitor,
     };
     {
         let st = state.clone();
@@ -204,6 +208,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/still", get(api::still_core_status))
         .route("/still/check", post(api::still_core_check))
         .route("/still/update", post(api::still_core_update))
+        .route("/hosts/memory", get(api::host_memory))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             api::api_auth,

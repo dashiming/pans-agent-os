@@ -27,6 +27,7 @@ pub struct Config {
     pub model_scan_hosts: String,
     pub model_scan_ports: String,
     pub node_name: String,
+    pub host_monitors: Vec<(String, String)>,
 }
 
 impl Config {
@@ -86,6 +87,7 @@ impl Config {
             model_scan_ports: env::var("MODEL_SCAN_PORTS").unwrap_or_else(|_| {
                 "3425,8000,8001,8080,8081,8082,8083,11434,1234,5000,9000,64187,30000".to_string()
             }),
+            host_monitors: parse_host_monitors(&env::var("HOST_MONITORS").unwrap_or_default()),
             node_name: env::var("PANS_NODE_NAME")
                 .ok()
                 .map(|s| s.trim().to_string())
@@ -103,4 +105,24 @@ fn default_hostname() -> String {
         }
     }
     env::var("HOSTNAME").unwrap_or_else(|_| "unknown-host".to_string())
+}
+
+
+/// Parse HOST_MONITORS: "DGX Spark=dashi@100.82.102.7,Mac mini=Hiscene@192.168.18.19".
+fn parse_host_monitors(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((name, target)) = part.split_once('=') {
+            let name = name.trim();
+            let target = target.trim();
+            if !name.is_empty() && !target.is_empty() {
+                out.push((name.to_string(), target.to_string()));
+            }
+        }
+    }
+    out
 }

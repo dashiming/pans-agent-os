@@ -10,6 +10,7 @@ pub struct AppState {
     pub pool: PgPool,
     pub http: reqwest::Client,
     pub still: crate::still::StillAgent,
+    pub host_monitor: crate::hosts::HostMonitor,
 }
 
 #[derive(Debug)]

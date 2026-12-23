@@ -42,6 +42,12 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   (UI “标注机器”); new “正在调用（实时）” panel in 大模型 tab lists machine + address, model, agent@host,
   status and prompt for every active kernel task calling a model, plus server-reported active
   requests for external callers.
+- **Dashboard all-chart redesign + multi-host memory monitor**: new `hosts.rs` samples local memory
+  (macOS sysctl/vm_stat; Linux /proc/meminfo) and remote hosts via SSH (`HOST_MONITORS=Name=user@host`)
+  every 3s into a 300-point ring; `GET /pans/api/hosts/memory` exposes current used/total/swap and
+  history; Dashboard now renders SVG-only charts: per-host memory ring + history area chart,
+  task-status donut, agent-status donut + agent tiles, key-metric bars, model-service donut/bars,
+  recent-tasks-by-agent bars and health rings.
 - **Still Agent core (upstream herdr integration)**: rebranded and manages the latest upstream
   herdr release as `Still Agent` core binary (`<CODE_DIR>/bin/still-agent-core`, `STILL_AGENT_BIN`);
   `kind=session` dispatch/read/state/approval now uses the Still Agent core; removed the earlier
