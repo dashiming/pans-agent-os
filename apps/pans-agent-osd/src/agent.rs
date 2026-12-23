@@ -80,7 +80,7 @@ pub async fn start_task(
             start_pi(state, task_id, prompt, session_id, override_model).await?;
             Ok(None)
         }
-        "herdr" => {
+        "herdr" | "session" => {
             let run_id = start_herdr(state, task_id, prompt, &config).await?;
             Ok(run_id)
         }

@@ -81,6 +81,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("run hosts/machine migration")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0008_session_agents.sql"))
+        .execute(&pool)
+        .await
+        .context("run session agents migration")?;
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = ''")
         .bind(&cfg.node_name)
         .execute(&pool)
@@ -176,7 +180,7 @@ async fn main() -> anyhow::Result<()> {
 
     let api_routes: Router<AppState> = Router::new()
         .route("/agents", get(api::list_agents).post(api::register_agent))
-        .route("/agents/{id}", patch(api::update_agent))
+        .route("/agents/{id}", patch(api::update_agent).delete(api::delete_agent))
         .route("/links", get(api::list_links).post(api::create_link))
         .route("/links/{id}", delete(api::delete_link))
         .route("/tasks", post(api::create_task).get(api::list_tasks))

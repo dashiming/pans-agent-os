@@ -62,10 +62,16 @@ Model adapter — LAN-discovered LLM endpoints/models, active calls, and model a
 - **Live agent runtime state**: `pans_agent_profiles` carries `status` (`idle/working/blocked/error`),
   `current_task_id`, `last_heartbeat`, `workspace`, `session_key`; the map and Dashboard show live
   status (edges animate while upstream is working, amber when blocked).
-- **herdr adapter (`kind=herdr`)**: dispatch tasks to the local herdr terminal-agent fleet via
-  `herdr agent prompt`, poll `agent get`, read results with `agent read`, cancel with `ctrl+c`, and
-  route blocked prompts into the kernel approval center (approve → `enter`, deny → `esc`).
-  Config `{ "agent": "pi", "session"?: "...", "cwd"?: "..." }`; register in Console with kind herdr.
+- **常驻会话 agent (`kind=session`)**: first-class Agent OS option (display **常驻会话**, icon ◉)
+  for persistent terminal agents. Config `{ "agent": "pi" | "codex" | "claude", "session"?: "...", "cwd"?: "..." }`
+  (legacy `kind=herdr` is still accepted as an alias). Under the hood it dispatches through the local
+  herdr terminal-agent fleet (`herdr agent prompt`, poll `agent get`, read with `agent read`, cancel
+  with `ctrl+c`, `blocked` → approval center). Agent Manager now supports full CRUD for all kinds:
+  add (choose 测试回声 / Hermes Agent / Pi（直接任务）/ 常驻会话), inline 编辑 (name/kind/config/
+  cwd/session/enabled), 停用/启用, and 删除 (`DELETE /pans/api/agents/{id}` — refuses while the agent
+  has an active task; soft-deletes/hides when historical tasks exist, hard-deletes otherwise).
+  Legacy Mac agents `herdr-pi/codex/claude` were migrated to `pi-session / codex-session / claude-session`
+  (`kind=session`). Task history and links are preserved. Env: `HERDR_BIN`.
 - **Chained dispatch (link scheduler)**: completed tasks fan out along outgoing `pans_agent_links`
   into normal downstream tasks (`parent_task_id`, `chain_depth`, `source_link_id`) carrying the
   upstream result + label; background dispatcher starts queued hops within `MAX_ACTIVE_TASKS`;
@@ -81,7 +87,7 @@ Model adapter — LAN-discovered LLM endpoints/models, active calls, and model a
   endpoints (`POST/DELETE /pans/api/models/endpoints`), refresh (`POST /pans/api/models/refresh`),
   and assign any advertised model to an existing agent (`POST /pans/api/agents/{id}/model`). For `pi`
   agents the assignment is injected per task (writes a `pans-<endpoint>` provider into
-  `pi-agent/models.json` and passes `--provider/--model`); `hermes`/`herdr` keep their own harness
+  `pi-agent/models.json` and passes `--provider/--model`); `hermes`/`session（常驻会话）` keep their own harness
   model config and show the assignment for orchestration/statistics. Agent cards in the Console map
   and Dashboard/Agent Manager rows show `🖥 host` (node name).
 
@@ -147,7 +153,7 @@ PANS_MCP_TOKEN=pans-dev-mcp-token \
 | `TASK_TIMEOUT_SECS` | `900` | per-task wall-clock timeout (Hermes/Pi) |
 | `MAX_TOOL_CALLS_PER_TASK` | `50` | tool-call cap per task |
 | `MAX_CHAIN_DEPTH` | `3` | max automatic hops along agent links |
-| `HERDR_BIN` | `herdr` | herdr CLI path for `kind=herdr` agents (Mac: `~/.local/bin/herdr`) |
+| `HERDR_BIN` | `herdr` | herdr CLI path used by `kind=session` / legacy `kind=herdr` (Mac: `~/.local/bin/herdr`) |
 | `MODEL_SCAN_HOSTS` | — | comma-separated extra hosts to probe (e.g. Tailscale peers `100.82.102.7`) |
 | `MODEL_SCAN_SUBNETS` | auto local `/24` | CIDR list for LAN scan (defaults from local IPv4 /24) |
 | `MODEL_SCAN_PORTS` | common list | comma-separated ports scanned (3425,8000,8080-8083,11434,64187,...) |
@@ -159,7 +165,9 @@ PANS_MCP_TOKEN=pans-dev-mcp-token \
 ```
 GET  /pans/healthz
 GET  /pans/api/agents
-POST /pans/api/agents              { "id": "...", "name": "...", "kind": "echo|hermes|pi|herdr", "config"?: {}, "enabled"?: true }
+POST /pans/api/agents              { "id": "...", "name": "...", "kind": "echo|hermes|pi|session", "config"?: {}, "enabled"?: true }
+PATCH /pans/api/agents/{id}        { "name"?, "kind"?, "config"?, "workspace"?, "session_key"?, "enabled"? }
+DELETE /pans/api/agents/{id}       删除 Agent（有活动任务时拒绝；有历史任务则软删除隐藏）
 PATCH /pans/api/agents/{id}        { "enabled"?: bool, "name"?: "...", "config"?: {} }
 GET  /pans/api/links
 POST /pans/api/links              { "from_agent": "pi", "to_agent": "hermes", "label"?: "..." }

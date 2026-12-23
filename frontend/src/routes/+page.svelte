@@ -39,9 +39,16 @@
   let newAgentId = $state('');
   let newAgentName = $state('');
   let newAgentKind = $state('echo');
-  let newHerdrAgent = $state('');
+  let newHerdrAgent = $state('pi');
   let newHerdrSession = $state('');
   let newHerdrCwd = $state('');
+  let editingAgent = $state(null);
+  let editName = $state('');
+  let editKind = $state('echo');
+  let editSessionAgent = $state('pi');
+  let editSession = $state('');
+  let editCwd = $state('');
+  let editEnabled = $state(true);
 
   // agent map / links
   let links = $state([]);
@@ -181,7 +188,10 @@
   }
 
   function agentIcon(kind) {
-    return ({ echo: 'E', native: 'E', hermes: 'H', pi: 'π', herdr: '⇄' })[kind] || 'AI';
+    return ({ echo: 'E', native: 'E', hermes: 'H', pi: 'π', herdr: '◉', session: '◉' })[kind] || 'AI';
+  }
+  function kindLabel(kind) {
+    return ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: '常驻会话', herdr: '常驻会话' })[kind] || kind;
   }
 
   async function loadAgents() {
@@ -347,20 +357,55 @@
   async function registerAgent() {
     try {
       let config = {};
-      if (newAgentKind === 'herdr') {
-        config = { agent: (newHerdrAgent.trim() || newAgentId.trim()) };
+      if (newAgentKind === 'herdr' || newAgentKind === 'session') {
+        config = { agent: (newHerdrAgent.trim() || 'pi') };
         if (newHerdrSession.trim()) config.session = newHerdrSession.trim();
         if (newHerdrCwd.trim()) config.cwd = newHerdrCwd.trim();
       }
-      await api('/agents', { method: 'POST', body: JSON.stringify({ id: newAgentId.trim(), name: newAgentName.trim(), kind: newAgentKind, config }) });
-      newAgentId = ''; newAgentName = ''; newHerdrAgent = ''; newHerdrSession = ''; newHerdrCwd = '';
-      await loadAgents();
+      await api('/agents', { method: 'POST', body: JSON.stringify({ id: newAgentId.trim(), name: newAgentName.trim(), kind: newAgentKind, config, workspace: newHerdrCwd.trim(), session_key: newHerdrSession.trim() }) });
+      newAgentId = ''; newAgentName = ''; newHerdrAgent = 'pi'; newHerdrSession = ''; newHerdrCwd = '';
+      await Promise.all([loadAgents(), loadModels()]);
     } catch (e) { alert(e.message); }
   }
   async function toggleAgent(id, enabled) {
     try {
       await api('/agents/' + id, { method: 'PATCH', body: JSON.stringify({ enabled }) });
       await loadAgents();
+    } catch (e) { alert(e.message); }
+  }
+
+  function startEditAgent(a) {
+    editingAgent = a.id;
+    editName = a.name || '';
+    editKind = (a.kind === 'herdr') ? 'session' : a.kind;
+    const cfg = a.config || {};
+    editSessionAgent = cfg.agent || cfg.harness || 'pi';
+    editSession = cfg.session || a.session_key || '';
+    editCwd = cfg.cwd || a.workspace || '';
+    editEnabled = !!a.enabled;
+  }
+  async function saveAgentEdit(id) {
+    try {
+      const payload = { name: editName.trim(), kind: editKind, enabled: editEnabled };
+      if (editKind === 'session' || editKind === 'herdr') {
+        const cfg = { agent: editSessionAgent.trim() || 'pi' };
+        if (editSession.trim()) cfg.session = editSession.trim();
+        if (editCwd.trim()) cfg.cwd = editCwd.trim();
+        payload.config = cfg;
+        payload.workspace = editCwd.trim();
+        payload.session_key = editSession.trim();
+      }
+      await api('/agents/' + id, { method: 'PATCH', body: JSON.stringify(payload) });
+      editingAgent = null;
+      await Promise.all([loadAgents(), loadLinks(), loadModels()]);
+    } catch (e) { alert(e.message); }
+  }
+  async function deleteAgent(id) {
+    if (!confirm('删除 Agent ' + id + '？')) return;
+    try {
+      await api('/agents/' + id, { method: 'DELETE' });
+      if (editingAgent === id) editingAgent = null;
+      await Promise.all([loadAgents(), loadLinks(), loadModels()]);
     } catch (e) { alert(e.message); }
   }
 
@@ -754,7 +799,7 @@
                   <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
                   <div class="dash-agent-info">
                     <b>{a.id}</b>
-                    <span class="muted">{a.name} · {a.kind}{#if a.host} · 🖥 {a.host}{/if}</span>
+                    <span class="muted">{a.name} · {kindLabel(a.kind)}{#if a.host} · 🖥 {a.host}{/if}</span>
                   </div>
                   <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
                 </div>
@@ -861,7 +906,7 @@
             <div class="model-assign-row">
               <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
               <div class="model-assign-info">
-                <b>{a.id}</b> <span class="muted">{a.name} · {a.kind}{#if a.host} · 🖥 {a.host}{/if}</span>
+                <b>{a.id}</b> <span class="muted">{a.name} · {kindLabel(a.kind)}{#if a.host} · 🖥 {a.host}{/if}</span>
                 <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
                 {#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'}
                   <span class="muted" style="font-size:10px">· 记录用（外部 harness 自管模型）</span>
@@ -1005,7 +1050,7 @@
               <b>{a.id}</b>
               <div class="muted node-sub">{a.name}</div>
               <div class="node-pills">
-                <span class="pill">{a.kind}</span>
+                <span class="pill">{kindLabel(a.kind)}</span>
                 <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
               </div>
               {#if a.host}<div class="node-ws muted" title={'所在机器: ' + a.host}>🖥 {a.host}</div>{/if}
@@ -1037,32 +1082,65 @@
         <section>
           <h2>Agent Manager</h2>
           {#each agents as a (a.id)}
-            <div class="row" style="justify-content:space-between;margin-bottom:6px">
-              <span><span class="pill">{a.id}</span> <span class="muted">{a.name} · {a.kind}{#if a.host} · 🖥 {a.host}{/if}</span> <span class="pill {statusClass(a)}">{statusLabel(a)}</span></span>
-              <button class="ghost" style="padding:3px 8px;font-size:11px"
-                onclick={() => toggleAgent(a.id, !a.enabled)}>
-                {a.enabled ? '停用' : '启用'}
-              </button>
+            <div class="agent-mgr-row">
+              <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                <span><span class="pill">{a.id}</span> <span class="muted">{a.name} · {kindLabel(a.kind)}{#if a.host} · 🖥 {a.host}{/if}</span> <span class="pill {statusClass(a)}">{statusLabel(a)}</span></span>
+                <span class="row" style="gap:6px">
+                  <button class="ghost mini" onclick={() => startEditAgent(a)}>编辑</button>
+                  <button class="ghost mini" onclick={() => toggleAgent(a.id, !a.enabled)}>{a.enabled ? '停用' : '启用'}</button>
+                  <button class="ghost mini" onclick={() => deleteAgent(a.id)}>删除</button>
+                </span>
+              </div>
+              {#if editingAgent === a.id}
+                <div class="agent-edit-box">
+                  <div class="row" style="flex-wrap:wrap;gap:6px">
+                    <input value={a.id} disabled style="width:100px" title="id 不可改" />
+                    <input bind:value={editName} placeholder="名称" style="flex:1;min-width:100px" />
+                    <select bind:value={editKind}>
+                      <option value="echo">测试回声 (echo)</option>
+                      <option value="hermes">Hermes Agent</option>
+                      <option value="pi">Pi（直接任务）</option>
+                      <option value="session">常驻会话</option>
+                    </select>
+                    <label class="muted" style="font-size:11px"><input type="checkbox" bind:checked={editEnabled} /> 启用</label>
+                  </div>
+                  {#if editKind === 'session' || editKind === 'herdr'}
+                    <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px">
+                      <input bind:value={editSessionAgent} list="harness-list" placeholder="终端 Agent（pi/codex/claude）" style="width:195px" />
+                      <input bind:value={editSession} placeholder="session（可选）" style="width:110px" />
+                      <input bind:value={editCwd} placeholder="工作目录 cwd（可选）" style="flex:1;min-width:120px" />
+                    </div>
+                  {/if}
+                  <div class="row" style="margin-top:8px;gap:6px">
+                    <button onclick={() => saveAgentEdit(a.id)}>保存</button>
+                    <button class="ghost" onclick={() => editingAgent = null}>取消</button>
+                  </div>
+                </div>
+              {/if}
             </div>
           {/each}
-          <div class="row" style="margin-top:10px;flex-wrap:wrap">
-            <input bind:value={newAgentId} placeholder="id" style="width:70px" />
-            <input bind:value={newAgentName} placeholder="名称" style="flex:1;min-width:80px" />
-            <select bind:value={newAgentKind}>
-              <option value="echo">echo</option>
-              <option value="hermes">hermes</option>
-              <option value="pi">pi</option>
-              <option value="herdr">herdr</option>
-            </select>
-            <button class="ghost" onclick={registerAgent}>注册</button>
-          </div>
-          {#if newAgentKind === 'herdr'}
-            <div class="row" style="margin-top:6px;flex-wrap:wrap">
-              <input bind:value={newHerdrAgent} placeholder="herdr agent 名 (如 pi)" style="width:130px" />
-              <input bind:value={newHerdrSession} placeholder="session(可选)" style="width:96px" />
-              <input bind:value={newHerdrCwd} placeholder="cwd(可选)" style="flex:1;min-width:90px" />
+          <div class="agent-add-box">
+            <div class="muted" style="font-size:11px;margin-bottom:6px">新增 Agent</div>
+            <div class="row" style="flex-wrap:wrap;gap:6px">
+              <input bind:value={newAgentId} placeholder="id（小写）" style="width:80px" />
+              <input bind:value={newAgentName} placeholder="名称" style="flex:1;min-width:90px" />
+              <select bind:value={newAgentKind}>
+                <option value="echo">测试回声 (echo)</option>
+                <option value="hermes">Hermes Agent</option>
+                <option value="pi">Pi（直接任务）</option>
+                <option value="session">常驻会话</option>
+              </select>
+              <button class="ghost" onclick={registerAgent}>添加</button>
             </div>
-          {/if}
+            {#if newAgentKind === 'session' || newAgentKind === 'herdr'}
+              <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">
+                <input bind:value={newHerdrAgent} list="harness-list" placeholder="终端 Agent（pi/codex/claude）" style="width:195px" />
+                <input bind:value={newHerdrSession} placeholder="session（可选）" style="width:110px" />
+                <input bind:value={newHerdrCwd} placeholder="工作目录 cwd（可选）" style="flex:1;min-width:120px" />
+              </div>
+            {/if}
+            <datalist id="harness-list"><option value="pi"></option><option value="codex"></option><option value="claude"></option></datalist>
+          </div>
         </section>
 
         <section>
@@ -1117,7 +1195,7 @@
           {:else}
             {#each pendingApprovals as a (a.id)}
               <div class="event">
-                <div><span class="pill">{a.kind}</span> <span class="muted">{a.id}</span></div>
+                <div><span class="pill">{kindLabel(a.kind)}</span> <span class="muted">{a.id}</span></div>
                 <pre>{JSON.stringify(a.payload, null, 2)}</pre>
                 <div class="row" style="margin-top:6px">
                   <button onclick={() => decide(a.id, 'approve')}>批准</button>

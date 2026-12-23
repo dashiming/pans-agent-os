@@ -58,7 +58,7 @@ pub async fn health(State(state): State<AppState>) -> Response {
 pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
-         (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name, host FROM pans_agent_profiles ORDER BY id) t",
+         (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name, host FROM pans_agent_profiles WHERE deleted_at IS NULL ORDER BY id) t",
     )
     .fetch_one(&state.pool)
     .await?;
@@ -235,19 +235,25 @@ pub async fn register_agent(
     if name.is_empty() {
         return Ok(client_error("name is required"));
     }
-    if !matches!(kind, "echo" | "hermes" | "pi" | "herdr") {
-        return Ok(client_error("kind must be one of: echo, hermes, pi, herdr"));
+    if !matches!(kind, "echo" | "hermes" | "pi" | "herdr" | "session") {
+        return Ok(client_error("kind must be one of: echo, hermes, pi, session"));
     }
-    let config = body.get("config").cloned().unwrap_or_else(|| json!({}));
+    let mut config = body.get("config").cloned().unwrap_or_else(|| json!({}));
+    if !config.is_object() {
+        config = json!({});
+    }
     let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-    if kind == "herdr"
-        && config
+    if kind == "herdr" || kind == "session" {
+        let target = config
             .get("agent")
+            .or_else(|| config.get("harness"))
             .and_then(|v| v.as_str())
-            .map(|s| s.trim().is_empty())
-            .unwrap_or(true)
-    {
-        return Ok(client_error("herdr agent requires config.agent (herdr fleet agent name)"));
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let Some(target) = target else {
+            return Ok(client_error("常驻会话 requires config.agent (terminal agent: pi / codex / claude)"));
+        };
+        config["agent"] = json!(target);
     }
     let workspace = body
         .get("workspace")
@@ -278,7 +284,7 @@ pub async fn register_agent(
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) \
          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, \
          config = EXCLUDED.config, enabled = EXCLUDED.enabled, \
-         workspace = EXCLUDED.workspace, session_key = EXCLUDED.session_key, host = EXCLUDED.host",
+         workspace = EXCLUDED.workspace, session_key = EXCLUDED.session_key, host = EXCLUDED.host, deleted_at = NULL",
     )
     .bind(&id)
     .bind(&name)
@@ -305,28 +311,68 @@ pub async fn update_agent(
     Json(body): Json<Value>,
 ) -> ApiResult<Response> {
     let enabled = body.get("enabled").and_then(|v| v.as_bool());
-    let name = body.get("name").and_then(|v| v.as_str());
-    let config = body.get("config");
+    let name = body.get("name").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+    let kind = body.get("kind").and_then(|v| v.as_str());
+    let mut config = body.get("config").cloned();
     let workspace = body.get("workspace").and_then(|v| v.as_str());
     let session_key = body.get("session_key").and_then(|v| v.as_str());
-    if enabled.is_none() && name.is_none() && config.is_none() && workspace.is_none() && session_key.is_none() {
-        return Ok(client_error("nothing to update (enabled/name/config/workspace/session_key)"));
+    if enabled.is_none()
+        && name.is_none()
+        && kind.is_none()
+        && config.is_none()
+        && workspace.is_none()
+        && session_key.is_none()
+    {
+        return Ok(client_error(
+            "nothing to update (enabled/name/kind/config/workspace/session_key)",
+        ));
+    }
+    if let Some(k) = kind {
+        if !matches!(k, "echo" | "hermes" | "pi" | "herdr" | "session") {
+            return Ok(client_error("kind must be one of: echo, hermes, pi, session"));
+        }
+        if k == "herdr" || k == "session" {
+            let Some(cfg) = config.as_ref() else {
+                return Ok(client_error(
+                    "常驻会话 requires config.agent (terminal agent: pi / codex / claude)",
+                ));
+            };
+            let target = cfg
+                .get("agent")
+                .or_else(|| cfg.get("harness"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let Some(target) = target else {
+                return Ok(client_error(
+                    "常驻会话 requires config.agent (terminal agent: pi / codex / claude)",
+                ));
+            };
+            if let Some(c) = config.as_mut() {
+                if !c.is_object() {
+                    *c = json!({});
+                }
+                c["agent"] = json!(target);
+            }
+        }
     }
     let updated = sqlx::query(
         "UPDATE pans_agent_profiles SET \
            enabled = COALESCE($2, enabled), \
            name = COALESCE($3, name), \
+           kind = COALESCE($7, kind), \
            config = COALESCE($4, config), \
            workspace = COALESCE($5, workspace), \
            session_key = COALESCE($6, session_key) \
-         WHERE id = $1",
+         WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(&id)
     .bind(enabled)
-    .bind(name)
-    .bind(config)
-    .bind(workspace)
-    .bind(session_key)
+    .bind(&name)
+    .bind(&config)
+    .bind(&workspace)
+    .bind(&session_key)
+    .bind(kind)
     .execute(&state.pool)
     .await?
     .rows_affected();
@@ -342,7 +388,58 @@ pub async fn update_agent(
     Ok(Json(row.unwrap_or_else(|| json!({"id": id}))).into_response())
 }
 
-
+pub async fn delete_agent(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let exists: Option<bool> = sqlx::query_scalar(
+        "SELECT true FROM pans_agent_profiles WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if exists.is_none() {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "agent not found"}))).into_response());
+    }
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pans_tasks WHERE agent_id = $1 AND finished_at IS NULL \
+         AND status IN ('queued','running','waiting_approval','cancelling')",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
+    if active > 0 {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({"error": "agent has active task(s); cancel or wait before deleting"})),
+        )
+            .into_response());
+    }
+    let task_count: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_tasks WHERE agent_id = $1")
+        .bind(&id)
+        .fetch_one(&state.pool)
+        .await?;
+    let _ = sqlx::query("DELETE FROM pans_agent_links WHERE from_agent = $1 OR to_agent = $1")
+        .bind(&id)
+        .execute(&state.pool)
+        .await;
+    let soft = task_count > 0;
+    if soft {
+        sqlx::query(
+            "UPDATE pans_agent_profiles SET deleted_at = now(), enabled = false, status = 'idle', \
+             current_task_id = NULL WHERE id = $1",
+        )
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM pans_agent_profiles WHERE id = $1")
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+    }
+    Ok(Json(json!({"deleted": id, "soft": soft})).into_response())
+}
 
 pub async fn list_models(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(models::list_models(&state).await?))

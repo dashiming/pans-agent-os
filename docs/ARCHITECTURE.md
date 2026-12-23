@@ -105,7 +105,7 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 
 - 本机存在 `herdr` 0.9.5（`~/.local/bin/herdr`，socket `~/.config/herdr/herdr.sock`），server 运行中，fleet 有 3 个 idle agent：`pi`（w2:p1）、`codex`（w2:p2）、`claude`（w2:p3）。
 - 机制：herdr 管理终端窗格里的 coding agent，CLI 支持 `herdr agent list`、`agent prompt <name> "task" --wait`、`agent read`、`agent send-keys`、多 session（`--session`）与 workspace；适合作为外部「agent 执行池」。
-- Hermes 侧没有内建 herdr 工具（代码只在 dashboard 进程列表里识别 herdr）。**Pans Agent OS 已接入 `kind=herdr` 适配器**（见 §6）：通过 CLI 把任务派给 herdr fleet，读结果写 `pans_tasks` 审计；Mac 上注册了 `herdr-pi` / `herdr-codex` / `herdr-claude`（config `{"agent":"pi"}` 等）并在控制台地图显示；Spark 无 herdr 服务，不注册该类 Agent。
+- Hermes 侧没有内建 herdr 工具（代码只在 dashboard 进程列表里识别 herdr）。**Pans Agent OS 已接入并抽象为原生 `kind=session`（显示「常驻会话」）适配器**（见 §6）：通过 CLI 把任务派给 herdr fleet，读结果写 `pans_tasks` 审计；Mac 上原有 3 个常驻 Agent 迁移为 `pi-session` / `codex-session` / `claude-session`（`kind=session`, config `{"agent":"pi"}` 等）并在控制台地图显示；Spark 无 herdr 服务，不注册该类 Agent。旧 `kind=herdr` 仍兼容。
 
 ## 6. Agent 适配器
 
@@ -114,7 +114,7 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 | `echo` | 进程内原生，测试用 | 直接置 cancelled | — |
 | `hermes` | `POST /v1/runs` + 轮询 `GET /v1/runs/{id}`，`Idempotency-Key=task_id`；审批经 `/approval` 回传（仅自动放行 `mcp_pans` 前缀，其余进审批中心） | `POST /stop` | 透传 `session_id` |
 | `pi` | `pi --mode rpc` JSONL：`prompt` → `message_update/text_delta`、`message_end`、`tool_execution_*`、`agent_settled` | 任务置 `cancelling` → watcher 发 `abort`，5s 后 kill | `--session-id` + `--session-dir` |
-| `herdr` | `herdr [--session s] agent prompt <target> <prompt>` → 轮询 `agent get`（`agent_status`/`completion_seq`/`state_change_seq`），完成后 `agent read --source recent-unwrapped` 取屏幕并按 prompt 回显截取答复 | 任务置 `cancelling` → watcher 发 `agent send-keys <target> ctrl+c` 并标 `cancelled` | 由 herdr 自身会话维持（内核 task 独立） |
+| `session`（常驻会话，旧 `herdr` 兼容） | `herdr [--session s] agent prompt <target> <prompt>` → 轮询 `agent get`（`agent_status`/`completion_seq`/`state_change_seq`），完成后 `agent read --source recent-unwrapped` 取屏幕并按 prompt 回显截取答复 | 任务置 `cancelling` → watcher 发 `agent send-keys <target> ctrl+c` 并标 `cancelled` | 由 herdr 自身会话维持（内核 task 独立） |
 
 启动恢复：重启时 `queued/running/waiting_approval/cancelling` → `interrupted`，不自动重放有副作用操作；同时把 Agent 运行态重置回 `idle`。
 

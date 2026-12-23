@@ -42,6 +42,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   (UI “标注机器”); new “正在调用（实时）” panel in 大模型 tab lists machine + address, model, agent@host,
   status and prompt for every active kernel task calling a model, plus server-reported active
   requests for external callers.
+- **常驻会话 / Agent CRUD**：新增一等 `kind=session`（UI 显示「常驻会话」，config `{agent, session?, cwd?, harness?}`，旧 `herdr` 兼容）；Agent Manager 支持添加（下拉含 `常驻会话` 选项及终端 Agent/session/cwd 字段）、内联编辑（名称/kind/config/workspace/session_key/启用）、停用/启用、删除；`DELETE /pans/api/agents/{id}` 在有活跃任务时 409 拒绝，有历史任务时软删除（`deleted_at` + 隐藏 + 断开连线），无任务时硬删除；迁移 0008 把旧 `herdr-pi/codex/claude` 改为 `pi-session/codex-session/claude-session`（kind=session，任务历史与连线保留）。
 - **Agent runtime state**: `status` (idle/working/blocked/error), `current_task_id`, `last_heartbeat`,
   `workspace`, `session_key`; live status pills on map/Dashboard/Agent Manager, animated map edges
   (flowing blue when upstream is working, amber when blocked).
