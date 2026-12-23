@@ -76,6 +76,28 @@
 
   let enabledAgents = $derived(agents.filter((a) => a.enabled));
   let chatDownstream = $derived(links.filter((l) => l.from_agent === chatAgent).map((l) => l.to_agent));
+  let chatAgentObj = $derived((agents || []).find((a) => a.id === chatAgent) || null);
+  let agentConversations = $derived((() => {
+    const by = {};
+    for (const s of sessions || []) {
+      const aid = s.last_agent || 'unknown';
+      if (!by[aid]) by[aid] = [];
+      by[aid].push(s);
+    }
+    const ordered = [];
+    const seen = new Set();
+    for (const a of enabledAgents || []) {
+      seen.add(a.id);
+      ordered.push({ agent: a, items: by[a.id] || [] });
+    }
+    for (const a of agents || []) {
+      if (!seen.has(a.id) && by[a.id]?.length) { seen.add(a.id); ordered.push({ agent: a, items: by[a.id] || [] }); }
+    }
+    for (const id of Object.keys(by)) {
+      if (!seen.has(id)) ordered.push({ agent: { id, name: id, kind: 'echo', status: 'idle', enabled: true }, items: by[id] });
+    }
+    return ordered;
+  })());
   const CHART_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#f85149', '#a371f7', '#39c5cf', '#f0883e', '#db61a2'];
   function donutSegments(items) {
     const list = (items || []).filter((i) => Number(i.value) > 0);
@@ -435,12 +457,32 @@
   }
   async function switchSession(id) {
     if (!id || id === sessionId) return;
+    const meta = (sessions || []).find((s) => s.session_id === id);
+    if (meta?.last_agent) setChatAgent(meta.last_agent);
     sessionId = id;
     localStorage.setItem(SESSION_KEY, id);
     lastChatSig = '';
     chatTasks = [];
     chatActivity = '';
     await loadChat(true);
+  }
+  async function openConversation(s) {
+    if (!s?.session_id) return;
+    if (s.last_agent) setChatAgent(s.last_agent);
+    if (s.session_id !== sessionId) {
+      sessionId = s.session_id;
+      localStorage.setItem(SESSION_KEY, sessionId);
+      lastChatSig = '';
+      chatTasks = [];
+      chatActivity = '';
+      await loadChat(true);
+    } else {
+      await loadChat(true);
+    }
+  }
+  async function newSessionFor(agentId) {
+    if (agentId) setChatAgent(agentId);
+    await newSession();
   }
   function nearBottom() {
     if (!messagesEl) return true;
@@ -837,83 +879,123 @@
 </header>
 
 {#if tab === 'chat'}
-  <div class="chat-view">
-    <div class="messages" bind:this={messagesEl}>
-      <div class="chat-inner">
-        {#if chatTasks.length === 0}
-          <div class="empty">开始对话吧。选择下方 Agent 后即可把任务分派给它，由内核执行并审计。</div>
-        {/if}
-        {#each chatTasks as t (t.id)}
-          <div class="msg user"><div class="bubble">{t.prompt}</div></div>
-          {#if t.status === 'completed'}
-            <div class="msg assistant">
-              <div>
-                <div class="bubble">{t.result || '(空回复)'}</div>
-                <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
-              </div>
-            </div>
-          {:else if t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted'}
-            <div class="msg assistant">
-              <div>
-                <div class="bubble error">{t.error || t.status}</div>
-                <div class="meta">{t.agent_id} · {t.status}</div>
-              </div>
-            </div>
-          {:else}
-            <div class="msg assistant">
-              <div>
-                <div class="bubble">
-                  <span class="muted">{t.status}</span>
-                  <span class="typing"><i></i><i></i><i></i></span>
-                </div>
-                <div class="meta">{t.agent_id} · 运行中{chatActivity ? ' · ' + chatActivity : ''}</div>
-              </div>
-            </div>
-          {/if}
-        {/each}
+  <div class="chat-shell">
+    <aside class="chat-sidebar">
+      <div class="sidebar-head">
+        <div>
+          <b>对话</b>
+          <div class="muted" style="font-size:11px">按 Agent 分组</div>
+        </div>
+        <button class="mini" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建对话</button>
       </div>
-    </div>
-    <div class="composer-wrap">
-      <div class="dispatch-row">
-        <span class="dispatch-label">分派给</span>
-        {#each enabledAgents as a (a.id)}
-          <button class="agent-chip" class:active={chatAgent === a.id} onclick={() => setChatAgent(a.id)} title="选择执行本任务的 Agent">
-            <span class="chip-icon kind-{a.kind}">{agentIcon(a.kind)}</span>{a.id}
-          </button>
+      <div class="sidebar-scroll">
+        {#each agentConversations as g (g.agent.id)}
+          <div class="conv-group">
+            <div class="conv-agent">
+              <span class="agent-icon sm kind-{g.agent.kind}">{agentIcon(g.agent.kind)}</span>
+              <div class="conv-agent-info">
+                <b>{g.agent.id}</b>
+                <span class="muted">{kindLabel(g.agent.kind)}{#if g.agent.host} · 🖥 {g.agent.host}{/if}</span>
+              </div>
+              <span class="status-dot" class:working={g.agent.status === 'working'} class:blocked={g.agent.status === 'blocked'} class:error={g.agent.status === 'error'} title={statusLabel(g.agent)}></span>
+              <button class="ghost mini" onclick={() => newSessionFor(g.agent.id)} title={'给 ' + g.agent.id + ' 新建对话'}>＋</button>
+            </div>
+            <div class="conv-list">
+              {#if chatAgent === g.agent.id && !sessions.some((s) => s.session_id === sessionId)}
+                <button class="conv-item active" onclick={() => {}}>
+                  <span class="conv-title">新对话</span>
+                  <span class="conv-meta"><span class="muted">待开始</span></span>
+                </button>
+              {/if}
+              {#each g.items as s (s.session_id)}
+                <button class="conv-item" class:active={s.session_id === sessionId} onclick={() => openConversation(s)} title={sessionTitle(s)}>
+                  <span class="conv-title">{sessionTitle(s)}</span>
+                  <span class="conv-meta"><span class="pill mini-pill">{s.task_count}</span><span class="muted">{fmtTime(s.last_activity)}</span></span>
+                </button>
+              {/each}
+              {#if g.items.length === 0 && !(chatAgent === g.agent.id && !sessions.some((s) => s.session_id === sessionId))}
+                <div class="conv-empty muted">暂无对话</div>
+              {/if}
+            </div>
+          </div>
         {/each}
+        {#if agentConversations.length === 0}<div class="muted" style="padding:10px">暂无 Agent</div>{/if}
+      </div>
+    </aside>
+
+    <div class="chat-view">
+      <div class="chat-head">
+        {#if chatAgentObj}
+          <span class="agent-icon sm kind-{chatAgentObj.kind}">{agentIcon(chatAgentObj.kind)}</span>
+          <div class="chat-head-info">
+            <b>{chatAgentObj.id}</b>
+            <span class="muted">{chatAgentObj.name} · {kindLabel(chatAgentObj.kind)}{#if chatAgentObj.host} · 🖥 {chatAgentObj.host}{/if}</span>
+          </div>
+          <span class="pill {statusClass(chatAgentObj)}">{statusLabel(chatAgentObj)}</span>
+        {:else}
+          <span class="muted">未选择 Agent</span>
+        {/if}
         {#if chatDownstream.length}
           <span class="downstream-hint">下游 → {chatDownstream.join(' / ')}</span>
         {/if}
+        <span class="muted chat-head-session">会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span>
       </div>
-      <div class="composer">
-        <textarea
-          class="chat-input"
-          rows="1"
-          bind:this={chatInputEl}
-          bind:value={chatInput}
-          oninput={grow}
-          onkeydown={onChatKeydown}
-          placeholder={'分派给 ' + chatAgent + '：输入任务…'}
-        ></textarea>
-        <button onclick={sendChat} disabled={sending}>发送</button>
-        {#if chatActive}
-          <button class="warn stop-btn" onclick={stopChatTask} disabled={stopping} title="停止当前任务">
-            {stopping ? '停止中…' : '■ 停止'}
-          </button>
-        {/if}
-      </div>
-      <div class="hint session-row">
-        <span>会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span>
-        <select class="session-select" value={sessionId} onchange={(e) => switchSession(e.currentTarget.value)} title="历史会话">
-          {#if !sessions.some((s) => s.session_id === sessionId)}
-            <option value={sessionId}>当前会话 {sessionId ? sessionId.slice(0, 8) : '…'}</option>
+      <div class="messages" bind:this={messagesEl}>
+        <div class="chat-inner">
+          {#if chatTasks.length === 0}
+            <div class="empty">从左侧选择 Agent 的对话，或点「＋ 新建对话」开始。每个对话固定属于左侧对应的 Agent。</div>
           {/if}
-          {#each sessions as s (s.session_id)}
-            <option value={s.session_id}>{s.session_id.slice(0, 8)} · {sessionTitle(s)} · {s.task_count} 条 · {fmtTime(s.last_activity)}</option>
+          {#each chatTasks as t (t.id)}
+            <div class="msg user"><div class="bubble">{t.prompt}</div></div>
+            {#if t.status === 'completed'}
+              <div class="msg assistant">
+                <div>
+                  <div class="bubble">{t.result || '(空回复)'}</div>
+                  <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
+                </div>
+              </div>
+            {:else if t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted'}
+              <div class="msg assistant">
+                <div>
+                  <div class="bubble error">{t.error || t.status}</div>
+                  <div class="meta">{t.agent_id} · {t.status}</div>
+                </div>
+              </div>
+            {:else}
+              <div class="msg assistant">
+                <div>
+                  <div class="bubble">
+                    <span class="muted">{t.status}</span>
+                    <span class="typing"><i></i><i></i><i></i></span>
+                  </div>
+                  <div class="meta">{t.agent_id} · 运行中{chatActivity ? ' · ' + chatActivity : ''}</div>
+                </div>
+              </div>
+            {/if}
           {/each}
-        </select>
-        <button class="ghost" onclick={newSession}>＋ 新会话</button>
-        <span class="hint-tail">Enter 发送, Shift+Enter 换行 · 发送给 <b>{chatAgent}</b></span>
+        </div>
+      </div>
+      <div class="composer-wrap">
+        <div class="composer">
+          <textarea
+            class="chat-input"
+            rows="1"
+            bind:this={chatInputEl}
+            bind:value={chatInput}
+            oninput={grow}
+            onkeydown={onChatKeydown}
+            placeholder={'发送给 ' + chatAgent + '：输入消息…'}
+          ></textarea>
+          <button onclick={sendChat} disabled={sending}>发送</button>
+          {#if chatActive}
+            <button class="warn stop-btn" onclick={stopChatTask} disabled={stopping} title="停止当前任务">
+              {stopping ? '停止中…' : '■ 停止'}
+            </button>
+          {/if}
+        </div>
+        <div class="hint session-row">
+          <span class="hint-tail">Enter 发送, Shift+Enter 换行 · 发送给 <b>{chatAgent}</b></span>
+        </div>
       </div>
     </div>
   </div>
