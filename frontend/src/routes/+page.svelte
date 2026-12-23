@@ -620,6 +620,10 @@
     if (!messagesEl) return true;
     return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 200;
   }
+  function scrollToUserMsg(i) {
+    const el = document.getElementById('user-msg-' + i);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
   async function scrollToBottom() {
     await tick();
     if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -1109,8 +1113,8 @@
           {#if chatTasks.length === 0}
             <div class="empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
           {/if}
-          {#each chatTasks as t (t.id)}
-            <div class="msg user"><div class="bubble md">{@html renderMarkdown(t.prompt)}</div><span class="msg-dot" title="我的提问"></span></div>
+          {#each chatTasks as t, i (t.id)}
+            <div class="msg user" id={"user-msg-" + i}><div class="bubble md">{@html renderMarkdown(t.prompt)}</div></div>
             {#if t.status === 'completed'}
               <div class="msg assistant">
                 <div>
@@ -1139,6 +1143,13 @@
           {/each}
         </div>
       </div>
+      {#if chatTasks.length > 0}
+        <div class="msg-rail" title="每个灰点代表一次提问，点击跳转">
+          {#each chatTasks as t, i (t.id)}
+            <button class="rail-dot" onclick={() => scrollToUserMsg(i)} title={t.prompt.slice(0, 40)}></button>
+          {/each}
+        </div>
+      {/if}
       <div class="composer-wrap">
         <div class="composer">
           <textarea
