@@ -765,7 +765,7 @@ fn magpie_agents_from_ls(stdout: &str) -> Vec<Value> {
         let rest = body[spaces..].trim();
         if name.is_empty() || rest.is_empty() { continue; }
         let mut it = rest.split_whitespace();
-        let model = it.next().unwrap_or("");
+        let model = it.next().unwrap_or("").replace("[m]", "").replace("[0m", "");
         if model.is_empty() || model == "—" || !model.contains('/') { continue; }
         let detail = rest[model.len()..].trim();
         agents.push(serde_json::json!({ "name": name, "model": model, "detail": detail }));

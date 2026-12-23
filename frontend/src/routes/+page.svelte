@@ -59,6 +59,7 @@
   let modelsEndpoints = $state([]);
   let modelsScanning = $state(false);
   let plugins = $state(null);
+  let pluginTimer = null;
   let pluginBusy = $state(false);
   let pluginMsg = $state({});
   let newModelUrl = $state('');
@@ -971,6 +972,7 @@
     const savedTab = localStorage.getItem(TAB_KEY);
     if (['chat', 'dashboard', 'models', 'plugins', 'memory', 'console'].includes(savedTab)) tab = savedTab;
     refreshAll();
+    pluginTimer = setInterval(() => { if (document.visibilityState === 'visible') loadPlugins(); }, 10000);
     timer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       loadHealth();
@@ -990,7 +992,7 @@
     }, 1500);
   });
 
-  onDestroy(() => { if (timer) clearInterval(timer); });
+  onDestroy(() => { if (timer) clearInterval(timer); if (pluginTimer) clearInterval(pluginTimer); });
 </script>
 
 <svelte:window onpointermove={onWindowPointerMove} onkeydown={onWindowKeydown} />
@@ -1314,6 +1316,39 @@
               <div class="bar-row"><span class="bar-label">{m.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{Math.min(100, m.v / Math.max(1, modelSummary.endpoints + modelSummary.models) * 100)}%;background:{m.c}"></div></div><b class="bar-val">{m.v}</b></div>
             {/each}
           </div>
+        </section>
+
+        <section class="chart-card">
+          <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <h2>Magpie 用量 &amp; Agent 接入</h2>
+            <span class="pill {magpie?.online ? 'status-idle' : 'status-error'}">{magpie?.online ? '在线' : '离线'}</span>
+          </div>
+          {#if magpie?.online}
+            <div class="chart-row">
+              <div class="chart-legend" style="min-width:180px">
+                <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">网关</span><span class="legend-val" title={magpie?.url}>{magpie?.url}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">模型</span><span class="legend-val">{magpie?.model_count || 0}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:#a371f7"></span><span class="legend-label">30天调用</span><span class="legend-val">{magpie?.usage?.calls || 0}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">成本</span><span class="legend-val">${Number(magpie?.usage?.cost || 0).toFixed(2)}</span></div>
+              </div>
+              <div class="bars" style="flex:1;min-width:240px">
+                {#each magpieUsageBars as b (b.label)}
+                  <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / magpieUsageMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
+                {/each}
+              </div>
+            </div>
+            <div class="bars" style="margin-top:8px">
+              {#if (magpie?.agents || []).length === 0}
+                <span class="muted">暂无 Agent 接入</span>
+              {:else}
+                {#each (magpie?.agents || []).slice(0, 6) as ag, i (ag.name)}
+                  <div class="bar-row"><span class="bar-label" title={ag.name}>{ag.name}</span><div class="hbar-track"><div class="hbar-fill" style="width:100%;background:{CHART_COLORS[i % CHART_COLORS.length]}"></div></div><b class="bar-val magpie-model" title={ag.model}>{ag.model}</b></div>
+                {/each}
+              {/if}
+            </div>
+          {:else}
+            <div class="muted" style="margin:8px 0">Magpie 未运行或地址不可达：{magpie?.url || 'http://127.0.0.1:3425'}</div>
+          {/if}
         </section>
 
         <section class="chart-card">
@@ -1650,32 +1685,6 @@
               {/if}
             </div>
           </section>
-          {#if magpie?.online}
-            <section class="chart-card">
-              <h2>Magpie 用量（近 30 天）</h2>
-              {#if !(magpie?.usage?.calls || magpie?.usage?.input)}
-                <span class="muted">暂无用量数据</span>
-              {:else}
-                <div class="bars">
-                  {#each magpieUsageBars as b (b.label)}
-                    <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / magpieUsageMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
-                  {/each}
-                </div>
-              {/if}
-            </section>
-            <section class="chart-card">
-              <h2>Magpie Agent 映射</h2>
-              {#if (magpie?.agents || []).length === 0}
-                <span class="muted">未检测到 Magpie Agent 设置</span>
-              {:else}
-                <div class="bars">
-                  {#each (magpie?.agents || []).slice(0, 8) as ag, i (ag.name)}
-                    <div class="bar-row"><span class="bar-label" title={ag.name}>{ag.name}</span><div class="hbar-track"><div class="hbar-fill" style="width:100%;background:{CHART_COLORS[i % CHART_COLORS.length]}"></div></div><b class="bar-val magpie-model" title={ag.model}>{ag.model}</b></div>
-                  {/each}
-                </div>
-              {/if}
-            </section>
-          {/if}
         </div>
       </section>
     </div>
