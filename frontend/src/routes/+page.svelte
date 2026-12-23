@@ -500,6 +500,14 @@
     if (agentId) setChatAgent(agentId);
     await newSession();
   }
+  async function assignChatAgent(id) {
+    if (!id || id === chatAgent) return;
+    const cur = (sessions || []).find((s) => s.session_id === sessionId);
+    setChatAgent(id);
+    if (cur) await newSessionFor(id);
+    await tick();
+    chatInputEl?.focus();
+  }
   function toggleAgentCollapse(id) {
     collapsedAgents = { ...collapsedAgents, [id]: !collapsedAgents[id] };
     try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsedAgents)); } catch { /* ignore */ }
@@ -980,15 +988,19 @@
 
     <div class="chat-view">
       <div class="chat-head">
+        <span class="dispatch-label">分派给</span>
+        <select class="chat-agent-select" value={chatAgent} onchange={(e) => assignChatAgent(e.currentTarget.value)} title="选择执行对话的 Agent；切换 Agent 会为它新建对话">
+          {#if !enabledAgents.some((a) => a.id === chatAgent)}
+            <option value={chatAgent}>{chatAgent}（当前）</option>
+          {/if}
+          {#each enabledAgents as a (a.id)}
+            <option value={a.id}>{a.id} — {a.name} · {kindLabel(a.kind)}</option>
+          {/each}
+        </select>
         {#if chatAgentObj}
           <span class="agent-icon sm kind-{chatAgentObj.kind}">{agentIcon(chatAgentObj.kind)}</span>
-          <div class="chat-head-info">
-            <b>{chatAgentObj.id}</b>
-            <span class="muted">{chatAgentObj.name} · {kindLabel(chatAgentObj.kind)}{#if chatAgentObj.host} · 🖥 {chatAgentObj.host}{/if}</span>
-          </div>
           <span class="pill {statusClass(chatAgentObj)}">{statusLabel(chatAgentObj)}</span>
-        {:else}
-          <span class="muted">未选择 Agent</span>
+          {#if chatAgentObj.host}<span class="muted" style="font-size:11px">🖥 {chatAgentObj.host}</span>{/if}
         {/if}
         {#if chatDownstream.length}
           <span class="downstream-hint">下游 → {chatDownstream.join(' / ')}</span>
@@ -998,7 +1010,7 @@
       <div class="messages" bind:this={messagesEl}>
         <div class="chat-inner">
           {#if chatTasks.length === 0}
-            <div class="empty">从左侧选择 Agent 的对话，或点「＋ 新建对话」开始。每个对话固定属于左侧对应的 Agent。</div>
+            <div class="empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「＋ 新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
           {/if}
           {#each chatTasks as t (t.id)}
             <div class="msg user"><div class="bubble">{t.prompt}</div></div>
