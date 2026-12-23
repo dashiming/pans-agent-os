@@ -17,6 +17,7 @@
   let chatInput = $state('');
   let chatAgent = $state('echo');
   let sending = $state(false);
+  let stopping = $state(false);
   let messagesEl = $state(null);
   let chatInputEl = $state(null);
   let lastChatSig = '';
@@ -51,6 +52,11 @@
 
   let enabledAgents = $derived(agents.filter((a) => a.enabled));
   let chatDownstream = $derived(links.filter((l) => l.from_agent === chatAgent).map((l) => l.to_agent));
+  let chatActive = $derived(
+    [...chatTasks]
+      .reverse()
+      .find((t) => ['queued', 'running', 'waiting_approval', 'cancelling'].includes(t.status)) || null
+  );
 
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'sess-' + Date.now() + '-' + Math.random().toString(16).slice(2));
 
@@ -229,6 +235,20 @@
     } finally {
       sending = false;
       if (tab === 'chat' && chatInputEl) chatInputEl.focus();
+    }
+  }
+
+  async function stopChatTask() {
+    const t = chatActive;
+    if (!t || stopping) return;
+    stopping = true;
+    try {
+      await api('/tasks/' + t.id + '/cancel', { method: 'POST', body: '{}' });
+      await loadChat(true);
+    } catch (e) {
+      alert(e.message);
+    } finally {
+      stopping = false;
     }
   }
 
@@ -522,6 +542,11 @@
           placeholder={'分派给 ' + chatAgent + '：输入任务…'}
         ></textarea>
         <button onclick={sendChat} disabled={sending}>发送</button>
+        {#if chatActive}
+          <button class="warn stop-btn" onclick={stopChatTask} disabled={stopping} title="停止当前任务">
+            {stopping ? '停止中…' : '■ 停止'}
+          </button>
+        {/if}
       </div>
       <div class="hint">
         <span>会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span> · Enter 发送, Shift+Enter 换行 · 发送给 <b>{chatAgent}</b>

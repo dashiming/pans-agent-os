@@ -45,7 +45,9 @@ Console — Agent coordination map with big icons and links, plus Agent Manager,
   `连线` then a target agent to draw a persisted directed link (`pans_agent_links`, upstream → downstream),
   remove links from the chip bar; completed tasks fan out along links (see chained dispatch below).
 - **Task dispatch in chat**: `分派给` agent chips in the chat composer select the executing agent for each
-  message; `派任务` on an agent card jumps to chat with that agent selected.
+  message; `派任务` on an agent card jumps to chat with that agent selected. While a task is
+  running in the chat, a red `■ 停止` button next to `发送` cancels it via
+  `POST /pans/api/tasks/{id}/cancel`.
 - **Live agent runtime state**: `pans_agent_profiles` carries `status` (`idle/working/blocked/error`),
   `current_task_id`, `last_heartbeat`, `workspace`, `session_key`; the map and Dashboard show live
   status (edges animate while upstream is working, amber when blocked).

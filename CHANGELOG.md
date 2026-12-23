@@ -15,7 +15,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   (or Esc to cancel), `×` chip removes a link; `派任务` jumps to chat with that agent selected.
 - **Links API**: `GET/POST /pans/api/links`, `DELETE /pans/api/links/{id}`, `agent_links` in `/stats`.
 - **Chat dispatch chips**: `分派给` agent selector above the chat composer; downstream link hint;
-  sending a message dispatches the task to the selected agent.
+  sending a message dispatches the task to the selected agent; a red `■ 停止` button appears next to
+  `发送` while a task is active in the chat and cancels it (`POST /pans/api/tasks/{id}/cancel`).
 - **herdr adapter (`kind=herdr`)**: dispatch tasks to the herdr terminal-agent fleet
   (`agent prompt`), poll `agent get`, read output (`agent read`), cancel with `ctrl+c`, mirror blocked
   prompts into the kernel approval center (approve → `enter`, deny → `esc`); Mac fleet registered as
