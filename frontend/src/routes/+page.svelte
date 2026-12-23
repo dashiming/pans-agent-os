@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte';
   import { ChatMessage, markdownPart } from '@ljoukov/chat';
+  import SvelteVirtualChat from '@humanspeak/svelte-virtual-chat';
 
   const SESSION_KEY = 'pans_agent_os_session';
   const AGENT_KEY = 'pans_agent_os_agent';
@@ -24,7 +25,8 @@
   let chatAgent = $state('echo');
   let sending = $state(false);
   let stopping = $state(false);
-  let messagesEl = $state(null);
+  let chatViewport = $state(null);
+  let vcScrollTop = $state(0);
   let chatInputEl = $state(null);
   let lastChatSig = '';
 
@@ -614,54 +616,72 @@
     } catch (e) { alert(e.message); }
   }
   function nearBottom() {
-    if (!messagesEl) return true;
-    return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 200;
+    if (chatViewport?.isAtBottom) return chatViewport.isAtBottom();
+    return true;
   }
   function saveChatScroll() {
-    if (!sessionId || !messagesEl) return;
-    chatScrollMap = { ...chatScrollMap, [sessionId]: messagesEl.scrollTop };
+    if (!sessionId) return;
+    let top = vcScrollTop;
+    try { if (chatViewport?.getDebugInfo) top = chatViewport.getDebugInfo().scrollTop; } catch { /* ignore */ }
+    chatScrollMap = { ...chatScrollMap, [sessionId]: top };
     try { localStorage.setItem(CHAT_SCROLL_KEY, JSON.stringify(chatScrollMap)); } catch { /* ignore */ }
   }
   async function restoreChatScroll() {
     await tick();
-    if (!messagesEl) return;
+    const el = document.querySelector('.chat-viewport');
+    if (!el) return;
     const saved = chatScrollMap[sessionId];
-    const max = Math.max(0, messagesEl.scrollHeight - messagesEl.clientHeight);
-    if (typeof saved === 'number' && saved <= max + 4) {
-      messagesEl.scrollTop = saved;
-    } else {
-      messagesEl.scrollTop = max;
-    }
-    updateActiveUserMsg();
+    const apply = () => {
+      const max = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (typeof saved === 'number' && saved <= max + 240) el.scrollTop = saved;
+      else el.scrollTop = max;
+    };
+    apply();
+    // 二次校正：虚拟列表首帧用估算高度，测量完成后重新落位
+    setTimeout(apply, 700);
   }
-  function onChatScroll() {
-    updateActiveUserMsg();
-    saveChatScroll();
-  }
-  function updateActiveUserMsg() {
-    if (!messagesEl) return;
-    const users = [...messagesEl.querySelectorAll('.msg.user')];
-    if (!users.length) { activeUserMsg = 0; return; }
-    if (messagesEl.scrollTop + messagesEl.clientHeight >= messagesEl.scrollHeight - 48) {
-      activeUserMsg = users.length - 1;
-      return;
-    }
-    const rect = messagesEl.getBoundingClientRect();
-    const line = rect.top + rect.height * 0.42;
+  function updateActiveFromDom() {
+    const el = document.querySelector('.chat-viewport');
+    const n = chatTasks.length;
+    if (!el || n === 0) return;
+    if (chatViewport?.isAtBottom?.()) { activeUserMsg = n - 1; return; }
+    const line = el.getBoundingClientRect().top + el.clientHeight * 0.42;
     let idx = 0;
-    for (let k = 0; k < users.length; k++) {
-      if (users[k].getBoundingClientRect().top <= line) idx = k;
+    for (const it of el.querySelectorAll('.vc-item')) {
+      const ti = Number(it.dataset.taskIndex);
+      if (Number.isFinite(ti) && it.getBoundingClientRect().top <= line) idx = ti;
     }
-    activeUserMsg = idx;
+    activeUserMsg = Math.min(n - 1, Math.max(0, idx));
+  }
+  function onChatDebug(info) {
+    vcScrollTop = Number(info.scrollTop) || 0;
+    if (typeof window !== 'undefined') window.__vcDebug = { ...info };
+    updateActiveFromDom();
   }
   function scrollToUserMsg(i) {
-    const el = document.getElementById('user-msg-' + i);
-    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const el = document.querySelector('.chat-viewport');
+    if (!el) return;
+    const itemTop = () => {
+      const it = el.querySelector(`.vc-item[data-task-index="${i}"]`);
+      if (!it) return null;
+      return it.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 10;
+    };
+    const direct = itemTop();
+    if (direct !== null) {
+      el.scrollTo({ top: Math.max(0, direct), behavior: 'smooth' });
+      return;
+    }
+    // 未渲染：先用平均高度估算跳到大致位置，渲染后精确校正
+    const avg = (window.__vcDebug && window.__vcDebug.averageHeight) || 160;
+    el.scrollTo({ top: Math.max(0, i * avg - el.clientHeight * 0.3), behavior: 'auto' });
+    setTimeout(() => {
+      const t = itemTop();
+      if (t !== null) el.scrollTo({ top: Math.max(0, t), behavior: 'auto' });
+    }, 450);
   }
   async function scrollToBottom() {
     await tick();
-    if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
-    updateActiveUserMsg();
+    if (chatViewport?.scrollToBottom) chatViewport.scrollToBottom();
   }
 
   async function loadChat(forceScroll = false) {
@@ -1150,40 +1170,51 @@
         {/if}
         <span class="muted chat-head-session">会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span>
       </div>
-      <div class="messages" bind:this={messagesEl} onscroll={onChatScroll}>
-        <div class="chat-inner">
-          {#if chatTasks.length === 0}
-            <div class="empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
-          {/if}
-          {#each chatTasks as t, i (t.id)}
-            <div class="msg user" id={"user-msg-" + i}><ChatMessage message={chatMessageFor(t, 'user', t.prompt)} /></div>
-            {#if t.status === 'completed'}
-              <div class="msg assistant">
-                <div>
-                  <ChatMessage message={chatMessageFor(t, 'assistant', t.result || '(空回复)')} />
-                  <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
-                </div>
-              </div>
-            {:else if t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted'}
-              <div class="msg assistant">
-                <div>
-                  <div class="bubble error">{t.error || t.status}</div>
-                  <div class="meta">{t.agent_id} · {t.status}</div>
-                </div>
-              </div>
-            {:else}
-              <div class="msg assistant">
-                <div>
-                  <div class="running-line">
-                    <span class="muted">{t.status}</span>
-                    <span class="typing"><i></i><i></i><i></i></span>
+      <div class="messages">
+        {#if chatTasks.length === 0}
+          <div class="empty chat-empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
+        {:else}
+          <SvelteVirtualChat
+            bind:this={chatViewport}
+            messages={chatTasks}
+            getMessageId={(t) => t.id}
+            estimatedMessageHeight={160}
+            containerClass="vc-container"
+            viewportClass="chat-viewport"
+            onDebugInfo={onChatDebug}
+          >
+            {#snippet renderMessage(t, i)}
+              <div class="vc-item" data-task-index={i}>
+                <div class="msg user" id={"user-msg-" + i}><ChatMessage message={chatMessageFor(t, 'user', t.prompt)} /></div>
+                {#if t.status === 'completed'}
+                  <div class="msg assistant">
+                    <div>
+                      <ChatMessage message={chatMessageFor(t, 'assistant', t.result || '(空回复)')} />
+                      <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
+                    </div>
                   </div>
-                  <div class="meta">{t.agent_id} · 运行中{chatActivity ? ' · ' + chatActivity : ''}</div>
-                </div>
+                {:else if t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted'}
+                  <div class="msg assistant">
+                    <div>
+                      <div class="bubble error">{t.error || t.status}</div>
+                      <div class="meta">{t.agent_id} · {t.status}</div>
+                    </div>
+                  </div>
+                {:else}
+                  <div class="msg assistant">
+                    <div>
+                      <div class="running-line">
+                        <span class="muted">{t.status}</span>
+                        <span class="typing"><i></i><i></i><i></i></span>
+                      </div>
+                      <div class="meta">{t.agent_id} · 运行中{chatActivity ? ' · ' + chatActivity : ''}</div>
+                    </div>
+                  </div>
+                {/if}
               </div>
-            {/if}
-          {/each}
-        </div>
+            {/snippet}
+          </SvelteVirtualChat>
+        {/if}
       </div>
       {#if chatTasks.length > 0}
         <div class="msg-rail" title="每个灰点代表一次提问，点击跳转">
