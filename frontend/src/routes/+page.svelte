@@ -615,10 +615,15 @@
     if (!messagesEl) return;
     const users = [...messagesEl.querySelectorAll('.msg.user')];
     if (!users.length) { activeUserMsg = 0; return; }
-    const top = messagesEl.getBoundingClientRect().top + 90;
+    if (messagesEl.scrollTop + messagesEl.clientHeight >= messagesEl.scrollHeight - 48) {
+      activeUserMsg = users.length - 1;
+      return;
+    }
+    const rect = messagesEl.getBoundingClientRect();
+    const line = rect.top + rect.height * 0.42;
     let idx = 0;
     for (let k = 0; k < users.length; k++) {
-      if (users[k].getBoundingClientRect().top <= top) idx = k;
+      if (users[k].getBoundingClientRect().top <= line) idx = k;
     }
     activeUserMsg = idx;
   }
