@@ -10,7 +10,7 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use uuid::Uuid;
 
 use crate::events::{append_event, complete_task, set_task_status};
-use crate::still;
+use crate::herdr;
 use crate::models;
 use crate::scheduler;
 use crate::state::AppState;
@@ -411,9 +411,9 @@ async fn start_still_agent(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    let bin = state.cfg.still_agent_bin.clone();
+    let bin = state.cfg.herdr_bin.clone();
 
-    let agent = still::agent_get(&bin, session.as_deref(), &target).await?;
+    let agent = herdr::agent_get(&bin, session.as_deref(), &target).await?;
     let status = agent
         .get("agent_status")
         .and_then(|v| v.as_str())
@@ -433,7 +433,7 @@ async fn start_still_agent(
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
 
-    still::prompt(&bin, session.as_deref(), &target, prompt).await?;
+    herdr::prompt(&bin, session.as_deref(), &target, prompt).await?;
 
     let run_id = format!("still:{target}");
     sqlx::query("UPDATE pans_tasks SET status = 'running', run_id = $2, updated_at = now() WHERE id = $1")
@@ -472,14 +472,14 @@ async fn start_still_agent(
 
 
 async fn still_interrupt(state: &AppState, session: Option<&str>, target: &str) {
-    let bin = &state.cfg.still_agent_bin;
-    let _ = still::send_keys(bin, session, target, &["ctrl+c"]).await;
+    let bin = &state.cfg.herdr_bin;
+    let _ = herdr::send_keys(bin, session, target, &["ctrl+c"]).await;
     tokio::time::sleep(Duration::from_millis(1000)).await;
     // Some TUI harnesses (e.g. Codex) show a Cancel/Background/Exit menu on Ctrl+C.
-    if let Ok(a) = still::agent_get(bin, session, target).await {
+    if let Ok(a) = herdr::agent_get(bin, session, target).await {
         let st = a.get("agent_status").and_then(|v| v.as_str()).unwrap_or("");
         if matches!(st, "blocked" | "working") {
-            let _ = still::send_keys(bin, session, target, &["enter"]).await;
+            let _ = herdr::send_keys(bin, session, target, &["enter"]).await;
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
     }
@@ -495,7 +495,7 @@ async fn still_watch(
     initial_completion: i64,
     initial_state_seq: i64,
 ) -> anyhow::Result<()> {
-    let bin = state.cfg.still_agent_bin.clone();
+    let bin = state.cfg.herdr_bin.clone();
     let started = tokio::time::Instant::now();
     let prompt_at = tokio::time::Instant::now();
     let timeout = Duration::from_secs(state.cfg.task_timeout_secs);
@@ -552,7 +552,7 @@ async fn still_watch(
             break;
         }
 
-        match still::agent_get(&bin, session.as_deref(), &target).await {
+        match herdr::agent_get(&bin, session.as_deref(), &target).await {
             Ok(agent) => {
                 failures = 0;
                 let status = agent
@@ -604,7 +604,7 @@ async fn still_watch(
                         .fetch_optional(&state.pool)
                         .await?;
                         if existing.is_none() {
-                            let screen = still::read_output(&bin, session.as_deref(), &target, 40)
+                            let screen = herdr::read_output(&bin, session.as_deref(), &target, 40)
                                 .await
                                 .unwrap_or_default();
                             let aid = Uuid::new_v4();
@@ -670,10 +670,10 @@ async fn still_watch(
                         || state_seq > initial_state_seq
                         || seen_working;
                     if changed {
-                        let raw = still::read_output(&bin, session.as_deref(), &target, 140)
+                        let raw = herdr::read_output(&bin, session.as_deref(), &target, 140)
                             .await
                             .unwrap_or_default();
-                        let cleaned = still::extract_after_prompt(&raw, &prompt);
+                        let cleaned = herdr::extract_after_prompt(&raw, &prompt);
                         complete_task(&state, task_id, "completed", Some(&cleaned), None).await?;
                         append_event(
                             &state.pool,

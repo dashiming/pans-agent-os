@@ -445,33 +445,45 @@ pub async fn host_memory(State(state): State<AppState>) -> ApiResult<Json<Value>
     Ok(Json(state.host_monitor.snapshot().await))
 }
 
-pub async fn still_core_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    Ok(Json(state.still.status().await))
+pub async fn list_plugins(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::plugins::list(&state).await?))
 }
 
-pub async fn still_core_check(State(state): State<AppState>) -> ApiResult<Response> {
-    match state.still.check_update().await {
+pub async fn get_plugin(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    match crate::plugins::status(&state, &id).await {
         Ok(v) => Ok(Json(v).into_response()),
-        Err(e) => Ok((
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"error": format!("Still Agent update check failed: {e}")})),
-        )
-            .into_response()),
+        Err(e) => Ok((StatusCode::NOT_FOUND, Json(json!({"error": e.to_string()}))).into_response()),
     }
 }
 
-pub async fn still_core_update(
+pub async fn check_plugin(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    match crate::plugins::check(&state, &id).await {
+        Ok(v) => Ok(Json(v).into_response()),
+        Err(e) => Ok((StatusCode::BAD_GATEWAY, Json(json!({"error": format!("plugin check failed: {e}")}))).into_response()),
+    }
+}
+
+pub async fn update_plugin(
     State(state): State<AppState>,
+    Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Response> {
     let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
-    match state.still.update(force).await {
+    match crate::plugins::update(&state, &id, force).await {
         Ok(v) => Ok(Json(v).into_response()),
-        Err(e) => Ok((
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"error": format!("Still Agent core update failed: {e}")})),
-        )
-            .into_response()),
+        Err(e) => Ok((StatusCode::BAD_GATEWAY, Json(json!({"error": format!("plugin update failed: {e}")}))).into_response()),
+    }
+}
+
+pub async fn patch_plugin(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    match crate::plugins::patch(&state, &id, enabled).await {
+        Ok(v) => Ok(Json(v).into_response()),
+        Err(e) => Ok((StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response()),
     }
 }
 
@@ -906,7 +918,7 @@ pub async fn decide_approval(
                 .into_response());
         }
         let key = if approved { "enter" } else { "esc" };
-        match crate::still::send_keys(&state.cfg.still_agent_bin, session, &target, &[key]).await {
+        match crate::herdr::send_keys(&state.cfg.herdr_bin, session, &target, &[key]).await {
             Ok(out) => extra = json!({"still": out}),
             Err(e) => {
                 return Ok((

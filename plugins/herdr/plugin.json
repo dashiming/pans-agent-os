@@ -1,0 +1,12 @@
+{
+  "id": "herdr",
+  "name": "Herdr",
+  "kind": "terminal-agent-core",
+  "version": "0.9.5",
+  "description": "Herdr 终端 Agent 舰队核心：管理持久终端 Agent（Pi / Codex / Claude），提供任务派发、状态、按键和输出读取。",
+  "source": "built-in",
+  "upstream": "herdrdev/herdr",
+  "update_url": "https://herdr.dev/latest.json",
+  "bin_env": "HERDR_BIN",
+  "capabilities": ["agent-fleet", "terminal-session", "task-dispatch", "core-update"]
+}

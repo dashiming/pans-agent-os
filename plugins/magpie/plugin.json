@@ -1,0 +1,13 @@
+{
+  "id": "magpie",
+  "name": "Magpie",
+  "kind": "model-gateway",
+  "version": "0.1.6653",
+  "description": "Magpie 本地模型网关：统一模型路由、协议转换、用量统计、配额和 Agent 模型配置。",
+  "source": "built-in",
+  "upstream": "yetone/magpie",
+  "update_url": "https://api.github.com/repos/yetone/magpie/releases/latest",
+  "bin_env": "MAGPIE_BIN",
+  "gateway_url_env": "MAGPIE_URL",
+  "capabilities": ["model-gateway", "usage-stats", "agent-model-config", "core-update"]
+}

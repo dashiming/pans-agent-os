@@ -58,18 +58,23 @@
   let links = $state([]);
   let modelsEndpoints = $state([]);
   let modelsScanning = $state(false);
-  let magpie = $state(null);
-  let magpieTimer = null;
+  let plugins = $state(null);
+  let pluginBusy = $state(false);
+  let pluginMsg = $state({});
   let newModelUrl = $state('');
   let newModelName = $state('');
   let newModelKey = $state('');
-  let stillInfo = $state(null);
-  let stillBusy = $state(false);
-  let stillMsg = $state('');
   let hostMem = $state({ hosts: [] });
-  let stillOk = $derived(!!stillInfo?.core_version && !stillInfo?.update_available);
-  let stillColor = $derived(!stillInfo?.core_installed ? '#f85149' : stillInfo?.update_available ? '#d29922' : '#3fb950');
-  let stillRingPct = $derived(stillOk ? 100 : stillInfo?.core_installed ? 72 : 22);
+  let herdrEntry = $derived((plugins?.plugins || []).find((p) => p.id === 'herdr') || null);
+  let magpieEntry = $derived((plugins?.plugins || []).find((p) => p.id === 'magpie') || null);
+  let herdr = $derived(herdrEntry?.plugin || null);
+  let magpie = $derived(magpieEntry?.plugin || null);
+  let herdrOk = $derived(!!herdr?.core_version && !herdr?.update_available);
+  let herdrColor = $derived(!herdr?.core_installed ? '#f85149' : herdr?.update_available ? '#d29922' : '#3fb950');
+  let herdrRingPct = $derived(herdrOk ? 100 : herdr?.core_installed ? 72 : 22);
+  let magpieOk = $derived(!!magpie?.online && !magpie?.update_available);
+  let magpieColor = $derived(!magpie?.online ? '#f85149' : magpie?.update_available ? '#d29922' : '#3fb950');
+  let magpieRingPct = $derived(magpieOk ? 100 : magpie?.online ? 72 : 22);
   const APPROVAL_C = 2 * Math.PI * 38;
   let positions = $state({});
   let mapEl = $state(null);
@@ -372,7 +377,7 @@
     return palette[h % palette.length];
   }
   function kindLabel(kind) {
-    return ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: 'Still Agent', herdr: 'Still Agent' })[kind] || kind;
+    return ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: 'Herdr（终端 Agent）', herdr: 'Herdr（终端 Agent）' })[kind] || kind;
   }
 
   async function loadAgents() {
@@ -393,31 +398,37 @@
     try { hostMem = await api('/hosts/memory'); } catch { /* ignore */ }
   }
 
-  async function loadStill() {
-    try { stillInfo = await api('/still'); } catch { /* ignore */ }
+  async function loadPlugins() {
+    try { plugins = await api('/plugins'); } catch { plugins = null; }
   }
-  async function checkStillUpdate() {
-    stillBusy = true; stillMsg = '';
+  function setPluginMsg(id, msg) { pluginMsg = { ...pluginMsg, [id]: msg }; }
+  async function checkPlugin(id) {
+    pluginBusy = true; setPluginMsg(id, '检查中…');
     try {
-      stillInfo = await api('/still/check', { method: 'POST', body: '{}' });
-    } catch (e) { alert(e.message); }
-    finally { stillBusy = false; }
+      await api(`/plugins/${id}/check`, { method: 'POST', body: '{}' });
+      setPluginMsg(id, '已检查最新');
+      await loadPlugins();
+    } catch (e) { setPluginMsg(id, e.message); alert(e.message); }
+    finally { pluginBusy = false; }
   }
-  async function updateStillCore() {
-    stillBusy = true; stillMsg = '';
+  async function updatePlugin(id) {
+    pluginBusy = true; setPluginMsg(id, '升级中…');
     try {
-      const r = await api('/still/update', { method: 'POST', body: JSON.stringify({}) });
-      stillMsg = r.updated ? `核心已更新：${r.from_version || '?'} → ${r.to_version}` : (r.message || '已是最新版本');
-      stillInfo = await api('/still');
+      const r = await api(`/plugins/${id}/update`, { method: 'POST', body: JSON.stringify({}) });
+      setPluginMsg(id, r.updated ? `已升级：${r.from_version || '?'} → ${r.to_version}` : (r.message || '已是最新版本'));
+      await loadPlugins();
+    } catch (e) { setPluginMsg(id, e.message); alert(e.message); }
+    finally { pluginBusy = false; }
+  }
+  async function togglePlugin(id, enabled) {
+    try {
+      await api(`/plugins/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
+      await loadPlugins();
     } catch (e) { alert(e.message); }
-    finally { stillBusy = false; }
   }
 
   async function loadModels() {
     try { modelsEndpoints = await api('/models'); } catch { /* ignore */ }
-  }
-  async function loadMagpie() {
-    try { magpie = await api('/magpie'); } catch { magpie = null; }
   }
   function normalizeEndpointUrl(u) {
     return String(u || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
@@ -930,7 +941,7 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadMagpie(), loadStill(), loadHostMemory(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
+    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadPlugins(), loadHostMemory(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
     if (tab === 'console' || tab === 'dashboard') {
       await loadTasks();
       if (tab === 'console' && selected) await openTask(selected);
@@ -944,9 +955,9 @@
       loadTasks();
       if (next === 'console' && selected) openTask(selected);
       loadLinks();
-      loadStill();
     }
-    if (next === 'models') { loadModels(); loadAgents(); loadMagpie(); }
+    if (next === 'models') { loadModels(); loadAgents(); }
+    if (next === 'plugins') loadPlugins();
     if (next === 'chat') loadChat();
   }
 
@@ -958,7 +969,7 @@
     const savedAgent = localStorage.getItem(AGENT_KEY);
     if (savedAgent) chatAgent = savedAgent;
     const savedTab = localStorage.getItem(TAB_KEY);
-    if (['chat', 'dashboard', 'models', 'memory', 'console'].includes(savedTab)) tab = savedTab;
+    if (['chat', 'dashboard', 'models', 'plugins', 'memory', 'console'].includes(savedTab)) tab = savedTab;
     refreshAll();
     timer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
@@ -969,7 +980,7 @@
       loadStats();
       loadSessions();
       loadModels();
-      if (tab === 'models') loadMagpie();
+      if (tab === 'plugins') loadPlugins();
       if (tab === 'dashboard') loadHostMemory();
       if (tab === 'console' || tab === 'dashboard') {
         loadTasks();
@@ -979,7 +990,7 @@
     }, 1500);
   });
 
-  onDestroy(() => { if (timer) clearInterval(timer); if (magpieTimer) clearInterval(magpieTimer); });
+  onDestroy(() => { if (timer) clearInterval(timer); });
 </script>
 
 <svelte:window onpointermove={onWindowPointerMove} onkeydown={onWindowKeydown} />
@@ -990,6 +1001,7 @@
     <button class:active={tab === 'chat'} onclick={() => switchTab('chat')}>对话框</button>
     <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>Dashboard</button>
     <button class:active={tab === 'models'} onclick={() => switchTab('models')}>大模型</button>
+    <button class:active={tab === 'plugins'} onclick={() => switchTab('plugins')}>Plugins</button>
     <button class:active={tab === 'memory'} onclick={() => switchTab('memory')}>记忆</button>
     <button class:active={tab === 'console'} onclick={() => switchTab('console')}>
       控制台{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
@@ -1356,74 +1368,6 @@
             <button class="ghost" onclick={refreshModels}>刷新探测</button>
           </div>
         </div>
-        <div class="chart-grid magpie-grid" style="margin-top:10px">
-          <section class="chart-card">
-            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-              <h2>Magpie 网关 <span class="muted map-sub">· 开源 MIT · 本地模型路由 / 配额 / Agent 映射</span></h2>
-              <span class="pill {magpie?.online ? 'status-idle' : 'status-error'}">{magpie?.online ? '在线' : '离线'}</span>
-            </div>
-            {#if magpie?.online}
-              <div class="chart-row">
-                <svg viewBox="0 0 120 120" class="chart-donut">
-                  <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
-                  <circle cx="60" cy="60" r="44" fill="none" stroke="#58a6ff" stroke-width="14" stroke-dasharray={`${Math.min(100, magpie?.model_count ? 100 : 0) / 100 * (2 * Math.PI * 44)} ${2 * Math.PI * 44}`} transform="rotate(-90 60 60)" />
-                  <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{magpie?.model_count || 0}</text>
-                  <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">模型</text>
-                </svg>
-                <div class="chart-legend">
-                  <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">网关</span><span class="legend-val" title={magpie?.url}>{magpie?.url}</span></div>
-                  <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">账户</span><span class="legend-val">{magpie?.accounts?.length || 0}</span></div>
-                  <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">30天调用</span><span class="legend-val">{magpie?.usage?.calls || 0}</span></div>
-                  <div class="legend-row"><span class="legend-dot" style="background:#a371f7"></span><span class="legend-label">成本</span><span class="legend-val">${Number(magpie?.usage?.cost || 0).toFixed(2)}</span></div>
-                </div>
-              </div>
-              <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
-                <button class="ghost mini" onclick={addMagpieEndpoint}>加入模型列表</button>
-                <button class="mini" onclick={assignPiMagpie}>pi 切到 Magpie</button>
-                <span class="muted" style="font-size:11px">只改 Pans Agent OS 里 pi 的任务模型；不改 Magpie 全局设置</span>
-              </div>
-            {:else}
-              <div class="muted" style="margin:8px 0">Magpie 未运行或地址不可达：{magpie?.url || 'http://127.0.0.1:3425'}（可用 MAGPIE_URL 配置）</div>
-            {/if}
-          </section>
-          <section class="chart-card">
-            <h2>Magpie 用量（近 30 天）</h2>
-            {#if magpieUsageBars.length === 0 || !(magpie?.usage?.calls || magpie?.usage?.input)}
-              <span class="muted">暂无用量数据</span>
-            {:else}
-              <div class="bars">
-                {#each magpieUsageBars as b (b.label)}
-                  <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / magpieUsageMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
-                {/each}
-              </div>
-            {/if}
-          </section>
-          <section class="chart-card">
-            <h2>Magpie 模型</h2>
-            {#if magpieModelBars.length === 0}
-              <span class="muted">暂无模型</span>
-            {:else}
-              <div class="bars">
-                {#each magpieModelBars as b (b.key)}
-                  <div class="bar-row"><span class="bar-label" title={b.label}>{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / magpieModelMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{fmtCtx(b.value)}</b></div>
-                {/each}
-              </div>
-            {/if}
-          </section>
-          <section class="chart-card">
-            <h2>Magpie Agent 映射</h2>
-            {#if (magpie?.agents || []).length === 0}
-              <span class="muted">未检测到 Magpie Agent 设置</span>
-            {:else}
-              <div class="bars">
-                {#each (magpie?.agents || []).slice(0, 8) as ag, i (ag.name)}
-                  <div class="bar-row"><span class="bar-label" title={ag.name}>{ag.name}</span><div class="hbar-track"><div class="hbar-fill" style="width:100%;background:{CHART_COLORS[i % CHART_COLORS.length]}"></div></div><b class="bar-val magpie-model" title={ag.model}>{ag.model}</b></div>
-                {/each}
-              </div>
-            {/if}
-          </section>
-        </div>
-
         <div class="chart-grid">
           <section class="chart-card">
             <h2>端点状态</h2>
@@ -1562,7 +1506,7 @@
             </div>
           {/each}
         </div>
-        <div class="muted" style="font-size:11px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；echo 无模型；hermes / Still Agent 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
+        <div class="muted" style="font-size:11px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；echo 无模型；hermes / Herdr 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
       </section>
 
       <section class="chart-card">
@@ -1626,6 +1570,113 @@
             {/each}
           </div>
         {/if}
+      </section>
+    </div>
+  </div>
+{:else if tab === 'plugins'}
+  <div class="console-view">
+    <div class="dash">
+      <section>
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <h2>Plugins <span class="muted map-sub">· 内置插件 · 管理 / 检查更新 / 升级核心</span></h2>
+          <div class="row" style="gap:6px">
+            <button class="ghost mini" onclick={loadPlugins}>刷新</button>
+          </div>
+        </div>
+        <div class="chart-grid" style="margin-top:10px">
+          <section class="chart-card">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <h2>Herdr <span class="muted map-sub">· 终端 Agent 舰队核心</span></h2>
+              <span class="pill {herdrEntry?.enabled === false ? 'status-error' : 'status-idle'}">{herdrEntry?.enabled === false ? '已停用' : '已启用'}</span>
+            </div>
+            <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">
+              <svg viewBox="0 0 100 100" width="96" height="96" style="flex:0 0 auto">
+                <circle cx="50" cy="50" r="40" fill="none" stroke="#1c2a38" stroke-width="10" />
+                <circle cx="50" cy="50" r="40" fill="none" stroke={herdrColor} stroke-width="10" stroke-linecap="round"
+                  stroke-dasharray={`${herdrRingPct}% ${2 * Math.PI * 40}`} transform="rotate(-90 50 50)" />
+                <text x="50" y="47" text-anchor="middle" fill="#e6edf3" font-size="14" font-weight="700">{herdr?.core_version || 'N/A'}</text>
+                <text x="50" y="62" text-anchor="middle" fill="#8b949e" font-size="8">核心版本</text>
+              </svg>
+              <div style="flex:1;min-width:220px">
+                <div class="chart-legend">
+                  <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">类型</span><span class="legend-val">{herdrEntry?.manifest?.kind || 'terminal-agent-core'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">上游</span><span class="legend-val">{herdrEntry?.manifest?.upstream || 'herdrdev/herdr'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">最新版本</span><span class="legend-val">{herdr?.latest_version || '—'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{herdrColor}"></span><span class="legend-label">状态</span><span class="legend-val">{herdr?.update_available ? '可更新' : herdr?.core_installed ? '正常' : '未安装'}</span></div>
+                </div>
+                <div class="muted" style="font-size:11px;margin-top:6px;word-break:break-all">核心路径：{herdr?.core_bin || '—'}{#if herdr?.checked_at} · 检查于 {fmtClock(Date.parse(herdr.checked_at))}{/if}</div>
+                {#if herdr?.last_error}<div class="muted" style="font-size:11px;color:#f88">· {herdr.last_error}</div>{/if}
+                {#if pluginMsg.herdr}<div class="muted" style="font-size:11px;color:#7ee787">· {pluginMsg.herdr}</div>{/if}
+              </div>
+            </div>
+            <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+              <button class="ghost mini" onclick={() => checkPlugin('herdr')} disabled={pluginBusy}>检查更新</button>
+              <button class="mini" onclick={() => updatePlugin('herdr')} disabled={pluginBusy}>升级核心</button>
+              <button class="ghost mini" onclick={() => togglePlugin('herdr', herdrEntry?.enabled === false)} disabled={pluginBusy}>{herdrEntry?.enabled === false ? '启用' : '停用'}</button>
+            </div>
+          </section>
+          <section class="chart-card">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <h2>Magpie <span class="muted map-sub">· 本地模型网关</span></h2>
+              <span class="pill {magpieEntry?.enabled === false ? 'status-error' : (magpie?.online ? 'status-idle' : 'status-error')}">{magpieEntry?.enabled === false ? '已停用' : magpie?.online ? '在线' : '离线'}</span>
+            </div>
+            <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">
+              <svg viewBox="0 0 100 100" width="96" height="96" style="flex:0 0 auto">
+                <circle cx="50" cy="50" r="40" fill="none" stroke="#1c2a38" stroke-width="10" />
+                <circle cx="50" cy="50" r="40" fill="none" stroke={magpieColor} stroke-width="10" stroke-linecap="round"
+                  stroke-dasharray={`${magpieRingPct}% ${2 * Math.PI * 40}`} transform="rotate(-90 50 50)" />
+                <text x="50" y="47" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">{magpie?.cli_version || 'N/A'}</text>
+                <text x="50" y="62" text-anchor="middle" fill="#8b949e" font-size="8">CLI 版本</text>
+              </svg>
+              <div style="flex:1;min-width:220px">
+                <div class="chart-legend">
+                  <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">网关</span><span class="legend-val" title={magpie?.url}>{magpie?.url || '—'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">模型数</span><span class="legend-val">{magpie?.model_count || 0}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">最新版本</span><span class="legend-val">{magpie?.latest_version || '—'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{magpieColor}"></span><span class="legend-label">状态</span><span class="legend-val">{magpie?.update_available ? '可更新' : magpie?.online ? '正常' : '离线'}</span></div>
+                </div>
+                <div class="muted" style="font-size:11px;margin-top:6px;word-break:break-all">CLI：{magpie?.cli_bin || 'magpie'}{#if magpie?.checked_at} · 检查于 {fmtClock(Date.parse(magpie.checked_at))}{/if}</div>
+                {#if magpie?.last_error}<div class="muted" style="font-size:11px;color:#f88">· {magpie.last_error}</div>{/if}
+                {#if pluginMsg.magpie}<div class="muted" style="font-size:11px;color:#7ee787">· {pluginMsg.magpie}</div>{/if}
+              </div>
+            </div>
+            <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+              <button class="ghost mini" onclick={() => checkPlugin('magpie')} disabled={pluginBusy}>检查更新</button>
+              <button class="mini" onclick={() => updatePlugin('magpie')} disabled={pluginBusy}>升级核心</button>
+              <button class="ghost mini" onclick={() => togglePlugin('magpie', magpieEntry?.enabled === false)} disabled={pluginBusy}>{magpieEntry?.enabled === false ? '启用' : '停用'}</button>
+              {#if magpie?.online}
+                <button class="ghost mini" onclick={addMagpieEndpoint}>加入模型列表</button>
+                <button class="ghost mini" onclick={assignPiMagpie}>pi 切到 Magpie</button>
+              {/if}
+            </div>
+          </section>
+          {#if magpie?.online}
+            <section class="chart-card">
+              <h2>Magpie 用量（近 30 天）</h2>
+              {#if !(magpie?.usage?.calls || magpie?.usage?.input)}
+                <span class="muted">暂无用量数据</span>
+              {:else}
+                <div class="bars">
+                  {#each magpieUsageBars as b (b.label)}
+                    <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / magpieUsageMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
+                  {/each}
+                </div>
+              {/if}
+            </section>
+            <section class="chart-card">
+              <h2>Magpie Agent 映射</h2>
+              {#if (magpie?.agents || []).length === 0}
+                <span class="muted">未检测到 Magpie Agent 设置</span>
+              {:else}
+                <div class="bars">
+                  {#each (magpie?.agents || []).slice(0, 8) as ag, i (ag.name)}
+                    <div class="bar-row"><span class="bar-label" title={ag.name}>{ag.name}</span><div class="hbar-track"><div class="hbar-fill" style="width:100%;background:{CHART_COLORS[i % CHART_COLORS.length]}"></div></div><b class="bar-val magpie-model" title={ag.model}>{ag.model}</b></div>
+                  {/each}
+                </div>
+              {/if}
+            </section>
+          {/if}
+        </div>
       </section>
     </div>
   </div>
@@ -1709,7 +1760,7 @@
                 <option value="echo">测试回声 (echo)</option>
                 <option value="hermes">Hermes Agent</option>
                 <option value="pi">Pi（直接任务）</option>
-                <option value="session">Still Agent</option>
+                <option value="session">Herdr（终端 Agent）</option>
               </select>
               <button onclick={submitNewAgent}>添加</button>
               <button class="ghost" onclick={closeMapPanel}>取消</button>
@@ -1733,7 +1784,7 @@
                   <option value="echo">测试回声 (echo)</option>
                   <option value="hermes">Hermes Agent</option>
                   <option value="pi">Pi（直接任务）</option>
-                  <option value="session">Still Agent</option>
+                  <option value="session">Herdr（终端 Agent）</option>
                 </select>
                 <label class="muted" style="font-size:11px"><input type="checkbox" bind:checked={editEnabled} /> 启用</label>
               </div>
@@ -1844,35 +1895,6 @@
         {/if}
       </div>
     </section>
-
-    <section class="chart-card">
-        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-          <h2>Still Agent 核心</h2>
-          <div class="row" style="gap:6px">
-            <button class="ghost mini" onclick={checkStillUpdate} disabled={stillBusy}>{stillBusy ? '检查中…' : '检查更新'}</button>
-            <button class="mini" onclick={updateStillCore} disabled={stillBusy}>{stillBusy ? '更新中…' : '更新核心'}</button>
-          </div>
-        </div>
-        <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">
-          <svg viewBox="0 0 100 100" width="96" height="96" style="flex:0 0 auto">
-            <circle cx="50" cy="50" r="40" fill="none" stroke="#1c2a38" stroke-width="10" />
-            <circle cx="50" cy="50" r="40" fill="none" stroke={stillColor} stroke-width="10" stroke-linecap="round"
-              stroke-dasharray={`${stillRingPct}% ${2 * Math.PI * 40}`} transform="rotate(-90 50 50)" />
-            <text x="50" y="47" text-anchor="middle" fill="#e6edf3" font-size="15" font-weight="700">{stillInfo?.core_version || 'N/A'}</text>
-            <text x="50" y="62" text-anchor="middle" fill="#8b949e" font-size="8">核心版本</text>
-          </svg>
-          <div style="flex:1;min-width:220px">
-            <div class="chart-legend">
-              <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">核心名称</span><span class="legend-val">Still Agent</span></div>
-              <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">最新上游版本</span><span class="legend-val">{stillInfo?.latest_version || '—'}</span></div>
-              <div class="legend-row"><span class="legend-dot" style="background:{stillColor}"></span><span class="legend-label">状态</span><span class="legend-val">{stillInfo?.update_available ? '可更新' : stillInfo?.core_installed ? '正常' : '未安装'}</span></div>
-            </div>
-            <div class="muted" style="font-size:11px;margin-top:6px;word-break:break-all">核心路径：{stillInfo?.core_bin || '—'}{#if stillInfo?.checked_at} · 检查于 {fmtClock(Date.parse(stillInfo.checked_at))}{/if}</div>
-            {#if stillInfo?.last_error}<div class="muted" style="font-size:11px;color:#f88">· {stillInfo.last_error}</div>{/if}
-            {#if stillMsg}<div class="muted" style="font-size:11px;color:#7ee787">· {stillMsg}</div>{/if}
-          </div>
-        </div>
-      </section>
 
       <div class="chart-grid">
         <section class="chart-card">

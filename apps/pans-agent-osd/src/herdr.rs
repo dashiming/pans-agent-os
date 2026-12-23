@@ -19,7 +19,7 @@ pub async fn run(
     let out = cmd
         .output()
         .await
-        .map_err(|e| anyhow!("failed to run Still Agent core ({bin}): {e}"))?;
+        .map_err(|e| anyhow!("failed to run Herdr core ({bin}): {e}"))?;
     Ok((
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).to_string(),
@@ -46,14 +46,14 @@ pub async fn agent_get(bin: &str, session: Option<&str>, target: &str) -> anyhow
     let has_error = v.get("error").is_some();
     if !ok || v.is_null() || has_error {
         bail!(
-            "Still Agent agent get {target} failed: {}",
+            "Herdr agent get {target} failed: {}",
             truncate(&format!("{out} {err}").trim(), 400)
         );
     }
     v.pointer("/result/agent")
         .cloned()
         .or_else(|| v.get("result").cloned())
-        .ok_or_else(|| anyhow!("Still Agent agent get {target}: no agent in response: {}", truncate(&out, 300)))
+        .ok_or_else(|| anyhow!("Herdr agent get {target}: no agent in response: {}", truncate(&out, 300)))
 }
 
 /// Submit a prompt (non-blocking) to a herdr agent.
@@ -68,7 +68,7 @@ pub async fn prompt(
     let has_error = v.get("error").is_some();
     if !ok || v.is_null() || has_error {
         bail!(
-            "Still Agent prompt {target} failed: {}",
+            "Herdr prompt {target} failed: {}",
             truncate(&format!("{out} {err}").trim(), 500)
         );
     }
@@ -86,7 +86,7 @@ pub async fn send_keys(
     let (ok, out, err) = run(bin, session, &args).await?;
     if !ok {
         bail!(
-            "Still Agent send-keys {target} {:?} failed: {}",
+            "Herdr send-keys {target} {:?} failed: {}",
             keys,
             truncate(&format!("{out} {err}").trim(), 400)
         );
@@ -118,7 +118,7 @@ pub async fn read_output(
     .await?;
     if !ok {
         bail!(
-            "Still Agent read {target} failed: {}",
+            "Herdr read {target} failed: {}",
             truncate(&format!("{out} {err}").trim(), 400)
         );
     }
@@ -222,9 +222,9 @@ pub fn extract_after_prompt(raw: &str, prompt: &str) -> String {
 
 
 // ===========================================================================
-// Still Agent core management (rebranded upstream herdr release binary).
-// The CLI adapter above talks JSON to the Still Agent core socket; the core
-// binary lives at `still_agent_bin` and can be updated from the upstream
+// Herdr core management (rebranded upstream herdr release binary).
+// The CLI adapter above talks JSON to the Herdr core socket; the core
+// binary lives at `herdr_bin` and can be updated from the upstream
 // release manifest (https://herdr.dev/latest.json) with sha256 verification.
 // ===========================================================================
 
@@ -238,13 +238,13 @@ use sha2::{Digest, Sha256};
 const MANIFEST_URL: &str = "https://herdr.dev/latest.json";
 
 #[derive(Clone)]
-pub struct StillAgent {
+pub struct HerdrCore {
     pub bin: String,
-    cache: Arc<Mutex<StillCache>>,
+    cache: Arc<Mutex<HerdrCache>>,
 }
 
 #[derive(Clone, Default)]
-struct StillCache {
+struct HerdrCache {
     latest_version: Option<String>,
     latest_notes: Option<String>,
     checked_at: Option<String>,
@@ -282,9 +282,9 @@ async fn core_version(bin: &str) -> Option<String> {
     None
 }
 
-async fn http_get_bytes(url: &str, timeout_secs: u64, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
+pub(crate) async fn http_get_bytes(url: &str, timeout_secs: u64, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
     let mut proxies: Vec<Option<String>> = Vec::new();
-    for key in ["STILL_UPDATE_PROXY", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+    for key in ["HERDR_UPDATE_PROXY", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
         if let Ok(p) = std::env::var(key) {
             if !p.trim().is_empty() {
                 proxies.push(Some(p));
@@ -299,7 +299,7 @@ async fn http_get_bytes(url: &str, timeout_secs: u64, max_bytes: usize) -> anyho
     for proxy in proxies {
         let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(timeout_secs))
-            .user_agent("PansAgentOS-StillAgent/0.1");
+            .user_agent("PansAgentOS-HerdrCore/0.1");
         if let Some(p) = &proxy {
             match reqwest::Proxy::all(p) {
                 Ok(pr) => builder = builder.proxy(pr),
@@ -337,11 +337,11 @@ async fn fetch_manifest() -> anyhow::Result<Value> {
     serde_json::from_slice::<Value>(&bytes).map_err(|e| anyhow!("invalid update manifest: {e}"))
 }
 
-impl StillAgent {
+impl HerdrCore {
     pub fn new(bin: String) -> Self {
         Self {
             bin,
-            cache: Arc::new(Mutex::new(StillCache::default())),
+            cache: Arc::new(Mutex::new(HerdrCache::default())),
         }
     }
 
@@ -369,7 +369,7 @@ impl StillAgent {
             _ => false,
         };
         json!({
-            "name": "Still Agent",
+            "name": "Herdr",
             "upstream": "herdrdev/herdr",
             "core_bin": self.bin,
             "core_installed": installed,
@@ -419,7 +419,7 @@ impl StillAgent {
         {
             let mut c = self.cache.lock().await;
             if c.updating {
-                bail!("Still Agent core update already in progress");
+                bail!("Herdr core update already in progress");
             }
             c.updating = true;
         }
@@ -457,10 +457,10 @@ impl StillAgent {
             return Ok(json!({
                 "updated": false,
                 "already_latest": true,
-                "name": "Still Agent",
+                "name": "Herdr",
                 "from_version": current,
                 "to_version": latest,
-                "message": format!("Still Agent core already up to date ({latest})"),
+                "message": format!("Herdr core already up to date ({latest})"),
             }));
         }
         let key = platform_key();
@@ -488,7 +488,7 @@ impl StillAgent {
         let fname = target
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("still-agent-core");
+            .unwrap_or("herdr-core");
         let tmp = target.with_file_name(format!(".{fname}.new-{}", std::process::id()));
         std::fs::write(&tmp, &bytes)?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
@@ -516,7 +516,7 @@ impl StillAgent {
         Ok(json!({
             "updated": true,
             "already_latest": false,
-            "name": "Still Agent",
+            "name": "Herdr",
             "from_version": current,
             "to_version": new_ver,
             "path": target.to_string_lossy(),
@@ -524,7 +524,7 @@ impl StillAgent {
             "upstream_url": url,
             "sha256": actual_sha,
             "notes": notes.map(|n| n.chars().take(600).collect::<String>()),
-            "message": "Still Agent core updated; restart the core server to apply to existing sessions",
+            "message": "Herdr core updated; restart the core server to apply to existing sessions",
         }))
     }
 }

@@ -9,7 +9,8 @@ pub struct AppState {
     pub cfg: Arc<Config>,
     pub pool: PgPool,
     pub http: reqwest::Client,
-    pub still: crate::still::StillAgent,
+    pub herdr: crate::herdr::HerdrCore,
+    pub plugins: crate::plugins::PluginManager,
     pub host_monitor: crate::hosts::HostMonitor,
 }
 

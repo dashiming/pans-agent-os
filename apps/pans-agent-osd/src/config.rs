@@ -22,7 +22,9 @@ pub struct Config {
     pub task_timeout_secs: u64,
     pub max_tool_calls_per_task: i64,
     pub max_chain_depth: i32,
-    pub still_agent_bin: String,
+    pub herdr_bin: String,
+    pub plugin_dir: String,
+    pub magpie_release_repo: String,
     pub model_scan_subnets: String,
     pub model_scan_hosts: String,
     pub model_scan_ports: String,
@@ -44,11 +46,13 @@ impl Config {
             database_url
         };
         let code_dir = env::var("CODE_DIR").unwrap_or_else(|_| ".".to_string());
-        let still_agent_bin = env::var("STILL_AGENT_BIN")
+        let herdr_bin = env::var("HERDR_BIN")
+            .or_else(|_| env::var("STILL_AGENT_BIN"))
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("{}/bin/still-agent-core", code_dir.trim_end_matches('/')));
+            .unwrap_or_else(|| format!("{}/bin/herdr-core", code_dir.trim_end_matches('/')));
+        let plugin_dir = env::var("PLUGIN_DIR").unwrap_or_else(|_| format!("{}/plugins", code_dir.trim_end_matches('/')));
         Self {
             bind: env::var("PANS_AGENT_OS_BIND").unwrap_or_else(|_| "127.0.0.1:8790".to_string()),
             database_url,
@@ -83,7 +87,9 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(3),
-            still_agent_bin,
+            herdr_bin,
+            plugin_dir,
+            magpie_release_repo: env::var("MAGPIE_RELEASE_REPO").unwrap_or_else(|_| "yetone/magpie".to_string()),
             model_scan_subnets: env::var("MODEL_SCAN_SUBNETS").unwrap_or_default(),
             model_scan_hosts: env::var("MODEL_SCAN_HOSTS").unwrap_or_default(),
             model_scan_ports: env::var("MODEL_SCAN_PORTS").unwrap_or_else(|_| {

@@ -214,7 +214,7 @@ pub async fn refresh_still_agents(state: &AppState) {
             continue;
         }
         let session = cfg.get("session").and_then(|v| v.as_str());
-        match crate::still::agent_get(&state.cfg.still_agent_bin, session, target).await {
+        match crate::herdr::agent_get(&state.cfg.herdr_bin, session, target).await {
             Ok(agent) => {
                 let hs = agent
                     .get("agent_status")

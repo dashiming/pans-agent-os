@@ -3,7 +3,8 @@ mod api;
 mod config;
 mod events;
 mod hosts;
-mod still;
+mod herdr;
+mod plugins;
 mod mcp;
 mod models;
 mod scheduler;
@@ -112,6 +113,18 @@ async fn main() -> anyhow::Result<()> {
     .execute(&pool)
     .await;
 
+    // Migrate the legacy Still Agent core binary name to the Herdr plugin core.
+    {
+        let new_bin = std::path::PathBuf::from(&cfg.herdr_bin);
+        let old_bin = new_bin.with_file_name("still-agent-core");
+        if !new_bin.exists() && old_bin.exists() {
+            match std::fs::rename(&old_bin, &new_bin) {
+                Ok(_) => tracing::info!("migrated herdr core binary: {} -> {}", old_bin.display(), new_bin.display()),
+                Err(e) => tracing::warn!("failed to migrate herdr core binary: {e}"),
+            }
+        }
+    }
+
     let host_monitor = crate::hosts::HostMonitor::new(cfg.node_name.clone(), cfg.host_monitors.clone());
     host_monitor.spawn_sampler();
     let state = AppState {
@@ -120,7 +133,8 @@ async fn main() -> anyhow::Result<()> {
         http: reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(120))
             .build()?,
-        still: crate::still::StillAgent::new(cfg.still_agent_bin.clone()),
+        herdr: crate::herdr::HerdrCore::new(cfg.herdr_bin.clone()),
+        plugins: crate::plugins::PluginManager::new(),
         host_monitor,
     };
     {
@@ -128,7 +142,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(async move {
             // Queued chain dispatcher.
             tokio::spawn(scheduler::run_chain_dispatcher(st.clone()));
-            // Periodic Still Agent runtime status refresh (agents changed outside the kernel).
+            // Periodic Herdr runtime status refresh (agents changed outside the kernel).
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -207,9 +221,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/models/endpoints", post(api::add_model_endpoint))
         .route("/models/endpoints/{id}", patch(api::update_model_endpoint).delete(api::delete_model_endpoint))
         .route("/agents/{id}/model", post(api::assign_agent_model))
-        .route("/still", get(api::still_core_status))
-        .route("/still/check", post(api::still_core_check))
-        .route("/still/update", post(api::still_core_update))
+        .route("/plugins", get(api::list_plugins))
+        .route("/plugins/{id}", get(api::get_plugin).patch(api::patch_plugin))
+        .route("/plugins/{id}/check", post(api::check_plugin))
+        .route("/plugins/{id}/update", post(api::update_plugin))
         .route("/hosts/memory", get(api::host_memory))
         .layer(middleware::from_fn_with_state(
             state.clone(),
