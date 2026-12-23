@@ -33,7 +33,7 @@
   let pendingApprovals = $state([]);
   let memQuery = $state('');
   let memResults = $state([]);
-  let prompt = $state('hello from the console');
+  let prompt = $state('');
   let consoleAgent = $state('echo');
   let stats = $state(null);
   let artifacts = $state([]);
@@ -1911,14 +1911,15 @@
         </section>
 
         <section class="chart-card">
-          <h2>新任务</h2>
+          <h2>一次性任务 <span class="muted" style="font-size:10px;font-weight:400">· 无会话 · 调试/脚本用</span></h2>
+          <div class="muted" style="font-size:11px;margin-bottom:8px">这里创建的任务不会进入左侧对话列表；它只出现在任务列表 / Dashboard / 产物里。要连续对话请用「对话框」。</div>
           <select class="w-full" bind:value={consoleAgent} style="margin-bottom:8px">
             {#each enabledAgents as a (a.id)}
               <option value={a.id}>{a.id} — {a.name} · {kindLabel(a.kind)}</option>
             {/each}
           </select>
-          <textarea class="w-full" rows="4" bind:value={prompt} placeholder="输入任务…"></textarea>
-          <div style="margin-top:8px"><button onclick={createTask}>创建任务</button></div>
+          <textarea class="w-full" rows="4" bind:value={prompt} placeholder="输入一次性任务…（不进对话）"></textarea>
+          <div style="margin-top:8px"><button onclick={createTask}>创建一次性任务</button></div>
         </section>
 
         <section class="chart-card">
