@@ -146,7 +146,7 @@ npm run build      # adapter-static -> frontend/dist (served by pans-agent-osd)
 ```bash
 rsync -az --exclude target --exclude node_modules --exclude .svelte-kit --exclude data --exclude .git \
   --exclude .env --exclude pi-agent --exclude pi-sessions ./ dashi@spark:~/pans-agent-os/
-# on Spark: write ~/pans-agent-os/.env (DATABASE_URL=postgres://agentos:<pw>@127.0.0.1:5433/agentos,
+# on Spark: write ~/pans-agent-os/.env (DATABASE_URL=postgres://pans_agent_os:<pw>@127.0.0.1:5433/pans_agent_os,
 #   PANS_API_TOKEN, PANS_MCP_TOKEN, HERMES_API_URL=http://127.0.0.1:8642, HERMES_API_KEY,
 #   PI_BIN=/home/dashi/.local/bin/pi, PI_AGENT_DIR, PI_SESSION_DIR, PI_PROVIDER, PI_MODEL, DEEPSEEK_API_KEY, ...)
 # Spark Pi install: deploy/install-pi-spark.sh (Node tarball + npmmirror); then deploy/setup-pi-host.py
