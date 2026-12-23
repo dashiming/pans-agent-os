@@ -1212,6 +1212,15 @@ pub async fn stats(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let memories: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_memories")
         .fetch_one(&state.pool)
         .await?;
+    let memories_embedded: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_memories WHERE embedding IS NOT NULL")
+        .fetch_one(&state.pool)
+        .await?;
+    let memory_types: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_object_agg(t.memory_type, t.c), '{}'::jsonb) FROM \
+         (SELECT memory_type, count(*) AS c FROM pans_memories GROUP BY memory_type) t",
+    )
+    .fetch_one(&state.pool)
+    .await?;
     let tool_calls: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_tool_calls")
         .fetch_one(&state.pool)
         .await?;
@@ -1225,6 +1234,8 @@ pub async fn stats(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         "tasks_by_status": tasks_by_status,
         "pending_approvals": pending_approvals,
         "memories": memories,
+        "memories_embedded": memories_embedded,
+        "memory_types": memory_types,
         "tool_calls": tool_calls,
         "artifacts": artifacts,
         "agent_links": agent_links,

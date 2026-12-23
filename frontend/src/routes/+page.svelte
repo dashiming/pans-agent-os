@@ -1711,7 +1711,11 @@
       <section>
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
           <h2>记忆 <span class="muted map-sub">· 本地 PostgreSQL · pgvector 语义检索 / 全文检索回退</span></h2>
-          <span class="pill">共 {Number(stats?.memories || 0)} 条</span>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <span class="pill status-idle">共 {Number(stats?.memories || 0)} 条</span>
+            <span class="pill">已向量化 {Number(stats?.memories_embedded || 0)}</span>
+            <span class="pill">类型 {Object.keys(stats?.memory_types || {}).length}</span>
+          </div>
         </div>
         <div class="chart-grid" style="margin-top:10px">
           <section class="chart-card">
@@ -1748,52 +1752,74 @@
               </div>
             {/if}
           </section>
-          <section class="chart-card">
+          <section class="chart-card mem-types-card">
+            <h2>记忆类型分布</h2>
+            {#if Object.keys(stats?.memory_types || {}).length === 0}
+              <span class="muted">还没有记忆</span>
+            {:else}
+              {@const typeEntries = Object.entries(stats?.memory_types || {})}
+              {@const typeMax = Math.max(1, ...typeEntries.map(([, c]) => Number(c)))}
+              <div class="bars">
+                {#each typeEntries as [name, c], i}
+                  <div class="bar-row">
+                    <span class="bar-label">{name}</span>
+                    <div class="hbar-track"><div class="hbar-fill" style="width:{Number(c) / typeMax * 100}%;background:{CHART_COLORS[i % CHART_COLORS.length]}"></div></div>
+                    <b class="bar-val">{c}</b>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+          <section class="chart-card mem-search-card">
             <h2>检索记忆</h2>
-            <div class="row">
+            <div class="mem-search-row">
+              <span class="mem-search-icon">⌕</span>
               <input bind:value={memQuery} placeholder="输入关键词或语义问题…" onkeydown={(e) => e.key === 'Enter' && searchMemories()} />
               <button onclick={searchMemories}>搜索</button>
             </div>
-            <div style="margin-top:10px">
+            <div class="mem-results">
               {#if !memQuery.trim()}
-                <span class="muted">输入后搜索。优先 pgvector 语义相似度，其次 PostgreSQL 全文检索，最后模糊匹配。</span>
+                <div class="mem-empty">输入后搜索。优先 pgvector 语义相似度，其次 PostgreSQL 全文检索，最后模糊匹配。</div>
               {:else if memResults.length === 0}
-                <span class="muted">没有匹配的记忆。</span>
+                <div class="mem-empty">没有匹配的记忆。</div>
               {:else}
                 {#each memResults as m, i (m.id || i)}
-                  <div class="event">
-                    <div class="row" style="justify-content:space-between;gap:8px">
-                      <span class="pill">{m.memory_type || 'note'}</span>
-                      {#if m.similarity}<span class="muted" style="font-size:11px">相似度 {(Number(m.similarity) * 100).toFixed(1)}%</span>{/if}
+                  <div class="mem-item">
+                    <div class="mem-item-head">
+                      <span class="pill mem-type-{m.memory_type || 'note'}">{m.memory_type || 'note'}</span>
+                      {#if m.similarity}
+                        <div class="mem-sim"><div class="mem-sim-fill" style="width:{Number(m.similarity) * 100}%"></div></div>
+                        <span class="muted" style="font-size:11px">{(Number(m.similarity) * 100).toFixed(1)}%</span>
+                      {/if}
+                      {#if m.created_at}<span class="muted mem-time">{fmtTime(m.created_at)}</span>{/if}
                     </div>
-                    <pre>{m.content}</pre>
-                    {#if m.created_at}<div class="muted" style="font-size:11px">{fmtTime(m.created_at)}</div>{/if}
+                    <div class="mem-content">{m.content}</div>
                   </div>
                 {/each}
               {/if}
             </div>
           </section>
-          <section class="chart-card">
+          <section class="chart-card mem-write-card">
             <h2>写入记忆</h2>
             <textarea class="w-full" rows="5" bind:value={memContent} placeholder="写入一条长期记忆…"></textarea>
             <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">
-              <select bind:value={memType} style="width:130px">
-                <option value="note">note</option>
-                <option value="fact">fact</option>
-                <option value="preference">preference</option>
-                <option value="task">task</option>
+              <select bind:value={memType} style="width:140px">
+                <option value="note">note · 备注</option>
+                <option value="fact">fact · 事实</option>
+                <option value="preference">preference · 偏好</option>
+                <option value="task">task · 任务</option>
               </select>
-              <button onclick={createMemory} disabled={memSaving}>{memSaving ? '写入中…' : '写入记忆'}</button>
+              <button class="mem-write-btn" onclick={createMemory} disabled={memSaving}>{memSaving ? '写入中…' : '写入记忆'}</button>
             </div>
             <div class="muted" style="font-size:11px;margin-top:8px">写入后如配置了 embedding 服务会自动生成向量；否则仅存文本，检索走全文/模糊。</div>
           </section>
-          <section class="chart-card">
+          <section class="chart-card mem-backend-card">
             <h2>记忆后端</h2>
-            <div class="chart-legend">
-              <div class="legend-row"><span class="legend-dot" style="background:#a371f7"></span><span class="legend-label">存储</span><span class="legend-val">Postgres · pans_memories</span></div>
-              <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">向量</span><span class="legend-val">pgvector</span></div>
-              <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">Embedding</span><span class="legend-val">qwen3-embedding-0.6b</span></div>
-              <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">接口</span><span class="legend-val">/pans/api/memories</span></div>
+            <div class="mem-backend-grid">
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#a371f7"></span><div><b>存储</b><span>Postgres · pans_memories</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#58a6ff"></span><div><b>向量</b><span>pgvector</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#3fb950"></span><div><b>Embedding</b><span>qwen3-embedding-0.6b</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#d29922"></span><div><b>接口</b><span>/pans/api/memories</span></div></div>
             </div>
             <div class="muted" style="font-size:11px;margin-top:8px">MCP 侧也提供 memory_write / memory_search，Agent 任务里可读写同一份记忆。</div>
           </section>
