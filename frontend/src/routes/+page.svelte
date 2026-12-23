@@ -61,6 +61,10 @@
 
   let enabledAgents = $derived(agents.filter((a) => a.enabled));
   let chatDownstream = $derived(links.filter((l) => l.from_agent === chatAgent).map((l) => l.to_agent));
+  let activeCalls = $derived((modelsEndpoints || []).flatMap((ep) =>
+    (ep.active_calls || []).map((c) => ({ ...c, ep }))
+  ));
+  let externalActive = $derived((modelsEndpoints || []).filter((e) => (e.active_requests || 0) > 0));
   let modelSummary = $derived((() => {
     const eps = modelsEndpoints || [];
     const models = eps.flatMap((e) => e.models || []);
@@ -242,6 +246,17 @@
       await Promise.all([loadModels(), loadAgents()]);
     } catch (e) { alert(e.message); }
   }
+  async function editEndpoint(ep) {
+    const machine = window.prompt('机器名称（如 DGX Spark / Mac M5）', ep.machine || '');
+    if (machine === null) return;
+    const name = window.prompt('端点名称（可选）', ep.name || '');
+    if (name === null) return;
+    try {
+      await api('/models/endpoints/' + ep.id, { method: 'PATCH', body: JSON.stringify({ machine: machine.trim(), name: name.trim() }) });
+      await loadModels();
+    } catch (e) { alert(e.message); }
+  }
+
   async function assignModel(agentId, value) {
     const [ep, ...rest] = (value || '').split('|');
     const model = rest.join('|');
@@ -739,7 +754,7 @@
                   <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
                   <div class="dash-agent-info">
                     <b>{a.id}</b>
-                    <span class="muted">{a.name} · {a.kind}</span>
+                    <span class="muted">{a.name} · {a.kind}{#if a.host} · 🖥 {a.host}{/if}</span>
                   </div>
                   <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
                 </div>
@@ -814,13 +829,39 @@
       </section>
 
       <section>
+        <h2>正在调用（实时）</h2>
+        {#if activeCalls.length === 0 && externalActive.length === 0}
+          <span class="muted">当前没有模型正在被调用。</span>
+        {:else}
+          {#each activeCalls as c (c.task_id)}
+            <div class="active-call">
+              <span class="pill status-working">内核任务</span>
+              <b>{c.ep.machine || c.ep.name || '未标注机器'}</b>
+              <span class="muted">{c.ep.base_url}</span>
+              <span>模型 <b>{c.model_name || c.ep.models?.[0]?.id || '?'}</b></span>
+              <span>Agent <b>{c.agent_id}</b>{#if c.agent_host} <span class="muted">🖥 {c.agent_host}</span>{/if}</span>
+              <span class="muted">{c.status} · {(c.prompt || '').replace(/\s+/g, ' ').slice(0, 50)}</span>
+            </div>
+          {/each}
+          {#each externalActive as ep (ep.id)}
+            <div class="active-call">
+              <span class="pill status-blocked">服务端活跃</span>
+              <b>{ep.machine || ep.name || '未标注机器'}</b>
+              <span class="muted">{ep.base_url}</span>
+              <span>服务端活跃请求 {ep.active_requests}（非内核 Agent 调用）</span>
+            </div>
+          {/each}
+        {/if}
+      </section>
+
+      <section>
         <h2>Agent 模型分配</h2>
         <div class="model-assign-list">
           {#each agents as a (a.id)}
             <div class="model-assign-row">
               <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
               <div class="model-assign-info">
-                <b>{a.id}</b> <span class="muted">{a.name} · {a.kind}</span>
+                <b>{a.id}</b> <span class="muted">{a.name} · {a.kind}{#if a.host} · 🖥 {a.host}{/if}</span>
                 <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
                 {#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'}
                   <span class="muted" style="font-size:10px">· 记录用（外部 harness 自管模型）</span>
@@ -854,13 +895,17 @@
             <div class="model-card" class:offline={ep.status !== 'online'}>
               <div class="model-card-head">
                 <div>
+                  {#if ep.machine}<span class="pill machine-pill">🖥 {ep.machine}</span>{/if}
                   <b>{ep.name || ep.base_url}</b>
                   <span class="pill {ep.status === 'online' ? 'status-idle' : 'status-error'}">{ep.status}</span>
                   {#if ep.latency_ms}<span class="muted">{ep.latency_ms} ms</span>{/if}
                   <span class="pill">{ep.source}</span>
                   <span class="muted" style="font-size:11px">{ep.base_url}</span>
                 </div>
-                <button class="ghost mini" onclick={() => deleteModelEndpoint(ep.id)}>移除</button>
+                <div class="row">
+                  <button class="ghost mini" onclick={() => editEndpoint(ep)}>标注机器</button>
+                  <button class="ghost mini" onclick={() => deleteModelEndpoint(ep.id)}>移除</button>
+                </div>
               </div>
               <div class="model-card-meta">
                 <span class:ok={ep.active_tasks > 0} class:bad={ep.status !== 'online'}>
@@ -868,7 +913,7 @@
                 </span>
                 {#if ep.active_requests > 0}<span class="ok">· 服务端活跃请求 {ep.active_requests}</span>{/if}
                 {#if (ep.assigned_agents || []).length}
-                  <span class="muted">· 已分配: {ep.assigned_agents.map((x) => x.id + (x.status === 'working' ? ' ⚡' : '')).join('、')}</span>
+                  <span class="muted">· 已分配: {ep.assigned_agents.map((x) => x.id + (x.host ? '@' + x.host : '') + (x.status === 'working' ? ' ⚡' : '')).join('、')}</span>
                 {/if}
               </div>
               {#if ep.models && ep.models.length}
@@ -963,6 +1008,7 @@
                 <span class="pill">{a.kind}</span>
                 <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
               </div>
+              {#if a.host}<div class="node-ws muted" title={'所在机器: ' + a.host}>🖥 {a.host}</div>{/if}
               {#if a.workspace}<div class="node-ws muted" title={a.workspace}>{a.workspace.split('/').pop() || a.workspace}</div>{/if}
               {#if a.model_name}<div class="node-ws muted" title={'已分配模型: ' + a.model_name}>模型 {a.model_name}</div>{/if}
               <div class="agent-actions">
@@ -992,7 +1038,7 @@
           <h2>Agent Manager</h2>
           {#each agents as a (a.id)}
             <div class="row" style="justify-content:space-between;margin-bottom:6px">
-              <span><span class="pill">{a.id}</span> <span class="muted">{a.name} · {a.kind}</span> <span class="pill {statusClass(a)}">{statusLabel(a)}</span></span>
+              <span><span class="pill">{a.id}</span> <span class="muted">{a.name} · {a.kind}{#if a.host} · 🖥 {a.host}{/if}</span> <span class="pill {statusClass(a)}">{statusLabel(a)}</span></span>
               <button class="ghost" style="padding:3px 8px;font-size:11px"
                 onclick={() => toggleAgent(a.id, !a.enabled)}>
                 {a.enabled ? '停用' : '启用'}

@@ -34,6 +34,12 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   (`POST /pans/api/agents/{id}/model`). `pi` agents get the model injected per task via a generated
   `pans-<endpoint>` provider in `pi-agent/models.json` (`--provider/--model`); `hermes`/`herdr`
   assignments are recorded for orchestration/stats.
+- **Model machine labels & live call details**: `pans_agent_profiles.host` (`PANS_NODE_NAME`: `Mac M5`,
+  `DGX Spark`) shown on map cards, Dashboard, Agent Manager and model-assignment rows;
+  `pans_model_endpoints.machine` (editable via `PATCH /pans/api/models/endpoints/{id}`, UI
+  “标注机器”); new “正在调用（实时）” panel in 大模型 tab lists machine + address, model, agent@host,
+  status and prompt for every active kernel task calling a model, plus server-reported active
+  requests for external callers.
 - **Agent runtime state**: `status` (idle/working/blocked/error), `current_task_id`, `last_heartbeat`,
   `workspace`, `session_key`; live status pills on map/Dashboard/Agent Manager, animated map edges
   (flowing blue when upstream is working, amber when blocked).

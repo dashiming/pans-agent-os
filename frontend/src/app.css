@@ -166,3 +166,8 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .model-list { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
 .model-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; padding: 5px 8px; background: #101720; border-radius: 7px; }
 .model-row b { font-family: ui-monospace, Menlo, monospace; }
+
+/* active call rows + host/machine labels */
+.active-call { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; font-size: 12px; padding: 7px 9px; border: 1px solid #24425f; border-radius: 8px; background: #0e1925; margin-bottom: 6px; }
+.active-call .muted { font-size: 11px; }
+.machine-pill { color: #a9d4ff; background: #13263a; }

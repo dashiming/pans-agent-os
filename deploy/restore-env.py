@@ -76,6 +76,7 @@ base = {
     "ARTIFACTS_DIR": "/home/dashi/pans-agent-os/data/artifacts",
     "FRONTEND_DIR": "/home/dashi/pans-agent-os/frontend/dist",
     "RUST_LOG": "pans_agent_osd=info,tower_http=warn",
+    "PANS_NODE_NAME": "DGX Spark",
 }
 if ds:
     base["DEEPSEEK_API_KEY"] = ds

@@ -26,6 +26,7 @@ pub struct Config {
     pub model_scan_subnets: String,
     pub model_scan_hosts: String,
     pub model_scan_ports: String,
+    pub node_name: String,
 }
 
 impl Config {
@@ -79,6 +80,21 @@ impl Config {
             model_scan_ports: env::var("MODEL_SCAN_PORTS").unwrap_or_else(|_| {
                 "3425,8000,8001,8080,8081,8082,8083,11434,1234,5000,9000,64187,30000".to_string()
             }),
+            node_name: env::var("PANS_NODE_NAME")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(default_hostname),
         }
     }
+}
+
+fn default_hostname() -> String {
+    if let Ok(out) = std::process::Command::new("hostname").output() {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    env::var("HOSTNAME").unwrap_or_else(|_| "unknown-host".to_string())
 }

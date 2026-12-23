@@ -77,6 +77,14 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("run models migration")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0007_hosts_machine.sql"))
+        .execute(&pool)
+        .await
+        .context("run hosts/machine migration")?;
+    let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = ''")
+        .bind(&cfg.node_name)
+        .execute(&pool)
+        .await;
 
     // Crash recovery: never blindly replay a task whose side effects are unknown.
     let interrupted = sqlx::query(
@@ -186,7 +194,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/models/scan", post(api::scan_models))
         .route("/models/refresh", post(api::refresh_models))
         .route("/models/endpoints", post(api::add_model_endpoint))
-        .route("/models/endpoints/{id}", delete(api::delete_model_endpoint))
+        .route("/models/endpoints/{id}", patch(api::update_model_endpoint).delete(api::delete_model_endpoint))
         .route("/agents/{id}/model", post(api::assign_agent_model))
         .layer(middleware::from_fn_with_state(
             state.clone(),

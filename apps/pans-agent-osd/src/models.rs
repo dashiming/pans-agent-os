@@ -535,15 +535,20 @@ async fn upsert_and_probe(
 pub async fn list_models(state: &AppState) -> anyhow::Result<Value> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
-           SELECT e.id, e.name, e.base_url, e.protocol, e.source, e.status, e.latency_ms, \
+           SELECT e.id, e.name, e.machine, e.base_url, e.protocol, e.source, e.status, e.latency_ms, \
                   e.models, e.active_requests, e.last_seen, e.last_error, e.created_at, e.updated_at, \
-                  (SELECT count(*) FROM pans_tasks t \
-                   JOIN pans_agent_profiles a ON a.id = t.agent_id \
+                  (SELECT COALESCE(jsonb_agg(jsonb_build_object( \
+                       'task_id', t.id, 'agent_id', t.agent_id, 'agent_host', a.host, \
+                       'model_name', a.model_name, 'status', t.status, \
+                       'prompt', left(t.prompt, 160), 'created_at', t.created_at, \
+                       'parent_task_id', t.parent_task_id \
+                   ) ORDER BY t.created_at), '[]'::jsonb) \
+                   FROM pans_tasks t JOIN pans_agent_profiles a ON a.id = t.agent_id \
                    WHERE a.model_endpoint_id = e.id AND t.finished_at IS NULL \
-                     AND t.status IN ('queued','running','waiting_approval','cancelling')) AS active_tasks, \
+                     AND t.status IN ('queued','running','waiting_approval','cancelling')) AS active_calls, \
                   (SELECT COALESCE(jsonb_agg(jsonb_build_object( \
                        'id', a.id, 'name', a.name, 'kind', a.kind, 'status', a.status, \
-                       'model_name', a.model_name, 'current_task_id', a.current_task_id \
+                       'host', a.host, 'model_name', a.model_name, 'current_task_id', a.current_task_id \
                    ) ORDER BY a.id), '[]'::jsonb) \
                    FROM pans_agent_profiles a WHERE a.model_endpoint_id = e.id) AS assigned_agents \
            FROM pans_model_endpoints e \
@@ -553,6 +558,42 @@ pub async fn list_models(state: &AppState) -> anyhow::Result<Value> {
     .fetch_one(&state.pool)
     .await?;
     Ok(rows)
+}
+
+pub async fn update_endpoint(
+    state: &AppState,
+    id: Uuid,
+    body: &Value,
+) -> anyhow::Result<Option<Value>> {
+    let name = body.get("name").and_then(|v| v.as_str());
+    let machine = body.get("machine").and_then(|v| v.as_str());
+    if name.is_none() && machine.is_none() {
+        return Ok(None);
+    }
+    let n = sqlx::query(
+        "UPDATE pans_model_endpoints SET \
+           name = COALESCE($2, name), machine = COALESCE($3, machine), updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(machine)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    if n == 0 {
+        return Ok(None);
+    }
+    let row: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM ( \
+           SELECT id, name, machine, base_url, protocol, source, status, latency_ms, models, \
+                  active_requests, last_seen, last_error, created_at, updated_at \
+           FROM pans_model_endpoints WHERE id = $1) t",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(row)
 }
 
 pub async fn add_endpoint(
@@ -579,6 +620,17 @@ pub async fn add_endpoint(
         existing.map(|x| x.1).unwrap_or_default()
     };
     let found = upsert_and_probe(state, &base_url, &name, &key, "manual", Some(id)).await?;
+    if found.is_some() {
+        if let Some(machine) = body.get("machine").and_then(|v| v.as_str()) {
+            if !machine.trim().is_empty() {
+                let _ = sqlx::query("UPDATE pans_model_endpoints SET machine = $2 WHERE id = $1")
+                    .bind(id)
+                    .bind(machine.trim())
+                    .execute(&state.pool)
+                    .await;
+            }
+        }
+    }
     if found.is_none() {
         return Ok(Err(format!(
             "no model server detected at {} (/v1/models and /api/tags failed)",
@@ -587,7 +639,7 @@ pub async fn add_endpoint(
     }
     let row: Option<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(t) FROM ( \
-           SELECT id, name, base_url, protocol, source, status, latency_ms, models, \
+           SELECT id, name, machine, base_url, protocol, source, status, latency_ms, models, \
                   active_requests, last_seen, last_error, created_at, updated_at \
            FROM pans_model_endpoints WHERE id = $1) t",
     )

@@ -58,7 +58,7 @@ pub async fn health(State(state): State<AppState>) -> Response {
 pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
-         (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name FROM pans_agent_profiles ORDER BY id) t",
+         (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name, host FROM pans_agent_profiles ORDER BY id) t",
     )
     .fetch_one(&state.pool)
     .await?;
@@ -274,11 +274,11 @@ pub async fn register_agent(
                 .to_string()
         });
     sqlx::query(
-        "INSERT INTO pans_agent_profiles (id, name, kind, config, enabled, workspace, session_key) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7) \
+        "INSERT INTO pans_agent_profiles (id, name, kind, config, enabled, workspace, session_key, host) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) \
          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, \
          config = EXCLUDED.config, enabled = EXCLUDED.enabled, \
-         workspace = EXCLUDED.workspace, session_key = EXCLUDED.session_key",
+         workspace = EXCLUDED.workspace, session_key = EXCLUDED.session_key, host = EXCLUDED.host",
     )
     .bind(&id)
     .bind(&name)
@@ -287,10 +287,11 @@ pub async fn register_agent(
     .bind(enabled)
     .bind(&workspace)
     .bind(&session_key)
+    .bind(&state.cfg.node_name)
     .execute(&state.pool)
     .await?;
     let row: Option<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name FROM pans_agent_profiles WHERE id = $1) t",
+        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name, host FROM pans_agent_profiles WHERE id = $1) t",
     )
     .bind(&id)
     .fetch_optional(&state.pool)
@@ -333,7 +334,7 @@ pub async fn update_agent(
         return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "agent not found"}))).into_response());
     }
     let row: Option<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name FROM pans_agent_profiles WHERE id = $1) t",
+        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name, host FROM pans_agent_profiles WHERE id = $1) t",
     )
     .bind(&id)
     .fetch_optional(&state.pool)
@@ -367,6 +368,17 @@ pub async fn add_model_endpoint(
     match models::add_endpoint(&state, &body).await? {
         Ok(v) => Ok((StatusCode::CREATED, Json(v)).into_response()),
         Err(e) => Ok(client_error(e)),
+    }
+}
+
+pub async fn update_model_endpoint(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    match models::update_endpoint(&state, id, &body).await? {
+        Some(v) => Ok(Json(v).into_response()),
+        None => Ok((StatusCode::NOT_FOUND, Json(json!({"error": "endpoint not found"}))).into_response()),
     }
 }
 
