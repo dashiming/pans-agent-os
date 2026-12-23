@@ -557,6 +557,26 @@ pub async fn list_sessions(State(state): State<AppState>) -> ApiResult<Json<Valu
     Ok(Json(rows))
 }
 
+pub async fn delete_session(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pans_tasks WHERE session_id = $1 AND status IN ('queued','running','waiting_approval','cancelling')",
+    )
+    .bind(&session_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if active > 0 {
+        return Err(internal_error("该对话还有正在运行的任务，请先停止或等待完成后再删除"));
+    }
+    let res = sqlx::query("DELETE FROM pans_tasks WHERE session_id = $1")
+        .bind(&session_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(serde_json::json!({ "deleted": res.rows_affected(), "session_id": session_id })))
+}
+
 pub async fn list_links(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \

@@ -3,6 +3,7 @@
 
   const SESSION_KEY = 'pans_agent_os_session';
   const AGENT_KEY = 'pans_agent_os_agent';
+  const COLLAPSED_KEY = 'pans_agent_os_collapsed_agents';
   const TAB_KEY = 'pans_agent_os_tab';
   const MAP_KEY = 'pans_agent_os_map_positions_v2';
 
@@ -15,6 +16,7 @@
   let sessionId = $state('');
   let chatTasks = $state([]);
   let sessions = $state([]);
+  let collapsedAgents = $state({});
   let chatInput = $state('');
   let chatAgent = $state('echo');
   let sending = $state(false);
@@ -484,6 +486,35 @@
     if (agentId) setChatAgent(agentId);
     await newSession();
   }
+  function toggleAgentCollapse(id) {
+    collapsedAgents = { ...collapsedAgents, [id]: !collapsedAgents[id] };
+    try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify(collapsedAgents)); } catch { /* ignore */ }
+  }
+  async function deleteConversation(s) {
+    if (!s?.session_id) return;
+    if (!confirm('删除这个对话及其全部消息？')) return;
+    try {
+      const r = await api('/sessions/' + encodeURIComponent(s.session_id), { method: 'DELETE' });
+      await loadSessions();
+      if (sessionId === s.session_id) {
+        const aid = s.last_agent || chatAgent;
+        const rest = (sessions || []).find((x) => x.session_id !== s.session_id && (x.last_agent || '') === aid) || (sessions || []).find((x) => x.session_id !== s.session_id);
+        if (rest) {
+          if (rest.last_agent) setChatAgent(rest.last_agent);
+          sessionId = rest.session_id;
+          localStorage.setItem(SESSION_KEY, sessionId);
+          lastChatSig = '';
+          chatTasks = [];
+          chatActivity = '';
+          await loadChat(true);
+        } else {
+          await newSessionFor(aid);
+        }
+      }
+      await loadStats();
+      if (r && r.deleted === 0) await loadSessions();
+    } catch (e) { alert(e.message); }
+  }
   function nearBottom() {
     if (!messagesEl) return true;
     return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 200;
@@ -828,6 +859,7 @@
   }
 
   onMount(() => {
+    try { collapsedAgents = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '{}') || {}; } catch { collapsedAgents = {}; }
     const saved = localStorage.getItem(SESSION_KEY);
     sessionId = saved || uuid();
     if (!saved) localStorage.setItem(SESSION_KEY, sessionId);
@@ -891,32 +923,41 @@
       <div class="sidebar-scroll">
         {#each agentConversations as g (g.agent.id)}
           <div class="conv-group">
-            <div class="conv-agent">
+            <div class="conv-agent" role="button" tabindex="0" aria-expanded={!collapsedAgents[g.agent.id]} onclick={() => toggleAgentCollapse(g.agent.id)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAgentCollapse(g.agent.id); } }} title="点击展开/收起对话">
+              <span class="conv-chevron">{collapsedAgents[g.agent.id] ? '▸' : '▾'}</span>
               <span class="agent-icon sm kind-{g.agent.kind}">{agentIcon(g.agent.kind)}</span>
               <div class="conv-agent-info">
-                <b>{g.agent.id}</b>
+                <b>{g.agent.id} <span class="conv-count">({g.items.length})</span></b>
                 <span class="muted">{kindLabel(g.agent.kind)}{#if g.agent.host} · 🖥 {g.agent.host}{/if}</span>
               </div>
               <span class="status-dot" class:working={g.agent.status === 'working'} class:blocked={g.agent.status === 'blocked'} class:error={g.agent.status === 'error'} title={statusLabel(g.agent)}></span>
-              <button class="ghost mini" onclick={() => newSessionFor(g.agent.id)} title={'给 ' + g.agent.id + ' 新建对话'}>＋</button>
+              <button class="ghost mini" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title={'给 ' + g.agent.id + ' 新建对话'}>＋</button>
             </div>
-            <div class="conv-list">
-              {#if chatAgent === g.agent.id && !sessions.some((s) => s.session_id === sessionId)}
-                <button class="conv-item active" onclick={() => {}}>
-                  <span class="conv-title">新对话</span>
-                  <span class="conv-meta"><span class="muted">待开始</span></span>
-                </button>
-              {/if}
-              {#each g.items as s (s.session_id)}
-                <button class="conv-item" class:active={s.session_id === sessionId} onclick={() => openConversation(s)} title={sessionTitle(s)}>
-                  <span class="conv-title">{sessionTitle(s)}</span>
-                  <span class="conv-meta"><span class="pill mini-pill">{s.task_count}</span><span class="muted">{fmtTime(s.last_activity)}</span></span>
-                </button>
-              {/each}
-              {#if g.items.length === 0 && !(chatAgent === g.agent.id && !sessions.some((s) => s.session_id === sessionId))}
-                <div class="conv-empty muted">暂无对话</div>
-              {/if}
-            </div>
+            {#if !collapsedAgents[g.agent.id]}
+              <div class="conv-list">
+                {#if chatAgent === g.agent.id && !sessions.some((s) => s.session_id === sessionId)}
+                  <div class="conv-row active">
+                    <button class="conv-open" onclick={() => {}}>
+                      <span class="conv-title">新对话</span>
+                      <span class="conv-meta"><span class="muted">待开始</span></span>
+                    </button>
+                    <button class="conv-del" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title="清除新对话">×</button>
+                  </div>
+                {/if}
+                {#each g.items as s (s.session_id)}
+                  <div class="conv-row" class:active={s.session_id === sessionId}>
+                    <button class="conv-open" onclick={() => openConversation(s)} title={sessionTitle(s)}>
+                      <span class="conv-title">{sessionTitle(s)}</span>
+                      <span class="conv-meta"><span class="pill mini-pill">{s.task_count}</span><span class="muted">{fmtTime(s.last_activity)}</span></span>
+                    </button>
+                    <button class="conv-del" onclick={(e) => { e.stopPropagation(); deleteConversation(s); }} title="删除对话">×</button>
+                  </div>
+                {/each}
+                {#if g.items.length === 0 && !(chatAgent === g.agent.id && !sessions.some((s) => s.session_id === sessionId))}
+                  <div class="conv-empty muted">暂无对话</div>
+                {/if}
+              </div>
+            {/if}
           </div>
         {/each}
         {#if agentConversations.length === 0}<div class="muted" style="padding:10px">暂无 Agent</div>{/if}
