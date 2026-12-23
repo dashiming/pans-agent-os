@@ -16,12 +16,23 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - **Links API**: `GET/POST /pans/api/links`, `DELETE /pans/api/links/{id}`, `agent_links` in `/stats`.
 - **Chat dispatch chips**: `分派给` agent selector above the chat composer; downstream link hint;
   sending a message dispatches the task to the selected agent.
+- **herdr adapter (`kind=herdr`)**: dispatch tasks to the herdr terminal-agent fleet
+  (`agent prompt`), poll `agent get`, read output (`agent read`), cancel with `ctrl+c`, mirror blocked
+  prompts into the kernel approval center (approve → `enter`, deny → `esc`); Mac fleet registered as
+  `herdr-pi` / `herdr-codex` / `herdr-claude`. Env: `HERDR_BIN`.
+- **Agent runtime state**: `status` (idle/working/blocked/error), `current_task_id`, `last_heartbeat`,
+  `workspace`, `session_key`; live status pills on map/Dashboard/Agent Manager, animated map edges
+  (flowing blue when upstream is working, amber when blocked).
+- **Automatic chained dispatch**: completed tasks fan out along outgoing `pans_agent_links` into
+  normal downstream tasks (`parent_task_id`, `chain_depth`, `source_link_id`) with upstream result and
+  label in the prompt; background dispatcher honors `MAX_ACTIVE_TASKS`; `MAX_CHAIN_DEPTH` bounds
+  cycles; `chain.spawned` audit events.
 
 ### Research
 
 - Surveyed the local **herdr** agent-fleet mechanism (0.9.5, fleet `pi/codex/claude`, CLI
-  `agent list/prompt/read/send-keys`); not integrated into the kernel yet, documented as a future
-  `herdr` adapter in `docs/ARCHITECTURE.md`.
+  `agent list/prompt/read/send-keys`) and implemented it as the `kind=herdr` adapter; documented in
+  `docs/ARCHITECTURE.md` §5.2 / §6.
 
 ## [0.1.0] — 2026-12-23
 

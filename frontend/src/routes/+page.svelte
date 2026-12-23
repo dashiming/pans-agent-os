@@ -4,7 +4,7 @@
   const SESSION_KEY = 'pans_agent_os_session';
   const AGENT_KEY = 'pans_agent_os_agent';
   const TAB_KEY = 'pans_agent_os_tab';
-  const MAP_KEY = 'pans_agent_os_map_positions';
+  const MAP_KEY = 'pans_agent_os_map_positions_v2';
 
   let token = $state('pans-dev-api-token');
   let health = $state({ status: '…', db: false, hermes_configured: false });
@@ -37,6 +37,9 @@
   let newAgentId = $state('');
   let newAgentName = $state('');
   let newAgentKind = $state('echo');
+  let newHerdrAgent = $state('');
+  let newHerdrSession = $state('');
+  let newHerdrCwd = $state('');
 
   // agent map / links
   let links = $state([]);
@@ -73,6 +76,13 @@
   function defaultPos(index, count) {
     if (count <= 1) return { x: 450, y: 230 };
     if (count === 2) return { x: index === 0 ? 260 : 640, y: 230 };
+    if (count >= 5) {
+      const cols = 3;
+      const rows = Math.ceil(count / cols);
+      const x = 160 + (index % cols) * 290;
+      const y = rows === 1 ? 230 : 110 + Math.floor(index / cols) * 210;
+      return { x, y };
+    }
     const angle = -Math.PI / 2 + (2 * Math.PI * index) / count;
     return { x: 450 + 310 * Math.cos(angle), y: 235 + 150 * Math.sin(angle) };
   }
@@ -82,7 +92,7 @@
     try { saved = JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {}; } catch { saved = {}; }
     const next = {};
     list.forEach((a, i) => {
-      next[a.id] = saved[a.id] || defaultPos(i, list.length);
+      next[a.id] = positions[a.id] || saved[a.id] || defaultPos(i, list.length);
     });
     positions = next;
   }
@@ -91,8 +101,20 @@
     return positions[id] || { x: 450, y: 230 };
   }
 
+  function statusOf(id) {
+    return agents.find((a) => a.id === id)?.status || 'idle';
+  }
+  function statusLabel(a) {
+    if (!a.enabled) return '停用';
+    return ({ idle: '空闲', working: '执行中', blocked: '阻塞', error: '异常', offline: '离线' })[a.status] || (a.status || '空闲');
+  }
+  function statusClass(a) {
+    if (!a.enabled) return 'status-off';
+    return 'status-' + (a.status || 'idle');
+  }
+
   function agentIcon(kind) {
-    return ({ echo: 'E', native: 'E', hermes: 'H', pi: 'π' })[kind] || 'AI';
+    return ({ echo: 'E', native: 'E', hermes: 'H', pi: 'π', herdr: '⇄' })[kind] || 'AI';
   }
 
   async function loadAgents() {
@@ -174,8 +196,14 @@
   }
   async function registerAgent() {
     try {
-      await api('/agents', { method: 'POST', body: JSON.stringify({ id: newAgentId.trim(), name: newAgentName.trim(), kind: newAgentKind }) });
-      newAgentId = ''; newAgentName = '';
+      let config = {};
+      if (newAgentKind === 'herdr') {
+        config = { agent: (newHerdrAgent.trim() || newAgentId.trim()) };
+        if (newHerdrSession.trim()) config.session = newHerdrSession.trim();
+        if (newHerdrCwd.trim()) config.cwd = newHerdrCwd.trim();
+      }
+      await api('/agents', { method: 'POST', body: JSON.stringify({ id: newAgentId.trim(), name: newAgentName.trim(), kind: newAgentKind, config }) });
+      newAgentId = ''; newAgentName = ''; newHerdrAgent = ''; newHerdrSession = ''; newHerdrCwd = '';
       await loadAgents();
     } catch (e) { alert(e.message); }
   }
@@ -293,7 +321,11 @@
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       if (moved) {
-        try { localStorage.setItem(MAP_KEY, JSON.stringify(positions)); } catch { /* ignore */ }
+        try {
+          const cur = JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {};
+          cur[a.id] = positions[a.id];
+          localStorage.setItem(MAP_KEY, JSON.stringify(cur));
+        } catch { /* ignore */ }
       } else if (connectFrom) {
         toggleConnectAndMaybeFinish(a.id);
       }
@@ -395,6 +427,7 @@
     timer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       loadHealth();
+      loadAgents();
       loadApprovals();
       loadChat();
       loadStats();
@@ -529,7 +562,7 @@
                     <b>{a.id}</b>
                     <span class="muted">{a.name} · {a.kind}</span>
                   </div>
-                  <span class="pill" class:ok={a.enabled} class:bad={!a.enabled}>{a.enabled ? '启用' : '停用'}</span>
+                  <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
                 </div>
               {/each}
             </div>
@@ -578,7 +611,7 @@
 {:else}
   <div class="console-view">
     <section class="map-card">
-      <h2>Agent 协调地图 <span class="muted map-sub">· 点「连线」再点目标 Agent，方向为上游 → 下游；拖动卡片调整布局</span></h2>
+      <h2>Agent 协调地图 <span class="muted map-sub">· 点「连线」再点目标 Agent，方向为上游 → 下游（任务完成后自动串联下游）；拖动卡片调整布局</span></h2>
       {#if connectFrom}
         <div class="connect-banner">
           正在连线：<b>{connectFrom}</b> → 点击目标 Agent 完成
@@ -596,7 +629,8 @@
             {#if positions[l.from_agent] && positions[l.to_agent]}
               {@const g = edgePoints(l)}
               <g>
-                <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke="#3f74ad" stroke-width="2" vector-effect="non-scaling-stroke" marker-end="url(#arrow)" />
+                <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke="#3f74ad" stroke-width="2" vector-effect="non-scaling-stroke" marker-end="url(#arrow)"
+                  class={statusOf(l.from_agent) === 'working' ? 'edge flowing' : (statusOf(l.from_agent) === 'blocked' ? 'edge blocked' : 'edge')} />
                 {#if l.label}
                   <text x={g.mx} y={g.my - 6} text-anchor="middle" fill="#8fb3d9" font-size="12">{l.label}</text>
                 {/if}
@@ -611,6 +645,8 @@
             class:disabled={!a.enabled}
             class:connecting={connectFrom === a.id}
             class:targetable={connectFrom && connectFrom !== a.id}
+            class:working={a.enabled && a.status === 'working'}
+            class:blocked={a.enabled && a.status === 'blocked'}
             style="left:{p.x / 9}%; top:{p.y / 4.6}%"
             onpointerdown={(e) => startDrag(e, a)}
             title="拖动调整位置；连线模式下点击此 Agent 完成连线"
@@ -618,11 +654,12 @@
             <div class="agent-icon kind-{a.kind}">{agentIcon(a.kind)}</div>
             <div class="agent-meta">
               <b>{a.id}</b>
-              <div class="muted">{a.name}</div>
+              <div class="muted node-sub">{a.name}</div>
               <div class="node-pills">
                 <span class="pill">{a.kind}</span>
-                <span class="pill" class:ok={a.enabled} class:bad={!a.enabled}>{a.enabled ? '启用' : '停用'}</span>
+                <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
               </div>
+              {#if a.workspace}<div class="node-ws muted" title={a.workspace}>{a.workspace.split('/').pop() || a.workspace}</div>{/if}
               <div class="agent-actions">
                 <button class="mini" onclick={(e) => { e.stopPropagation(); dispatchTo(a); }}>派任务</button>
                 <button class="mini ghost" onclick={(e) => { e.stopPropagation(); toggleConnect(a.id); }}>{connectFrom === a.id ? '取消' : '连线'}</button>
@@ -651,7 +688,7 @@
           <h2>Agent Manager</h2>
           {#each agents as a (a.id)}
             <div class="row" style="justify-content:space-between;margin-bottom:6px">
-              <span><span class="pill">{a.id}</span> <span class="muted">{a.name} · {a.kind}</span></span>
+              <span><span class="pill">{a.id}</span> <span class="muted">{a.name} · {a.kind}</span> <span class="pill {statusClass(a)}">{statusLabel(a)}</span></span>
               <button class="ghost" style="padding:3px 8px;font-size:11px"
                 onclick={() => toggleAgent(a.id, !a.enabled)}>
                 {a.enabled ? '停用' : '启用'}
@@ -665,9 +702,17 @@
               <option value="echo">echo</option>
               <option value="hermes">hermes</option>
               <option value="pi">pi</option>
+              <option value="herdr">herdr</option>
             </select>
             <button class="ghost" onclick={registerAgent}>注册</button>
           </div>
+          {#if newAgentKind === 'herdr'}
+            <div class="row" style="margin-top:6px;flex-wrap:wrap">
+              <input bind:value={newHerdrAgent} placeholder="herdr agent 名 (如 pi)" style="width:130px" />
+              <input bind:value={newHerdrSession} placeholder="session(可选)" style="width:96px" />
+              <input bind:value={newHerdrCwd} placeholder="cwd(可选)" style="flex:1;min-width:90px" />
+            </div>
+          {/if}
         </section>
 
         <section>

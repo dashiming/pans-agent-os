@@ -75,7 +75,7 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 
 ## 4. 数据模型（PostgreSQL）
 
-`pans_agent_profiles` · `pans_tasks`（含 `session_id`、`run_id`、`idempotency_key` 唯一）· `pans_task_events`（追加写，`(task_id, seq)` 唯一）· `pans_tool_calls` · `pans_approval_requests`（`external_id` 部分唯一索引去重）· `pans_memories`（`embedding vector` 无固定维度，另记 `embedding_model/dim/profile`）· `pans_artifacts` · `pans_resource_usage` · `pans_agent_links`（有向连线：`from_agent → to_agent`，`(from_agent, to_agent)` 唯一，`ON DELETE CASCADE`）。
+`pans_agent_profiles`（运行态：`status` idle/working/blocked/error、`current_task_id`、`last_heartbeat`、`workspace`、`session_key`）· `pans_tasks`（含 `session_id`、`run_id`、`idempotency_key` 唯一，以及串联字段 `parent_task_id`、`chain_depth`、`source_link_id`）· `pans_task_events`（追加写，`(task_id, seq)` 唯一）· `pans_tool_calls` · `pans_approval_requests`（`external_id` 部分唯一索引去重）· `pans_memories`（`embedding vector` 无固定维度，另记 `embedding_model/dim/profile`）· `pans_artifacts` · `pans_resource_usage` · `pans_agent_links`（有向连线：`from_agent → to_agent`，`(from_agent, to_agent)` 唯一，`ON DELETE CASCADE`）。
 
 原则：**PG 存原始记录，向量是派生索引**；`pans_memories.embedding` 可随时重建。pgvector 索引暂未建（精确扫描），规模增大再加 HNSW。开启 embedding 前写入的旧记忆在启动时自动补建向量（`embedding IS NULL` 的后台回填）。
 
@@ -97,13 +97,14 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 - **数据表**：`pans_agent_links(id uuid, from_agent → pans_agent_profiles.id, to_agent → pans_agent_profiles.id, label, created_at)`，方向表示上游 → 下游，禁止自环，`(from_agent, to_agent)` 唯一；删除 Agent 级联删除连线。
 - **API**：`GET /pans/api/links` · `POST /pans/api/links {from_agent, to_agent, label?}`（重复对更新 label） · `DELETE /pans/api/links/{id}`；`GET /pans/api/stats` 增加 `agent_links` 计数。
 - **控制台地图（Console 页顶部）**：每个已注册 Agent 一张大图标卡片（E / H / π，按 kind 着色），SVG 箭头连线；支持拖拽节点（逻辑坐标 900×460，位置存 localStorage `pans_agent_os_map_positions`）、点「连线」再点目标 Agent 建立有向边、点连线胶囊 × 删除、点「派任务」跳转对话框；Esc 取消连线。
-- **用途**：为后续多 Agent 串联/编排保留路由图（例如 scheduler 按 links 把 pi 的输出交给 hermes 复核）；目前只持久化拓扑与展示，不自动触发链式任务。
+- **连线上状态流动**：地图连线根据上游 Agent 的 `status` 变色/动画（`working` 蓝色流动虚线，`blocked` 琥珀色，`idle` 暗色）。
+- **已实现自动串联**：任务 `completed` 后，`events::complete_task` 调用 `scheduler::enqueue_downstream`，按 `pans_agent_links` 出边（目标 `enabled=true` 且 `depth < MAX_CHAIN_DEPTH`，默认 3）创建下游任务：`status='queued'`、`parent_task_id`、`chain_depth`、`source_link_id`，prompt 带原始任务、上游结果（截断 6000 字符）和 link label；源任务追加 `chain.spawned`，下游记录 `task.created`（actor=scheduler）。后台 `run_chain_dispatcher` 每 800ms 按容量（`MAX_ACTIVE_TASKS`）认领并启动 queued 串联任务；禁用目标不入队；循环由深度上限截断；每个环节仍是独立 task，可审批/审计；`session_id` 沿用源任务，便于在对话框看到整条链。
 
 ### 5.2 herdr 机制调研（2026-12-23）
 
 - 本机存在 `herdr` 0.9.5（`~/.local/bin/herdr`，socket `~/.config/herdr/herdr.sock`），server 运行中，fleet 有 3 个 idle agent：`pi`（w2:p1）、`codex`（w2:p2）、`claude`（w2:p3）。
 - 机制：herdr 管理终端窗格里的 coding agent，CLI 支持 `herdr agent list`、`agent prompt <name> "task" --wait`、`agent read`、`agent send-keys`、多 session（`--session`）与 workspace；适合作为外部「agent 执行池」。
-- Hermes 侧没有内建 herdr 工具（代码只在 dashboard 进程列表里识别 herdr），Pans Agent OS 内核目前也未接入。后续可加第四个适配器 `kind=herdr`：通过 CLI/子进程把任务派给 herdr fleet，用 `agent read` 读结果，并把结果写入 `pans_tasks` 审计；`pans_agent_links` 可作为 herdr agent 与内核 agent 之间的编排图。
+- Hermes 侧没有内建 herdr 工具（代码只在 dashboard 进程列表里识别 herdr）。**Pans Agent OS 已接入 `kind=herdr` 适配器**（见 §6）：通过 CLI 把任务派给 herdr fleet，读结果写 `pans_tasks` 审计；Mac 上注册了 `herdr-pi` / `herdr-codex` / `herdr-claude`（config `{"agent":"pi"}` 等）并在控制台地图显示；Spark 无 herdr 服务，不注册该类 Agent。
 
 ## 6. Agent 适配器
 
@@ -112,8 +113,11 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 | `echo` | 进程内原生，测试用 | 直接置 cancelled | — |
 | `hermes` | `POST /v1/runs` + 轮询 `GET /v1/runs/{id}`，`Idempotency-Key=task_id`；审批经 `/approval` 回传（仅自动放行 `mcp_pans` 前缀，其余进审批中心） | `POST /stop` | 透传 `session_id` |
 | `pi` | `pi --mode rpc` JSONL：`prompt` → `message_update/text_delta`、`message_end`、`tool_execution_*`、`agent_settled` | 任务置 `cancelling` → watcher 发 `abort`，5s 后 kill | `--session-id` + `--session-dir` |
+| `herdr` | `herdr [--session s] agent prompt <target> <prompt>` → 轮询 `agent get`（`agent_status`/`completion_seq`/`state_change_seq`），完成后 `agent read --source recent-unwrapped` 取屏幕并按 prompt 回显截取答复 | 任务置 `cancelling` → watcher 发 `agent send-keys <target> ctrl+c` 并标 `cancelled` | 由 herdr 自身会话维持（内核 task 独立） |
 
-启动恢复：重启时 `queued/running/waiting_approval/cancelling` → `interrupted`，不自动重放有副作用操作。
+启动恢复：重启时 `queued/running/waiting_approval/cancelling` → `interrupted`，不自动重放有副作用操作；同时把 Agent 运行态重置回 `idle`。
+
+herdr 适配器细节：派发前检查目标 `herdr` agent 必须 `idle/done`（`working/blocked` 直接失败，避免抢占）；watcher 每 800ms 刷新 Agent 心跳与 `working/blocked` 状态；检测到 `blocked` 时按 `state_change_seq` 幂等创建 `approval_requests(kind=herdr)`（payload 含 target/session/state_change_seq/屏幕摘要），审批通过由 `decide_approval` 发 `enter`，拒绝发 `esc` 并将任务标 `cancelled`；`prompt` 已接受但 15s 内没进入 working 判 `prompt stalled`；超时发 `ctrl+c`。`scheduler::refresh_herdr_agents` 每 6s 刷新空闲 herdr Agent 的外部状态（`working/blocked/idle/error`）。
 
 ## 7. 记忆与检索
 
@@ -123,7 +127,7 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 
 ## 8. 部署与配置
 
-- Spark：`deploy/docker-compose.yml`（pgvector，:5433）+ `pans-agent-osd.service` + `pans-agent-embed.service`；`.env`（chmod 600）保存 DB 密码、`DATABASE_URL`、`PANS_API_TOKEN`、`PANS_MCP_TOKEN`、`HERMES_*`、`PI_*`、`EMBEDDING_*`、`CODE_DIR`。
+- Spark：`deploy/docker-compose.yml`（pgvector，:5433）+ `pans-agent-osd.service` + `pans-agent-embed.service`；`.env`（chmod 600）保存 DB 密码、`DATABASE_URL`、`PANS_API_TOKEN`、`PANS_MCP_TOKEN`、`HERMES_*`、`PI_*`、`EMBEDDING_*`、`CODE_DIR`；Mac 额外 `HERDR_BIN=/Users/dashi/.local/bin/herdr`、`MAX_CHAIN_DEPTH=3`。
 - 同步：rsync 必须 `--exclude .env --exclude pi-agent --exclude pi-sessions --exclude data --exclude embed-venv --exclude embed-cache`（`--delete` 会误删远端状态）。
 - 备份/恢复：`deploy/restore-env.py` 可从 `docker inspect pans-agent-os-db` 恢复 DB 密码并重建 `.env`。
 - 前端：`frontend/` SvelteKit (Svelte 5, adapter-static) → `frontend/dist`，内核 `ServeDir` 托管。
@@ -135,7 +139,8 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 - `MAX_TOOL_CALLS_PER_TASK`（默认 50）：超出后工具返回 `tool call limit reached` 并记 `tool_calls(policy_decision=limit)`；每次工具调用记 `resource_usage(kind=tool_call)`，任务结束记 `duration_ms`。
 - 旧记忆补建：启动时若配置了 `EMBEDDING_API_URL`，后台为 `embedding IS NULL` 的记忆补写向量。
 - Phase 1 验收项：创建任务(API+Web)、Hermes 统一调度、第二种 Agent 不改内核（Echo + Pi）、实时事件（1.5s 轮询事件/工具活动）、权限拒绝、写入审批、并发/超时/工具量限制、记忆检索、审计追溯、重启恢复（interrupted）——均已实现。
-- 界面：顶部 `对话框 / Dashboard / 控制台` 三个标签。Dashboard 为总览（统计、接入 Agent、最近任务、健康）；控制台包含 Agent 协调地图（连线/拖拽/派任务）、Agent Manager（启停/注册）、新任务、任务列表、产物、审批中心、记忆、任务详情/取消。
+- 界面：顶部 `对话框 / Dashboard / 控制台` 三个标签。Dashboard 为总览（统计、接入 Agent、最近任务、健康）；控制台包含 Agent 协调地图（大图标/实时状态/连线动画/拖拽/派任务）、Agent Manager（启停/注册，支持 herdr 配置）、新任务、任务列表、产物、审批中心、记忆、任务详情/取消。
+- 运行态与串联：`pans_agent_profiles.status` 实时显示 空闲/执行中/阻塞/异常；`MAX_CHAIN_DEPTH` 控制自动串联最大深度；`events::complete_task` 触发 `scheduler::enqueue_downstream`，`run_chain_dispatcher` 后台派发 queued 下游任务。
 
 ## 10. Phase 1 明确未包含
 

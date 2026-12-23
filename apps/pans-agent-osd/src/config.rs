@@ -21,6 +21,8 @@ pub struct Config {
     pub max_active_tasks: i64,
     pub task_timeout_secs: u64,
     pub max_tool_calls_per_task: i64,
+    pub max_chain_depth: i32,
+    pub herdr_bin: String,
 }
 
 impl Config {
@@ -64,6 +66,11 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(50),
+            max_chain_depth: env::var("MAX_CHAIN_DEPTH")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3),
+            herdr_bin: env::var("HERDR_BIN").unwrap_or_else(|_| "herdr".to_string()),
         }
     }
 }

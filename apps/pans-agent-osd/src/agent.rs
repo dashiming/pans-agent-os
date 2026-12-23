@@ -10,6 +10,8 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use uuid::Uuid;
 
 use crate::events::{append_event, complete_task, set_task_status};
+use crate::herdr;
+use crate::scheduler;
 use crate::state::AppState;
 
 /// Start a task on the requested agent. Returns the adapter run id when one exists.
@@ -20,12 +22,21 @@ pub async fn start_task(
     prompt: &str,
     session_id: Option<&str>,
 ) -> anyhow::Result<Option<String>> {
-    match agent_id {
-        "echo" => {
+    let row: Option<(String, Value)> = sqlx::query_as(
+        "SELECT kind, config FROM pans_agent_profiles WHERE id = $1",
+    )
+    .bind(agent_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (kind, config) = row.ok_or_else(|| anyhow!("unknown agent: {agent_id}"))?;
+    scheduler::set_agent_runtime(&state.pool, agent_id, "working", Some(task_id)).await;
+    match kind.as_str() {
+        "echo" | "native" => {
             let st = state.clone();
             let p = prompt.to_string();
+            let aid = agent_id.to_string();
             tokio::spawn(async move {
-                if let Err(e) = run_echo(st, task_id, p).await {
+                if let Err(e) = run_echo(st, task_id, p, aid).await {
                     tracing::error!("echo agent failed: {e:#}");
                 }
             });
@@ -39,18 +50,22 @@ pub async fn start_task(
             start_pi(state, task_id, prompt, session_id).await?;
             Ok(None)
         }
-        other => bail!("unknown agent: {other}"),
+        "herdr" => {
+            let run_id = start_herdr(state, task_id, prompt, &config).await?;
+            Ok(run_id)
+        }
+        other => bail!("unsupported agent kind: {other}"),
     }
 }
 
-async fn run_echo(state: AppState, task_id: Uuid, prompt: String) -> anyhow::Result<()> {
+async fn run_echo(state: AppState, task_id: Uuid, prompt: String, agent_id: String) -> anyhow::Result<()> {
     set_task_status(&state.pool, task_id, "running").await?;
     append_event(
         &state.pool,
         task_id,
         "status",
         "kernel",
-        json!({"status": "running", "agent": "echo"}),
+        json!({"status": "running", "agent": agent_id}),
     )
     .await?;
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -63,7 +78,7 @@ async fn run_echo(state: AppState, task_id: Uuid, prompt: String) -> anyhow::Res
         json!({"text": reply}),
     )
     .await?;
-    complete_task(&state.pool, task_id, "completed", Some(&reply), None).await?;
+    complete_task(&state, task_id, "completed", Some(&reply), None).await?;
     append_event(
         &state.pool,
         task_id,
@@ -158,7 +173,7 @@ async fn hermes_watch(state: AppState, task_id: Uuid, run_id: String) -> anyhow:
                     .await;
             }
             let msg = format!("task timed out after {}s", state.cfg.task_timeout_secs);
-            complete_task(&state.pool, task_id, "failed", None, Some(&msg)).await?;
+            complete_task(&state, task_id, "failed", None, Some(&msg)).await?;
             append_event(
                 &state.pool,
                 task_id,
@@ -220,7 +235,7 @@ async fn hermes_watch(state: AppState, task_id: Uuid, run_id: String) -> anyhow:
                             .or_else(|| Some("run ended without a result".to_string()));
                         (status.as_str(), None, err_text)
                     };
-                    complete_task(&state.pool, task_id, final_status, result.as_deref(), err.as_deref())
+                    complete_task(&state, task_id, final_status, result.as_deref(), err.as_deref())
                         .await?;
                     append_event(
                         &state.pool,
@@ -237,7 +252,7 @@ async fn hermes_watch(state: AppState, task_id: Uuid, run_id: String) -> anyhow:
                 failures += 1;
                 if failures >= 30 {
                     complete_task(
-                        &state.pool,
+                        &state,
                         task_id,
                         "failed",
                         None,
@@ -251,7 +266,7 @@ async fn hermes_watch(state: AppState, task_id: Uuid, run_id: String) -> anyhow:
                 failures += 1;
                 if failures >= 30 {
                     complete_task(
-                        &state.pool,
+                        &state,
                         task_id,
                         "failed",
                         None,
@@ -338,6 +353,342 @@ async fn handle_hermes_approval(
         )
         .await;
     }
+}
+
+// ---------------------------------------------------------------------------
+// herdr adapter: dispatch to a live terminal agent managed by the herdr fleet
+// (`herdr --session <s> agent prompt <target> ...`), poll status, read output.
+// ---------------------------------------------------------------------------
+
+async fn start_herdr(
+    state: &AppState,
+    task_id: Uuid,
+    prompt: &str,
+    cfg: &Value,
+) -> anyhow::Result<Option<String>> {
+    let target = cfg
+        .get("agent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if target.is_empty() {
+        bail!("herdr agent config requires 'agent' (herdr agent name)");
+    }
+    let session = cfg
+        .get("session")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let bin = state.cfg.herdr_bin.clone();
+
+    let agent = herdr::agent_get(&bin, session.as_deref(), &target).await?;
+    let status = agent
+        .get("agent_status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    if status == "working" {
+        bail!("herdr agent '{target}' is busy (status=working)");
+    }
+    if status == "blocked" {
+        bail!("herdr agent '{target}' is blocked; resolve its prompt in herdr first");
+    }
+    let initial_completion = agent
+        .get("completion_seq")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let initial_state_seq = agent
+        .get("state_change_seq")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+
+    herdr::prompt(&bin, session.as_deref(), &target, prompt).await?;
+
+    let run_id = format!("herdr:{target}");
+    sqlx::query("UPDATE pans_tasks SET status = 'running', run_id = $2, updated_at = now() WHERE id = $1")
+        .bind(task_id)
+        .bind(&run_id)
+        .execute(&state.pool)
+        .await?;
+    append_event(
+        &state.pool,
+        task_id,
+        "run.started",
+        "kernel",
+        json!({"agent": "herdr", "target": target, "session": session}),
+    )
+    .await?;
+
+    let st = state.clone();
+    let prompt_owned = prompt.to_string();
+    tokio::spawn(async move {
+        if let Err(e) = herdr_watch(
+            st,
+            task_id,
+            target,
+            session,
+            prompt_owned,
+            initial_completion,
+            initial_state_seq,
+        )
+        .await
+        {
+            tracing::error!("herdr adapter failed for task {task_id}: {e:#}");
+        }
+    });
+    Ok(Some(run_id))
+}
+
+
+async fn herdr_interrupt(state: &AppState, session: Option<&str>, target: &str) {
+    let bin = &state.cfg.herdr_bin;
+    let _ = herdr::send_keys(bin, session, target, &["ctrl+c"]).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    // Some TUI harnesses (e.g. Codex) show a Cancel/Background/Exit menu on Ctrl+C.
+    if let Ok(a) = herdr::agent_get(bin, session, target).await {
+        let st = a.get("agent_status").and_then(|v| v.as_str()).unwrap_or("");
+        if matches!(st, "blocked" | "working") {
+            let _ = herdr::send_keys(bin, session, target, &["enter"]).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn herdr_watch(
+    state: AppState,
+    task_id: Uuid,
+    target: String,
+    session: Option<String>,
+    prompt: String,
+    initial_completion: i64,
+    initial_state_seq: i64,
+) -> anyhow::Result<()> {
+    let bin = state.cfg.herdr_bin.clone();
+    let started = tokio::time::Instant::now();
+    let prompt_at = tokio::time::Instant::now();
+    let timeout = Duration::from_secs(state.cfg.task_timeout_secs);
+    let mut ticker = tokio::time::interval(Duration::from_millis(800));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut seen_working = false;
+    let mut last_status = String::new();
+    let mut failures: u32 = 0;
+    let mut blocked_seq: Option<i64> = None;
+    let task_agent: String = sqlx::query_scalar("SELECT agent_id FROM pans_tasks WHERE id = $1")
+        .bind(task_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .unwrap_or_else(|| "herdr".to_string());
+
+    loop {
+        if started.elapsed() > timeout {
+            herdr_interrupt(&state, session.as_deref(), &target).await;
+            let msg = format!("task timed out after {}s", state.cfg.task_timeout_secs);
+            complete_task(&state, task_id, "failed", None, Some(&msg)).await?;
+            append_event(
+                &state.pool,
+                task_id,
+                "run.terminal",
+                "herdr",
+                json!({"status": "failed", "error": msg}),
+            )
+            .await?;
+            break;
+        }
+        let task_status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM pans_tasks WHERE id = $1")
+                .bind(task_id)
+                .fetch_optional(&state.pool)
+                .await?;
+        if matches!(task_status.as_deref(), Some("cancelling") | Some("cancelled")) {
+            herdr_interrupt(&state, session.as_deref(), &target).await;
+            complete_task(
+                &state,
+                task_id,
+                "cancelled",
+                None,
+                Some("cancelled by user"),
+            )
+            .await?;
+            append_event(
+                &state.pool,
+                task_id,
+                "run.terminal",
+                "herdr",
+                json!({"status": "cancelled", "error": "cancelled by user"}),
+            )
+            .await?;
+            break;
+        }
+
+        match herdr::agent_get(&bin, session.as_deref(), &target).await {
+            Ok(agent) => {
+                failures = 0;
+                let status = agent
+                    .get("agent_status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")
+                    .to_string();
+                let completion_seq =
+                    agent.get("completion_seq").and_then(|v| v.as_i64()).unwrap_or(0);
+                let state_seq = agent
+                    .get("state_change_seq")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                // Heartbeat + blocked/working runtime status on the agent profile.
+                let runtime_status = if status == "blocked" { "blocked" } else { "working" };
+                scheduler::set_agent_runtime(
+                    &state.pool,
+                    &task_agent,
+                    runtime_status,
+                    Some(task_id),
+                )
+                .await;
+                if status != last_status {
+                    append_event(
+                        &state.pool,
+                        task_id,
+                        "status",
+                        "herdr",
+                        json!({
+                            "status": status,
+                            "completion_seq": completion_seq,
+                            "state_change_seq": state_seq,
+                        }),
+                    )
+                    .await?;
+                    last_status = status.clone();
+                }
+                if status == "working" {
+                    seen_working = true;
+                }
+                if status == "blocked" {
+                    // Mirror the blocked prompt into the kernel approval center (one per blocked state).
+                    if blocked_seq != Some(state_seq) {
+                        let ext = format!("herdr:{task_id}:{state_seq}");
+                        let existing: Option<(Uuid, String)> = sqlx::query_as(
+                            "SELECT id, status FROM pans_approval_requests WHERE external_id = $1",
+                        )
+                        .bind(&ext)
+                        .fetch_optional(&state.pool)
+                        .await?;
+                        if existing.is_none() {
+                            let screen = herdr::read_output(&bin, session.as_deref(), &target, 40)
+                                .await
+                                .unwrap_or_default();
+                            let aid = Uuid::new_v4();
+                            let payload = json!({
+                                "agent": target,
+                                "session": session,
+                                "state_change_seq": state_seq,
+                                "screen": screen,
+                            });
+                            let res = sqlx::query(
+                                "INSERT INTO pans_approval_requests (id, task_id, kind, status, external_id, payload) \
+                                 VALUES ($1,$2,'herdr','pending',$3,$4) \
+                                 ON CONFLICT (external_id) WHERE external_id IS NOT NULL DO NOTHING",
+                            )
+                            .bind(aid)
+                            .bind(task_id)
+                            .bind(&ext)
+                            .bind(&payload)
+                            .execute(&state.pool)
+                            .await?;
+                            if res.rows_affected() > 0 {
+                                append_event(
+                                    &state.pool,
+                                    task_id,
+                                    "approval.requested",
+                                    "herdr",
+                                    payload.clone(),
+                                )
+                                .await?;
+                            }
+                        }
+                        blocked_seq = Some(state_seq);
+                    }
+                    let ext = format!("herdr:{task_id}:{state_seq}");
+                    let ast: Option<String> = sqlx::query_scalar(
+                        "SELECT status FROM pans_approval_requests WHERE external_id = $1",
+                    )
+                    .bind(&ext)
+                    .fetch_optional(&state.pool)
+                    .await?;
+                    if ast.as_deref() == Some("denied") {
+                        complete_task(
+                            &state,
+                            task_id,
+                            "cancelled",
+                            None,
+                            Some("herdr blocked prompt denied by user"),
+                        )
+                        .await?;
+                        append_event(
+                            &state.pool,
+                            task_id,
+                            "run.terminal",
+                            "herdr",
+                            json!({"status": "cancelled", "error": "herdr blocked prompt denied"}),
+                        )
+                        .await?;
+                        break;
+                    }
+                }
+                if matches!(status.as_str(), "idle" | "done") {
+                    let changed = completion_seq > initial_completion
+                        || state_seq > initial_state_seq
+                        || seen_working;
+                    if changed {
+                        let raw = herdr::read_output(&bin, session.as_deref(), &target, 140)
+                            .await
+                            .unwrap_or_default();
+                        let cleaned = herdr::extract_after_prompt(&raw, &prompt);
+                        complete_task(&state, task_id, "completed", Some(&cleaned), None).await?;
+                        append_event(
+                            &state.pool,
+                            task_id,
+                            "run.terminal",
+                            "herdr",
+                            json!({"status": "completed", "output": cleaned}),
+                        )
+                        .await?;
+                        break;
+                    } else if prompt_at.elapsed() > Duration::from_secs(15) && !seen_working {
+                        let msg = "herdr prompt stalled: agent stayed idle without a new completion";
+                        complete_task(&state, task_id, "failed", None, Some(msg)).await?;
+                        append_event(
+                            &state.pool,
+                            task_id,
+                            "run.terminal",
+                            "herdr",
+                            json!({"status": "failed", "error": msg}),
+                        )
+                        .await?;
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                failures += 1;
+                if failures >= 30 {
+                    let msg = format!("herdr unreachable: {e:#}");
+                    complete_task(&state, task_id, "failed", None, Some(&msg)).await?;
+                    append_event(
+                        &state.pool,
+                        task_id,
+                        "run.terminal",
+                        "herdr",
+                        json!({"status": "failed", "error": msg}),
+                    )
+                    .await?;
+                    break;
+                }
+            }
+        }
+        ticker.tick().await;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -643,7 +994,7 @@ async fn pi_watch(
         }
     };
 
-    complete_task(&state.pool, task_id, status, result.as_deref(), error.as_deref()).await?;
+    complete_task(&state, task_id, status, result.as_deref(), error.as_deref()).await?;
     append_event(
         &state.pool,
         task_id,

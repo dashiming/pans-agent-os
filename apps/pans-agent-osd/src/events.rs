@@ -3,6 +3,8 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::state::AppState;
+
 /// Append one event to a task's append-only event log with a per-task monotonic seq.
 pub async fn append_event(
     pool: &PgPool,
@@ -46,21 +48,23 @@ pub async fn set_task_status(pool: &PgPool, task_id: Uuid, status: &str) -> anyh
 }
 
 pub async fn complete_task(
-    pool: &PgPool,
+    state: &AppState,
     task_id: Uuid,
     status: &str,
     result: Option<&str>,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
-    sqlx::query(
+    let row: Option<(String, Option<String>, Option<String>, i32, String)> = sqlx::query_as(
         "UPDATE pans_tasks SET status = $2, result = COALESCE($3, result), error = $4, \
-         updated_at = now(), finished_at = now() WHERE id = $1",
+         updated_at = now(), finished_at = now() \
+         WHERE id = $1 AND finished_at IS NULL \
+         RETURNING agent_id, result, session_id, chain_depth, prompt",
     )
     .bind(task_id)
     .bind(status)
     .bind(result)
     .bind(error)
-    .execute(pool)
+    .fetch_optional(&state.pool)
     .await?;
     // Record task duration (ms) once, as a coarse resource-usage trace.
     let _ = sqlx::query(
@@ -69,7 +73,52 @@ pub async fn complete_task(
          FROM pans_tasks WHERE id = $1",
     )
     .bind(task_id)
-    .execute(pool)
+    .execute(&state.pool)
     .await;
+    if let Some((agent_id, final_result, session_id, depth, prompt)) = row {
+        // Refresh the agent runtime state from its remaining active tasks.
+        let next: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM pans_tasks WHERE agent_id = $1 AND finished_at IS NULL \
+             AND status IN ('queued','running','waiting_approval','cancelling') \
+             ORDER BY created_at, id LIMIT 1",
+        )
+        .bind(&agent_id)
+        .fetch_optional(&state.pool)
+        .await?;
+        if let Some(next_id) = next {
+            let _ = sqlx::query(
+                "UPDATE pans_agent_profiles SET status = 'working', current_task_id = $2, \
+                 last_heartbeat = now() WHERE id = $1",
+            )
+            .bind(&agent_id)
+            .bind(next_id)
+            .execute(&state.pool)
+            .await;
+        } else {
+            let _ = sqlx::query(
+                "UPDATE pans_agent_profiles SET status = 'idle', current_task_id = NULL, \
+                 last_heartbeat = now() WHERE id = $1",
+            )
+            .bind(&agent_id)
+            .execute(&state.pool)
+            .await;
+        }
+        // Chain scheduler: completed tasks fan out along outgoing links.
+        if status == "completed" {
+            if let Err(e) = crate::scheduler::enqueue_downstream(
+                state,
+                task_id,
+                &agent_id,
+                final_result.as_deref().unwrap_or(""),
+                depth,
+                session_id.as_deref(),
+                &prompt,
+            )
+            .await
+            {
+                tracing::error!("chain enqueue failed for task {task_id}: {e:#}");
+            }
+        }
+    }
     Ok(())
 }

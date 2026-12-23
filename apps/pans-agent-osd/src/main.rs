@@ -2,7 +2,9 @@ mod agent;
 mod api;
 mod config;
 mod events;
+mod herdr;
 mod mcp;
+mod scheduler;
 mod state;
 
 use std::path::PathBuf;
@@ -66,6 +68,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("run agent links migration")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0005_runtime_chain.sql"))
+        .execute(&pool)
+        .await
+        .context("run runtime/chain migration")?;
 
     // Crash recovery: never blindly replay a task whose side effects are unknown.
     let interrupted = sqlx::query(
@@ -80,6 +86,13 @@ async fn main() -> anyhow::Result<()> {
     if interrupted > 0 {
         tracing::warn!("marked {interrupted} in-flight task(s) as interrupted after restart");
     }
+    // Reset agent runtime statuses left over from a previous process.
+    let _ = sqlx::query(
+        "UPDATE pans_agent_profiles SET status = 'idle', current_task_id = NULL \
+         WHERE status IN ('working','blocked') OR current_task_id IS NOT NULL",
+    )
+    .execute(&pool)
+    .await;
 
     let state = AppState {
         cfg: Arc::new(cfg.clone()),
@@ -88,6 +101,20 @@ async fn main() -> anyhow::Result<()> {
             .timeout(std::time::Duration::from_secs(120))
             .build()?,
     };
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            // Queued chain dispatcher.
+            tokio::spawn(scheduler::run_chain_dispatcher(st.clone()));
+            // Periodic herdr runtime status refresh (fleet agents changed outside the kernel).
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                scheduler::refresh_herdr_agents(&st).await;
+            }
+        });
+    }
 
     // Backfill embeddings for memories written before the embedding service was enabled.
     if std::env::var("EMBEDDING_API_URL")

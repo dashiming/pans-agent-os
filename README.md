@@ -43,9 +43,20 @@ Console — Agent coordination map with big icons and links, plus Agent Manager,
   Console (Agent coordination map, Agent Manager, new task, tasks, artifacts, approvals, memory, task inspector).
 - **Agent coordination map**: big-icon topology of connected agents in the Console; drag nodes, click
   `连线` then a target agent to draw a persisted directed link (`pans_agent_links`, upstream → downstream),
-  remove links from the chip bar; reserved for future multi-agent chaining/orchestration.
+  remove links from the chip bar; completed tasks fan out along links (see chained dispatch below).
 - **Task dispatch in chat**: `分派给` agent chips in the chat composer select the executing agent for each
   message; `派任务` on an agent card jumps to chat with that agent selected.
+- **Live agent runtime state**: `pans_agent_profiles` carries `status` (`idle/working/blocked/error`),
+  `current_task_id`, `last_heartbeat`, `workspace`, `session_key`; the map and Dashboard show live
+  status (edges animate while upstream is working, amber when blocked).
+- **herdr adapter (`kind=herdr`)**: dispatch tasks to the local herdr terminal-agent fleet via
+  `herdr agent prompt`, poll `agent get`, read results with `agent read`, cancel with `ctrl+c`, and
+  route blocked prompts into the kernel approval center (approve → `enter`, deny → `esc`).
+  Config `{ "agent": "pi", "session"?: "...", "cwd"?: "..." }`; register in Console with kind herdr.
+- **Chained dispatch (link scheduler)**: completed tasks fan out along outgoing `pans_agent_links`
+  into normal downstream tasks (`parent_task_id`, `chain_depth`, `source_link_id`) carrying the
+  upstream result + label; background dispatcher starts queued hops within `MAX_ACTIVE_TASKS`;
+  `MAX_CHAIN_DEPTH` (default 3) stops cycles. Each hop is audited/approvable on its own.
 
 ## Architecture
 
@@ -108,13 +119,15 @@ PANS_MCP_TOKEN=pans-dev-mcp-token \
 | `MAX_ACTIVE_TASKS` | `1` | concurrency cap (429 above it) |
 | `TASK_TIMEOUT_SECS` | `900` | per-task wall-clock timeout (Hermes/Pi) |
 | `MAX_TOOL_CALLS_PER_TASK` | `50` | tool-call cap per task |
+| `MAX_CHAIN_DEPTH` | `3` | max automatic hops along agent links |
+| `HERDR_BIN` | `herdr` | herdr CLI path for `kind=herdr` agents (Mac: `~/.local/bin/herdr`) |
 
 ## API quick reference
 
 ```
 GET  /pans/healthz
 GET  /pans/api/agents
-POST /pans/api/agents              { "id": "...", "name": "...", "kind": "echo|hermes|pi", "config"?: {}, "enabled"?: true }
+POST /pans/api/agents              { "id": "...", "name": "...", "kind": "echo|hermes|pi|herdr", "config"?: {}, "enabled"?: true }
 PATCH /pans/api/agents/{id}        { "enabled"?: bool, "name"?: "...", "config"?: {} }
 GET  /pans/api/links
 POST /pans/api/links              { "from_agent": "pi", "to_agent": "hermes", "label"?: "..." }

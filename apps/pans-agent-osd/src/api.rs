@@ -57,7 +57,7 @@ pub async fn health(State(state): State<AppState>) -> Response {
 pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
-         (SELECT id, name, kind, enabled, config, created_at FROM pans_agent_profiles ORDER BY id) t",
+         (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key FROM pans_agent_profiles ORDER BY id) t",
     )
     .fetch_one(&state.pool)
     .await?;
@@ -67,7 +67,7 @@ pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>
 async fn task_json(state: &AppState, id: Uuid) -> ApiResult<Option<Value>> {
     let row: Option<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(t) FROM \
-         (SELECT id, agent_id, prompt, status, run_id, session_id, result, error, created_at, updated_at, finished_at \
+         (SELECT id, agent_id, prompt, status, run_id, session_id, result, error, parent_task_id, chain_depth, source_link_id, created_at, updated_at, finished_at \
           FROM pans_tasks WHERE id = $1) t",
     )
     .bind(id)
@@ -137,7 +137,8 @@ pub async fn create_task(
 
     let active: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pans_tasks \
-         WHERE status IN ('queued','running','waiting_approval','cancelling') AND finished_at IS NULL",
+         WHERE status IN ('queued','running','waiting_approval','cancelling') AND finished_at IS NULL \
+         AND NOT (status = 'queued' AND parent_task_id IS NOT NULL)",
     )
     .fetch_one(&state.pool)
     .await?;
@@ -184,7 +185,7 @@ pub async fn create_task(
             .await?;
         }
         Err(e) => {
-            complete_task(&state.pool, id, "failed", None, Some(&e.to_string())).await?;
+            complete_task(&state, id, "failed", None, Some(&e.to_string())).await?;
             append_event(
                 &state.pool,
                 id,
@@ -233,25 +234,62 @@ pub async fn register_agent(
     if name.is_empty() {
         return Ok(client_error("name is required"));
     }
-    if !matches!(kind, "echo" | "hermes" | "pi") {
-        return Ok(client_error("kind must be one of: echo, hermes, pi"));
+    if !matches!(kind, "echo" | "hermes" | "pi" | "herdr") {
+        return Ok(client_error("kind must be one of: echo, hermes, pi, herdr"));
     }
     let config = body.get("config").cloned().unwrap_or_else(|| json!({}));
     let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    if kind == "herdr"
+        && config
+            .get("agent")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+    {
+        return Ok(client_error("herdr agent requires config.agent (herdr fleet agent name)"));
+    }
+    let workspace = body
+        .get("workspace")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| {
+            config
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        });
+    let session_key = body
+        .get("session_key")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| {
+            config
+                .get("session")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        });
     sqlx::query(
-        "INSERT INTO pans_agent_profiles (id, name, kind, config, enabled) VALUES ($1,$2,$3,$4,$5) \
+        "INSERT INTO pans_agent_profiles (id, name, kind, config, enabled, workspace, session_key) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7) \
          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, \
-         config = EXCLUDED.config, enabled = EXCLUDED.enabled",
+         config = EXCLUDED.config, enabled = EXCLUDED.enabled, \
+         workspace = EXCLUDED.workspace, session_key = EXCLUDED.session_key",
     )
     .bind(&id)
     .bind(&name)
     .bind(kind)
     .bind(&config)
     .bind(enabled)
+    .bind(&workspace)
+    .bind(&session_key)
     .execute(&state.pool)
     .await?;
     let row: Option<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at FROM pans_agent_profiles WHERE id = $1) t",
+        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key FROM pans_agent_profiles WHERE id = $1) t",
     )
     .bind(&id)
     .fetch_optional(&state.pool)
@@ -267,20 +305,26 @@ pub async fn update_agent(
     let enabled = body.get("enabled").and_then(|v| v.as_bool());
     let name = body.get("name").and_then(|v| v.as_str());
     let config = body.get("config");
-    if enabled.is_none() && name.is_none() && config.is_none() {
-        return Ok(client_error("nothing to update (enabled/name/config)"));
+    let workspace = body.get("workspace").and_then(|v| v.as_str());
+    let session_key = body.get("session_key").and_then(|v| v.as_str());
+    if enabled.is_none() && name.is_none() && config.is_none() && workspace.is_none() && session_key.is_none() {
+        return Ok(client_error("nothing to update (enabled/name/config/workspace/session_key)"));
     }
     let updated = sqlx::query(
         "UPDATE pans_agent_profiles SET \
            enabled = COALESCE($2, enabled), \
            name = COALESCE($3, name), \
-           config = COALESCE($4, config) \
+           config = COALESCE($4, config), \
+           workspace = COALESCE($5, workspace), \
+           session_key = COALESCE($6, session_key) \
          WHERE id = $1",
     )
     .bind(&id)
     .bind(enabled)
     .bind(name)
     .bind(config)
+    .bind(workspace)
+    .bind(session_key)
     .execute(&state.pool)
     .await?
     .rows_affected();
@@ -288,7 +332,7 @@ pub async fn update_agent(
         return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "agent not found"}))).into_response());
     }
     let row: Option<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at FROM pans_agent_profiles WHERE id = $1) t",
+        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key FROM pans_agent_profiles WHERE id = $1) t",
     )
     .bind(&id)
     .fetch_optional(&state.pool)
@@ -432,18 +476,22 @@ pub async fn cancel_task(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
-    let row: Option<(String, Option<String>, String)> =
-        sqlx::query_as("SELECT status, run_id, agent_id FROM pans_tasks WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
-    let Some((status, run_id, agent_id)) = row else {
+    let row: Option<(String, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT t.status, t.run_id, t.agent_id, COALESCE(p.kind, t.agent_id) \
+         FROM pans_tasks t LEFT JOIN pans_agent_profiles p ON p.id = t.agent_id \
+         WHERE t.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((status, run_id, agent_id, kind)) = row else {
         return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "task not found"}))).into_response());
     };
+    let _ = &agent_id;
     if matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
         return Ok(Json(task_json(&state, id).await?.unwrap_or(json!({}))).into_response());
     }
-    if agent_id == "hermes" {
+    if kind == "hermes" {
         if let Some(rid) = run_id {
             let base = state.cfg.hermes_api_url.trim_end_matches('/').to_string();
             if !base.is_empty() {
@@ -459,9 +507,9 @@ pub async fn cancel_task(
                 .execute(&state.pool)
                 .await?;
         } else {
-            complete_task(&state.pool, id, "cancelled", None, Some("cancelled by user")).await?;
+            complete_task(&state, id, "cancelled", None, Some("cancelled by user")).await?;
         }
-    } else if agent_id == "pi" {
+    } else if kind == "pi" {
         if run_id.is_some() {
             // The pi watcher polls task status, sends {"type":"abort"} and completes the task.
             sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")
@@ -469,10 +517,20 @@ pub async fn cancel_task(
                 .execute(&state.pool)
                 .await?;
         } else {
-            complete_task(&state.pool, id, "cancelled", None, Some("cancelled by user")).await?;
+            complete_task(&state, id, "cancelled", None, Some("cancelled by user")).await?;
+        }
+    } else if kind == "herdr" {
+        if run_id.is_some() {
+            // The herdr watcher polls task status, sends ctrl+c and completes the task.
+            sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")
+                .bind(id)
+                .execute(&state.pool)
+                .await?;
+        } else {
+            complete_task(&state, id, "cancelled", None, Some("cancelled by user")).await?;
         }
     } else {
-        complete_task(&state.pool, id, "cancelled", None, Some("cancelled by user")).await?;
+        complete_task(&state, id, "cancelled", None, Some("cancelled by user")).await?;
     }
     append_event(&state.pool, id, "cancel.requested", "user", json!({})).await?;
     Ok(Json(task_json(&state, id).await?.unwrap_or(json!({}))).into_response())
@@ -593,6 +651,31 @@ pub async fn decide_approval(
                 .into_response());
         }
         extra = json!({"hermes": txt});
+    } else if kind == "herdr" {
+        let target = payload
+            .get("agent")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let session = payload.get("session").and_then(|v| v.as_str());
+        if target.is_empty() {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "herdr approval payload missing agent"})),
+            )
+                .into_response());
+        }
+        let key = if approved { "enter" } else { "esc" };
+        match crate::herdr::send_keys(&state.cfg.herdr_bin, session, &target, &[key]).await {
+            Ok(out) => extra = json!({"herdr": out}),
+            Err(e) => {
+                return Ok((
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("herdr send-keys failed: {e}")})),
+                )
+                    .into_response())
+            }
+        }
     }
 
     let new_status = if approved { "approved" } else { "denied" };
