@@ -27,6 +27,7 @@
   let stopping = $state(false);
   let chatViewport = $state(null);
   let vcScrollTop = $state(0);
+  let vcEst = $state(160);
   let chatInputEl = $state(null);
   let lastChatSig = '';
 
@@ -644,7 +645,9 @@
     const el = document.querySelector('.chat-viewport');
     const n = chatTasks.length;
     if (!el || n === 0) return;
-    if (chatViewport?.isAtBottom?.()) { activeUserMsg = n - 1; return; }
+    // 不依赖库的 isAtBottom（程序化跳转后它不释放），用 DOM 度量判定到底
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    if (atBottom) { activeUserMsg = n - 1; return; }
     const line = el.getBoundingClientRect().top + el.clientHeight * 0.42;
     let idx = 0;
     for (const it of el.querySelectorAll('.vc-item')) {
@@ -653,31 +656,67 @@
     }
     activeUserMsg = Math.min(n - 1, Math.max(0, idx));
   }
+  // 把 DOM 实测的平均消息高度喂回 estimatedMessageHeight，
+  // 让库的 scrollTop→索引映射接近真实（否则未测量项全按估算高度算，渲染窗口错位）
+  function refreshVcEst() {
+    const el = document.querySelector('.chat-viewport');
+    if (!el) return;
+    const els = [...el.querySelectorAll('.vc-item')];
+    if (els.length < 2) return;
+    const idx = els.map((x) => Number(x.dataset.taskIndex));
+    const lo = Math.min(...idx), hi = Math.max(...idx);
+    if (hi <= lo) return;
+    const first = els[idx.indexOf(lo)], last = els[idx.indexOf(hi)];
+    const avg = (last.getBoundingClientRect().bottom - first.getBoundingClientRect().top) / (hi - lo);
+    if (avg >= 100 && avg <= 1200 && Math.abs(avg - vcEst) > vcEst * 0.15) vcEst = Math.round(avg);
+  }
   function onChatDebug(info) {
     vcScrollTop = Number(info.scrollTop) || 0;
     if (typeof window !== 'undefined') window.__vcDebug = { ...info };
+    refreshVcEst();
     updateActiveFromDom();
   }
   function scrollToUserMsg(i) {
     const el = document.querySelector('.chat-viewport');
     if (!el) return;
-    const itemTop = () => {
+    const rectTop = () => el.getBoundingClientRect().top;
+    // 找到目标 item 就精确落位；返回是否成功
+    const locate = () => {
       const it = el.querySelector(`.vc-item[data-task-index="${i}"]`);
-      if (!it) return null;
-      return it.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 10;
+      if (!it) return false;
+      const top = it.getBoundingClientRect().top - rectTop() + el.scrollTop - 10;
+      // 注意：不能用 smooth——平滑动画期间虚拟列表重渲染会把滚动拽回原位（实测冻结/回弹）
+      el.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
+      return true;
     };
-    const direct = itemTop();
-    if (direct !== null) {
-      el.scrollTo({ top: Math.max(0, direct), behavior: 'smooth' });
-      return;
-    }
-    // 未渲染：先用平均高度估算跳到大致位置，渲染后精确校正
-    const avg = (window.__vcDebug && window.__vcDebug.averageHeight) || 160;
-    el.scrollTo({ top: Math.max(0, i * avg - el.clientHeight * 0.3), behavior: 'auto' });
-    setTimeout(() => {
-      const t = itemTop();
-      if (t !== null) el.scrollTo({ top: Math.max(0, t), behavior: 'auto' });
-    }, 450);
+    // 用已渲染 item 的真实像素跨度估算平均高度（不依赖库的测量缓存）
+    const localAvg = () => {
+      const els = [...el.querySelectorAll('.vc-item')];
+      if (els.length < 2) return (window.__vcDebug && window.__vcDebug.averageHeight) || 160;
+      const idx = els.map((x) => Number(x.dataset.taskIndex));
+      const lo = Math.min(...idx), hi = Math.max(...idx);
+      if (hi <= lo) return 160;
+      const first = els[idx.indexOf(lo)], last = els[idx.indexOf(hi)];
+      return Math.max(40, (last.getBoundingClientRect().bottom - first.getBoundingClientRect().top) / (hi - lo));
+    };
+    if (locate()) { setTimeout(updateActiveFromDom, 350); return; }
+    // 目标未渲染：先估算一跳，再用渲染窗口的真实高度迭代校正
+    el.scrollTo({ top: Math.max(0, i * localAvg() - el.clientHeight * 0.3), behavior: 'auto' });
+    let n = 0;
+    const step = () => {
+      if (n++ > 8) return;
+      if (locate()) { setTimeout(updateActiveFromDom, 350); return; }
+      const els = [...el.querySelectorAll('.vc-item')];
+      if (els.length) {
+        const idx = els.map((x) => Number(x.dataset.taskIndex));
+        const lo = Math.min(...idx), hi = Math.max(...idx);
+        const avg = localAvg();
+        if (i < lo) el.scrollTo({ top: Math.max(0, el.scrollTop - (lo - i) * avg), behavior: 'auto' });
+        else if (i > hi) el.scrollTo({ top: el.scrollTop + (i - hi) * avg, behavior: 'auto' });
+      }
+      setTimeout(step, 220);
+    };
+    setTimeout(step, 220);
   }
   async function scrollToBottom() {
     await tick();
@@ -695,6 +734,7 @@
         lastChatSig = sig;
         chatTasks = tasks;
         if (forceScroll || wasNear) await scrollToBottom();
+        setTimeout(refreshVcEst, 700);
       }
       await loadChatActivity(tasks);
     } catch (e) {
@@ -1048,6 +1088,16 @@
   }
 
   onMount(() => {
+    setTimeout(() => { window.__chat = chatViewport; }, 1500);
+    // 自建滚动监听（库的 onDebugInfo 不总是触发）：scroll-spy + 估算高度反馈
+    let lastEstAt = 0;
+    document.addEventListener('scroll', (e) => {
+      const t = e.target;
+      if (!(t && t.classList && t.classList.contains('chat-viewport'))) return;
+      updateActiveFromDom();
+      const now = Date.now();
+      if (now - lastEstAt > 800) { lastEstAt = now; refreshVcEst(); }
+    }, true);
     try { collapsedAgents = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '{}') || {}; } catch { collapsedAgents = {}; }
     try { chatScrollMap = JSON.parse(localStorage.getItem(CHAT_SCROLL_KEY) || '{}') || {}; } catch { chatScrollMap = {}; }
     const saved = localStorage.getItem(SESSION_KEY);
@@ -1178,7 +1228,7 @@
             bind:this={chatViewport}
             messages={chatTasks}
             getMessageId={(t) => t.id}
-            estimatedMessageHeight={160}
+            estimatedMessageHeight={vcEst}
             containerClass="vc-container"
             viewportClass="chat-viewport"
             onDebugInfo={onChatDebug}
