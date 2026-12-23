@@ -98,7 +98,7 @@
     for (const id of Object.keys(by)) {
       if (!seen.has(id)) ordered.push({ agent: { id, name: id, kind: 'echo', status: 'idle', enabled: true }, items: by[id] });
     }
-    return ordered;
+    return ordered.filter((g) => g.items.length > 0);
   })());
   const CHART_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#f85149', '#a371f7', '#39c5cf', '#f0883e', '#db61a2'];
   function donutSegments(items) {
@@ -966,7 +966,7 @@
             {/if}
           </div>
         {/each}
-        {#if agentConversations.length === 0}<div class="muted" style="padding:10px">暂无 Agent</div>{/if}
+        {#if agentConversations.length === 0}<div class="muted" style="padding:10px">暂无对话，点击上方「＋ 新建对话」开始</div>{/if}
       </div>
     </aside>
 
