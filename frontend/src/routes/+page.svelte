@@ -1145,7 +1145,7 @@
             {:else}
               <div class="msg assistant">
                 <div>
-                  <div class="bubble">
+                  <div class="running-line">
                     <span class="muted">{t.status}</span>
                     <span class="typing"><i></i><i></i><i></i></span>
                   </div>

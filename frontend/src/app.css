@@ -29,8 +29,8 @@ input, select, textarea { background: #0b1118; color: #d7e0ea; border: 1px solid
 .assistant .bubble { background: #121b26; border: 1px solid #1e2c3c; border-bottom-left-radius: 4px; }
 .assistant .bubble.error { border-color: #5b2626; color: #ffb0b0; }
 .meta { font-size: 11px; color: #66798c; margin-top: 5px; }
-.typing { display: inline-flex; gap: 3px; vertical-align: middle; margin-left: 6px; }
-.typing i { width: 5px; height: 5px; border-radius: 50%; background: #6c8dad; animation: blink 1.2s infinite; }
+.typing { display: inline-flex; gap: 2px; vertical-align: middle; margin-left: 6px; }
+.typing i { width: 4px; height: 4px; border-radius: 50%; background: #6c8dad; animation: blink 1.2s infinite; }
 .typing i:nth-child(2) { animation-delay: .2s; } .typing i:nth-child(3) { animation-delay: .4s; }
 @keyframes blink { 0%,80%,100% { opacity: .25 } 40% { opacity: 1 } }
 .empty { text-align: center; color: #66798c; margin-top: 18vh; font-size: 14px; }
@@ -346,3 +346,5 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .mem-backend-item span { display: block; font-size: 11px; color: #8b949e; word-break: break-all; }
 .mem-backend-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 4px; flex: 0 0 auto; }
 .mem-types-card .bar-row { margin-bottom: 6px; }
+
+.running-line { color: #8b949e; font-size: 12px; line-height: 1.4; }
