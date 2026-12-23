@@ -272,7 +272,7 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 
 .pill.ok-conv { border-color: #2f6f4a; color: #7ee787; }
 
-.chat-agent-select { background: #0f1923; color: #e6edf3; border: 1px solid #2b4d6c; border-radius: 7px; padding: 5px 8px; font-size: 12px; flex: 1; min-width: 260px; max-width: 560px; }
+.chat-agent-select { background: #0f1923; color: #e6edf3; border: 1px solid #2b4d6c; border-radius: 7px; padding: 6px 30px 6px 12px; font-size: 12px; flex: 1; min-width: 260px; max-width: 560px; }
 .chat-head .dispatch-label { font-size: 11px; color: #8b949e; }
 
 .magpie-grid { margin-top: 10px !important; }
