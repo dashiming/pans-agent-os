@@ -79,6 +79,14 @@
   let enabledAgents = $derived(agents.filter((a) => a.enabled));
   let chatDownstream = $derived(links.filter((l) => l.from_agent === chatAgent).map((l) => l.to_agent));
   let chatAgentObj = $derived((agents || []).find((a) => a.id === chatAgent) || null);
+  let conversationCounts = $derived((() => {
+    const m = {};
+    for (const s of sessions || []) {
+      const aid = s.last_agent || 'unknown';
+      m[aid] = (m[aid] || 0) + 1;
+    }
+    return m;
+  })());
   let agentConversations = $derived((() => {
     const by = {};
     for (const s of sessions || []) {
@@ -1538,6 +1546,7 @@
                 <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
               </div>
               {#if a.host}<div class="node-ws muted" title={'所在机器: ' + a.host}>🖥 {a.host}</div>{/if}
+              <div class="node-ws muted" title="该 Agent 的对话数（对应对话框左侧）">💬 对话 {conversationCounts[a.id] || 0}</div>
               {#if a.workspace}<div class="node-ws muted" title={a.workspace}>{a.workspace.split('/').pop() || a.workspace}</div>{/if}
               {#if a.model_name}<div class="node-ws muted" title={'已分配模型: ' + a.model_name}>模型 {a.model_name}</div>{/if}
               <div class="agent-actions">
@@ -1711,11 +1720,11 @@
 
       <div class="chart-grid">
         <section class="chart-card">
-          <h2>Agent Manager</h2>
+          <h2>Agent Manager <span class="muted" style="font-size:10px;font-weight:400">· 全部注册 Agent（含暂无对话）</span></h2>
           {#each agents as a (a.id)}
             <div class="agent-mgr-row">
               <div class="row" style="justify-content:space-between;margin-bottom:6px">
-                <span><span class="pill">{a.id}</span> <span class="muted">{a.name} · {kindLabel(a.kind)}{#if a.host} · 🖥 {a.host}{/if}</span> <span class="pill {statusClass(a)}">{statusLabel(a)}</span></span>
+                <span><span class="pill">{a.id}</span> <span class="muted">{a.name} · {kindLabel(a.kind)}{#if a.host} · 🖥 {a.host}{/if}</span> <span class="pill {statusClass(a)}">{statusLabel(a)}</span> <span class="pill" class:ok-conv={(conversationCounts[a.id] || 0) > 0} title="该 Agent 的对话数">💬 {conversationCounts[a.id] || 0}</span></span>
                 <span class="row" style="gap:5px">
                   <button class="ghost mini" onclick={() => startEditAgent(a)}>编辑</button>
                   <button class="ghost mini" onclick={() => toggleAgent(a.id, !a.enabled)}>{a.enabled ? '停用' : '启用'}</button>

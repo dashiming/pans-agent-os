@@ -269,3 +269,5 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .conv-row.active .conv-open { color: #e6edf3; }
 .conv-del { flex: 0 0 auto; background: transparent; border: 0; color: #8b949e; padding: 3px 6px; border-radius: 5px; font-size: 14px; line-height: 1; cursor: pointer; opacity: 0.55; }
 .conv-row:hover .conv-del, .conv-del:focus { opacity: 1; color: #f85149; background: #1b1114; }
+
+.pill.ok-conv { border-color: #2f6f4a; color: #7ee787; }
