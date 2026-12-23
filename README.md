@@ -168,7 +168,6 @@ GET  /pans/api/agents
 POST /pans/api/agents              { "id": "...", "name": "...", "kind": "echo|hermes|pi|session", "config"?: {}, "enabled"?: true }
 PATCH /pans/api/agents/{id}        { "name"?, "kind"?, "config"?, "workspace"?, "session_key"?, "enabled"? }
 DELETE /pans/api/agents/{id}       删除 Agent（有活动任务时拒绝；有历史任务则软删除隐藏）
-PATCH /pans/api/agents/{id}        { "enabled"?: bool, "name"?: "...", "config"?: {} }
 GET  /pans/api/links
 POST /pans/api/links              { "from_agent": "pi", "to_agent": "hermes", "label"?: "..." }
 DELETE /pans/api/links/{id}
