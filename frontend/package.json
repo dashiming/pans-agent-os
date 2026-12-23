@@ -16,7 +16,9 @@
     "vite": "^6.0.0"
   },
   "dependencies": {
+    "@humanspeak/svelte-markdown": "^2.5.0",
     "@humanspeak/svelte-virtual-chat": "^0.1.23",
+    "@humanspeak/svelte-virtual-list": "^0.5.16",
     "@ljoukov/chat": "^0.1.0"
   }
 }

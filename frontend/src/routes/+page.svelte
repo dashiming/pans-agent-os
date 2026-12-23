@@ -2,6 +2,8 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import { ChatMessage, markdownPart } from '@ljoukov/chat';
   import SvelteVirtualChat from '@humanspeak/svelte-virtual-chat';
+  import SvelteVirtualList from '@humanspeak/svelte-virtual-list';
+  import SvelteMarkdown from '@humanspeak/svelte-markdown';
 
   const SESSION_KEY = 'pans_agent_os_session';
   const AGENT_KEY = 'pans_agent_os_agent';
@@ -1912,19 +1914,27 @@
               {:else if memResults.length === 0}
                 <div class="mem-empty">没有匹配的记忆。</div>
               {:else}
-                {#each memResults as m, i (m.id || i)}
-                  <div class="mem-item">
-                    <div class="mem-item-head">
-                      <span class="pill mem-type-{m.memory_type || 'note'}">{m.memory_type || 'note'}</span>
-                      {#if m.similarity}
-                        <div class="mem-sim"><div class="mem-sim-fill" style="width:{Number(m.similarity) * 100}%"></div></div>
-                        <span class="muted" style="font-size:11px">{(Number(m.similarity) * 100).toFixed(1)}%</span>
-                      {/if}
-                      {#if m.created_at}<span class="muted mem-time">{fmtTime(m.created_at)}</span>{/if}
+                <SvelteVirtualList
+                  items={memResults}
+                  itemKey={(m, i) => String(m.id || i)}
+                  defaultEstimatedItemHeight={84}
+                  containerClass="mem-vlist"
+                  id="mem-results"
+                >
+                  {#snippet renderItem(m, i)}
+                    <div class="mem-item">
+                      <div class="mem-item-head">
+                        <span class="pill mem-type-{m.memory_type || 'note'}">{m.memory_type || 'note'}</span>
+                        {#if m.similarity}
+                          <div class="mem-sim"><div class="mem-sim-fill" style="width:{Number(m.similarity) * 100}%"></div></div>
+                          <span class="muted" style="font-size:11px">{(Number(m.similarity) * 100).toFixed(1)}%</span>
+                        {/if}
+                        {#if m.created_at}<span class="muted mem-time">{fmtTime(m.created_at)}</span>{/if}
+                      </div>
+                      <div class="mem-content"><SvelteMarkdown source={m.content} /></div>
                     </div>
-                    <div class="mem-content">{m.content}</div>
-                  </div>
-                {/each}
+                  {/snippet}
+                </SvelteVirtualList>
               {/if}
             </div>
           </section>

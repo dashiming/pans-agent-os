@@ -326,11 +326,14 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .mem-search-row input { flex: 1; background: transparent; border: 0; outline: 0; color: #e6edf3; }
 .mem-search-icon { color: #8b949e; font-size: 16px; }
 .mem-results { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; }
+.mem-vlist { height: 420px; margin-top: 10px; }
+.mem-content :global(p), .mem-content :global(ul), .mem-content :global(ol) { margin: 4px 0; }
+.mem-content :global(pre) { margin: 6px 0; padding: 8px; background: #0d1117; border-radius: 6px; overflow-x: auto; }
 .mem-empty { color: #8b949e; font-size: 12px; padding: 8px 0; }
 .mem-item { background: #0d1117; border: 1px solid #1f2937; border-radius: 10px; padding: 10px 12px; }
 .mem-item:hover { border-color: #2f4357; }
 .mem-item-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mem-content { margin-top: 6px; color: #e6edf3; font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.mem-content { margin-top: 6px; color: #e6edf3; font-size: 13px; line-height: 1.5; white-space: normal; word-break: break-word; }
 .mem-time { margin-left: auto; }
 .mem-sim { width: 70px; height: 5px; background: #1c2733; border-radius: 999px; overflow: hidden; }
 .mem-sim-fill { height: 100%; background: linear-gradient(90deg, #3fb950, #58a6ff); }
