@@ -7,11 +7,11 @@
 
 ```
 交互端 (SvelteKit 控制台，内核静态托管于 /)
-        │ REST + Bearer KERNEL_API_TOKEN
+        │ REST + Bearer PANS_API_TOKEN
         ▼
-agent-osd (Rust · Axum · Tokio · SQLx)
+pans-agent-osd (Rust · Axum · Tokio · SQLx)
   ├─ API        /api/tasks /api/approvals /api/memories /api/artifacts /api/stats
-  ├─ MCP Server POST /mcp  (Bearer KERNEL_MCP_TOKEN) — 10 个受管工具
+  ├─ MCP Server POST /mcp  (Bearer PANS_MCP_TOKEN) — 10 个受管工具
   ├─ Agent 适配器  agent.rs: echo(原生) / hermes(HTTP /v1/runs) / pi(RPC 子进程)
   ├─ 策略 + 审批   mcp.rs: Allow / RequireApproval / Deny + approval_requests
   ├─ 事件日志      task_events 追加写 (task_id, seq 唯一)
@@ -27,10 +27,10 @@ agent-osd (Rust · Axum · Tokio · SQLx)
 
 | | Mac (开发) | DGX Spark (部署) |
 |---|---|---|
-| 内核 | debug 二进制 `127.0.0.1:8790` | release + systemd `agent-osd.service`, `0.0.0.0:8790` |
-| PostgreSQL | Homebrew PG17 + pgvector 1.0.0, `:5432` | Docker `agent-os-db` (pgvector/pgvector:pg17), `127.0.0.1:5433` |
-| Embedding | 指向 Spark `:8792` | `agent-os-embed.service`, `0.0.0.0:8792`, fastembed ONNX CPU |
-| Hermes | 隔离 profile `agentos` → `:8642/p/agentos` (deepseek-chat) | 默认网关 `:8642` |
+| 内核 | debug 二进制 `127.0.0.1:8790` | release + systemd `pans-pans-agent-osd.service`, `0.0.0.0:8790` |
+| PostgreSQL | Homebrew PG17 + pgvector 1.0.0, `:5432` | Docker `pans-agent-os-db` (pgvector/pgvector:pg17), `127.0.0.1:5433` |
+| Embedding | 指向 Spark `:8792` | `pans-agent-embed.service`, `0.0.0.0:8792`, fastembed ONNX CPU |
+| Hermes | 隔离 profile `agentos` → `:8642/p/pans-agent-os` (deepseek-chat) | 默认网关 `:8642` |
 | Pi | `~/.local/bin/pi` → `dgx-qwen4` → Spark `:8082` | `~/.local/bin/pi` → `dgx-qwen4` → `127.0.0.1:8082` |
 | 前端 | 同一份 `frontend/dist` 构建 | 同左 |
 
@@ -68,8 +68,8 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 
 ### 3.4 Agent 侧隔离
 
-- **Hermes 隔离 profile `agentos`**：全部内置 toolset 关闭（`platform_toolsets.cli/api_server = ["kernelos"]`），`mcp_servers.kernelos` 仅指向内核 `/mcp`，`--no-builtin-tools` 等价配置，memory 关闭，`approvals.mode=manual`，profile `.env` 只保留模型 key + `API_SERVER_KEY`。工具面实测为 10 个 `mcp__kernelos__*`（+ Hermes 元工具 `tool_search/describe/call`）。
-- **Pi 隔离 `--agent-dir ~/agent-os/pi-agent`**：`mcp.json` 只有 kernelos；启动参数 `--no-builtin-tools --no-skills --no-context-files --offline`（**不能加 `--no-extensions`**，会连 MCP 一起关掉）；每任务一个 `--mode rpc` 子进程，cancel 走 `{"type":"abort"}`。
+- **Hermes 隔离 profile `pans-agent-os`**：全部内置 toolset 关闭（`platform_toolsets.cli/api_server = ["kernelos"]`），`mcp_servers.kernelos` 仅指向内核 `/mcp`，`--no-builtin-tools` 等价配置，memory 关闭，`approvals.mode=manual`，profile `.env` 只保留模型 key + `API_SERVER_KEY`。工具面实测为 10 个 `mcp__kernelos__*`（+ Hermes 元工具 `tool_search/describe/call`）。
+- **Pi 隔离 `--agent-dir ~/pans-agent-os/pi-agent`**：`mcp.json` 只有 kernelos；启动参数 `--no-builtin-tools --no-skills --no-context-files --offline`（**不能加 `--no-extensions`**，会连 MCP 一起关掉）；每任务一个 `--mode rpc` 子进程，cancel 走 `{"type":"abort"}`。
 - 凭证分层：Agent 只拿模型 key；PG 密码、`KERNEL_*` token 只在 Kernel 的 `.env`（systemd `EnvironmentFile`，chmod 600）。
 - **工具面更新注意**：Hermes 网关在启动/首次发现时缓存 MCP 工具列表；内核新增工具后需触发重连（改 `mcp_servers.kernelos.url` 加 `?v=N`，网关 60s 内 reconcile），否则会继续只看到旧工具。Pi 每任务新进程，无需处理。
 
@@ -104,13 +104,13 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 
 - 写入：`memory_write` / `POST /api/memories` → `embed_text`（OpenAI 兼容 `/v1/embeddings`）→ 存 `embedding vector` + 元数据；无 embedding 服务时存 NULL。
 - 检索：`memory_search` / `GET /api/memories/search` → 有 embedding 时 `ORDER BY embedding <=> query LIMIT 20`（返回 `similarity`），否则 `to_tsvector/websearch_to_tsquery`，再否则 `ILIKE`。
-- Embedding 服务：`deploy/embed-server.py` + `deploy/agent-os-embed.service`，模型 `Qwen/Qwen3-Embedding-0.6B-Q`（1024 维 int8，CPU/ONNX，RSS ~1.46GB）。FastEmbed 0.10 不支持 `BAAI/bge-m3`；Spark 上 HF 走 `HF_ENDPOINT=https://hf-mirror.com`。
+- Embedding 服务：`deploy/embed-server.py` + `deploy/pans-agent-embed.service`，模型 `Qwen/Qwen3-Embedding-0.6B-Q`（1024 维 int8，CPU/ONNX，RSS ~1.46GB）。FastEmbed 0.10 不支持 `BAAI/bge-m3`；Spark 上 HF 走 `HF_ENDPOINT=https://hf-mirror.com`。
 
 ## 8. 部署与配置
 
-- Spark：`deploy/docker-compose.yml`（pgvector，:5433）+ `agent-osd.service` + `agent-os-embed.service`；`.env`（chmod 600）保存 DB 密码、`DATABASE_URL`、`KERNEL_API_TOKEN`、`KERNEL_MCP_TOKEN`、`HERMES_*`、`PI_*`、`EMBEDDING_*`、`CODE_DIR`。
+- Spark：`deploy/docker-compose.yml`（pgvector，:5433）+ `pans-pans-agent-osd.service` + `pans-agent-embed.service`；`.env`（chmod 600）保存 DB 密码、`DATABASE_URL`、`PANS_API_TOKEN`、`PANS_MCP_TOKEN`、`HERMES_*`、`PI_*`、`EMBEDDING_*`、`CODE_DIR`。
 - 同步：rsync 必须 `--exclude .env --exclude pi-agent --exclude pi-sessions --exclude data --exclude embed-venv --exclude embed-cache`（`--delete` 会误删远端状态）。
-- 备份/恢复：`deploy/restore-env.py` 可从 `docker inspect agent-os-db` 恢复 DB 密码并重建 `.env`。
+- 备份/恢复：`deploy/restore-env.py` 可从 `docker inspect pans-agent-os-db` 恢复 DB 密码并重建 `.env`。
 - 前端：`frontend/` SvelteKit (Svelte 5, adapter-static) → `frontend/dist`，内核 `ServeDir` 托管。
 
 ## 9. 资源控制与 Phase 1 完成度

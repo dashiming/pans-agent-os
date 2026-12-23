@@ -26,7 +26,7 @@ pub struct Config {
 impl Config {
     pub fn from_env() -> Self {
         let database_url = env::var("DATABASE_URL")
-            .unwrap_or_else(|_| "postgres://localhost:5432/agentos".to_string());
+            .unwrap_or_else(|_| "postgres://localhost:5432/pans_agent_os".to_string());
         let user = env::var("USER").unwrap_or_else(|_| "postgres".to_string());
         // If DATABASE_URL has no user part (postgres://localhost...), default to the OS user (peer/trust).
         let database_url = if database_url.starts_with("postgres://localhost") {
@@ -35,10 +35,16 @@ impl Config {
             database_url
         };
         Self {
-            bind: env::var("AGENT_OS_BIND").unwrap_or_else(|_| "127.0.0.1:8790".to_string()),
+            bind: env::var("PANS_AGENT_OS_BIND")
+                .or_else(|_| env::var("AGENT_OS_BIND"))
+                .unwrap_or_else(|_| "127.0.0.1:8790".to_string()),
             database_url,
-            api_token: env::var("KERNEL_API_TOKEN").unwrap_or_else(|_| "dev-api-token".to_string()),
-            mcp_token: env::var("KERNEL_MCP_TOKEN").unwrap_or_else(|_| "dev-mcp-token".to_string()),
+            api_token: env::var("PANS_API_TOKEN")
+                .or_else(|_| env::var("KERNEL_API_TOKEN"))
+                .unwrap_or_else(|_| "dev-api-token".to_string()),
+            mcp_token: env::var("PANS_MCP_TOKEN")
+                .or_else(|_| env::var("KERNEL_MCP_TOKEN"))
+                .unwrap_or_else(|_| "dev-mcp-token".to_string()),
             hermes_api_url: env::var("HERMES_API_URL").unwrap_or_default(),
             hermes_api_key: env::var("HERMES_API_KEY").unwrap_or_default(),
             workspace_dir: env::var("WORKSPACE_DIR").unwrap_or_else(|_| "./data/workspace".to_string()),

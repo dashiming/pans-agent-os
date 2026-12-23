@@ -1,21 +1,23 @@
 services:
   db:
     image: pgvector/pgvector:pg17
-    container_name: agent-os-db
+    container_name: pans-agent-os-db
     restart: unless-stopped
     environment:
-      POSTGRES_USER: agentos
+      POSTGRES_USER: pans_agent_os
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
-      POSTGRES_DB: agentos
+      POSTGRES_DB: pans_agent_os
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
-      - agentos_pgdata:/var/lib/postgresql/data
+      - pans_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U agentos -d agentos"]
+      test: ["CMD-SHELL", "pg_isready -U pans_agent_os -d pans_agent_os"]
       interval: 5s
       timeout: 3s
       retries: 10
 
 volumes:
-  agentos_pgdata:
+  pans_pgdata:
+    name: pans-agent-os-pgdata
+

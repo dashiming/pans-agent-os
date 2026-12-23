@@ -61,7 +61,7 @@
       agents = await api('/agents');
       const enabled = agents.filter((a) => a.enabled);
       if (!enabled.some((a) => a.id === chatAgent)) {
-        chatAgent = localStorage.getItem('agentos_agent') || (enabled.some((a) => a.id === 'hermes') ? 'hermes' : (enabled[0]?.id || 'echo'));
+        chatAgent = localStorage.getItem('pans_agent_os_agent') || (enabled.some((a) => a.id === 'hermes') ? 'hermes' : (enabled[0]?.id || 'echo'));
       }
       if (!enabled.some((a) => a.id === consoleAgent)) consoleAgent = enabled[0]?.id || 'echo';
     } catch { /* token not set yet */ }
@@ -163,7 +163,7 @@
 
   function newSession() {
     sessionId = uuid();
-    localStorage.setItem('agentos_session', sessionId);
+    localStorage.setItem('pans_agent_os_session', sessionId);
     lastChatSig = '';
     chatTasks = [];
   }
@@ -234,10 +234,10 @@
   }
 
   onMount(() => {
-    const saved = localStorage.getItem('agentos_session');
+    const saved = localStorage.getItem('pans_agent_os_session');
     sessionId = saved || uuid();
-    if (!saved) localStorage.setItem('agentos_session', sessionId);
-    const savedAgent = localStorage.getItem('agentos_agent');
+    if (!saved) localStorage.setItem('pans_agent_os_session', sessionId);
+    const savedAgent = localStorage.getItem('pans_agent_os_agent');
     if (savedAgent) chatAgent = savedAgent;
     refreshAll();
     timer = setInterval(() => {
@@ -313,7 +313,7 @@
     </div>
     <div class="composer-wrap">
       <div class="composer">
-        <select bind:value={chatAgent} onchange={() => localStorage.setItem('agentos_agent', chatAgent)} title="Agent">
+        <select bind:value={chatAgent} onchange={() => localStorage.setItem('pans_agent_os_agent', chatAgent)} title="Agent">
           {#each agents.filter((a) => a.enabled) as a (a.id)}
             <option value={a.id}>{a.id} — {a.name}</option>
           {/each}

@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/agent-osd"]
+members = ["apps/pans-agent-osd"]
 resolver = "2"
 
 [workspace.package]

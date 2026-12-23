@@ -1,11 +1,11 @@
 [package]
-name = "agent-osd"
+name = "pans-agent-osd"
 description = "Pans Agent OS kernel — task/approval/audit control plane for untrusted AI agents"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "agent-osd"
+name = "pans-agent-osd"
 path = "src/main.rs"
 
 [dependencies]

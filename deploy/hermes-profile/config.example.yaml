@@ -29,7 +29,7 @@ mcp_servers:
   kernelos:
     url: http://127.0.0.1:8790/mcp
     headers:
-      Authorization: Bearer <KERNEL_MCP_TOKEN>
+      Authorization: Bearer <PANS_MCP_TOKEN>
     timeout: 600
     sampling:
       enabled: false

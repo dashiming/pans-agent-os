@@ -11,7 +11,7 @@ approvals, memory, and audit; agents run as untrusted executors behind one adapt
 
 ### Added
 
-- **Kernel (`agent-osd`)** — Rust (Axum + Tokio + SQLx) single process with PostgreSQL 17 + pgvector.
+- **Kernel (`pans-agent-osd`)** — Rust (Axum + Tokio + SQLx) single process with PostgreSQL 17 + pgvector.
   - Task lifecycle: create / list / inspect / cancel, append-only `task_events` with per-task `seq`,
     crash recovery marks in-flight tasks `interrupted` without replaying side effects.
   - REST API with Bearer auth: `/api/agents`, `/api/tasks`, `/api/tasks/{id}/events`, `/api/tasks/{id}/cancel`,
@@ -33,7 +33,7 @@ approvals, memory, and audit; agents run as untrusted executors behind one adapt
   - `pi` — subprocess adapter over `pi --mode rpc` JSONL; isolated `--agent-dir`, `--no-builtin-tools`,
     optional `--session-id` multi-turn sessions; abort on cancel.
 - **Memory & embeddings** — `memories.embedding vector` (pgvector), embedding service
-  (`deploy/embed-server.py` + `agent-os-embed.service`) running `Qwen/Qwen3-Embedding-0.6B-Q`
+  (`deploy/embed-server.py` + `pans-agent-embed.service`) running `Qwen/Qwen3-Embedding-0.6B-Q`
   on CPU/ONNX (1024-dim, ~1.46 GB RSS), startup backfill for unembedded rows.
 - **Console** — SvelteKit (Svelte 5, adapter-static) served by the kernel:
   Chat dialog (multi-turn via `session_id`, live tool activity), Dashboard, Agent Manager,

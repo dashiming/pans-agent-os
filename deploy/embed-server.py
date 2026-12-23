@@ -32,7 +32,7 @@ def embed(texts):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "agent-os-embed/0.1"
+    server_version = "pans-agent-embed/0.1"
 
     def _send(self, code, payload):
         body = json.dumps(payload, ensure_ascii=False).encode()

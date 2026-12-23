@@ -41,7 +41,7 @@ Control room — Dashboard, Agent Manager, task list, task inspector, artifacts,
 ## Architecture
 
 ```
-apps/agent-osd/     Rust kernel (Axum + Tokio + SQLx/PostgreSQL)
+apps/pans-agent-osd/     Rust kernel (Axum + Tokio + SQLx/PostgreSQL)
 frontend/           SvelteKit console (adapter-static -> frontend/dist)
 frontend/dist/      Built static console served by the kernel
 migrations/         PostgreSQL schema (8 core tables + pgvector)
@@ -64,12 +64,12 @@ config/             example environment
 
 ```bash
 brew install pgvector                      # once; needs postgresql@17 running
-createdb agentos
-cd agent-os
-DATABASE_URL=postgres://localhost:5432/agentos \
-KERNEL_API_TOKEN=dev-api-token \
-KERNEL_MCP_TOKEN=dev-mcp-token \
-  cargo run -p agent-osd
+createdb pans_agent_os
+cd pans-agent-os
+DATABASE_URL=postgres://localhost:5432/pans_agent_os \
+PANS_API_TOKEN=dev-api-token \
+PANS_MCP_TOKEN=dev-mcp-token \
+  cargo run -p pans-agent-osd
 # console: http://127.0.0.1:8790/
 ```
 
@@ -79,10 +79,10 @@ KERNEL_MCP_TOKEN=dev-mcp-token \
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AGENT_OS_BIND` | `127.0.0.1:8790` | listen address |
-| `DATABASE_URL` | `postgres://$USER@localhost:5432/agentos` | PostgreSQL |
-| `KERNEL_API_TOKEN` | `dev-api-token` | Bearer token for `/api/*` |
-| `KERNEL_MCP_TOKEN` | `dev-mcp-token` | Bearer token for `/mcp` |
+| `PANS_AGENT_OS_BIND` | `127.0.0.1:8790` | listen address |
+| `DATABASE_URL` | `postgres://$USER@localhost:5432/pans_agent_os` | PostgreSQL |
+| `PANS_API_TOKEN` | `dev-api-token` | Bearer token for `/api/*` |
+| `PANS_MCP_TOKEN` | `dev-mcp-token` | Bearer token for `/mcp` |
 | `HERMES_API_URL` | unset | e.g. `http://127.0.0.1:8642` |
 | `HERMES_API_KEY` | unset | Hermes API server key |
 | `WORKSPACE_DIR` | `./data/workspace` | agent file workspace |
@@ -118,7 +118,7 @@ POST /api/memories           { "content": "...", "memory_type"?: "note" }
 GET  /api/memories/search?q=...
 GET  /api/artifacts
 GET  /api/stats
-POST /mcp                    MCP JSON-RPC (initialize, tools/list, tools/call) — Bearer KERNEL_MCP_TOKEN
+POST /mcp                    MCP JSON-RPC (initialize, tools/list, tools/call) — Bearer PANS_MCP_TOKEN
 ```
 
 ## Frontend (SvelteKit)
@@ -126,22 +126,22 @@ POST /mcp                    MCP JSON-RPC (initialize, tools/list, tools/call) �
 ```bash
 cd frontend
 npm install
-npm run build      # adapter-static -> frontend/dist (served by agent-osd)
+npm run build      # adapter-static -> frontend/dist (served by pans-agent-osd)
 ```
 
 ## Deploy on DGX Spark (systemd + Docker Compose)
 
 ```bash
 rsync -az --exclude target --exclude node_modules --exclude .svelte-kit --exclude data --exclude .git \
-  --exclude .env --exclude pi-agent --exclude pi-sessions ./ dashi@spark:~/agent-os/
-# on Spark: write ~/agent-os/.env (DATABASE_URL=postgres://agentos:<pw>@127.0.0.1:5433/agentos,
-#   KERNEL_API_TOKEN, KERNEL_MCP_TOKEN, HERMES_API_URL=http://127.0.0.1:8642, HERMES_API_KEY,
+  --exclude .env --exclude pi-agent --exclude pi-sessions ./ dashi@spark:~/pans-agent-os/
+# on Spark: write ~/pans-agent-os/.env (DATABASE_URL=postgres://agentos:<pw>@127.0.0.1:5433/agentos,
+#   PANS_API_TOKEN, PANS_MCP_TOKEN, HERMES_API_URL=http://127.0.0.1:8642, HERMES_API_KEY,
 #   PI_BIN=/home/dashi/.local/bin/pi, PI_AGENT_DIR, PI_SESSION_DIR, PI_PROVIDER, PI_MODEL, DEEPSEEK_API_KEY, ...)
 # Spark Pi install: deploy/install-pi-spark.sh (Node tarball + npmmirror); then deploy/setup-pi-host.py
 docker compose --env-file .env -f deploy/docker-compose.yml up -d   # DB on 127.0.0.1:5433
 cargo build --release
-sudo cp deploy/agent-osd.service /etc/systemd/system/ && sudo systemctl daemon-reload
-sudo systemctl enable --now agent-osd
+sudo cp deploy/pans-pans-agent-osd.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl enable --now pans-agent-osd
 curl http://127.0.0.1:8790/healthz
 ```
 
@@ -155,13 +155,13 @@ docker tag docker.m.daocloud.io/pgvector/pgvector:pg17 pgvector/pgvector:pg17
 ## Embedding service (Spark, CPU/ONNX)
 
 ```bash
-# one-time: python3 -m venv ~/agent-os/embed-venv && embed-venv/bin/pip install fastembed
-sudo cp deploy/agent-os-embed.service /etc/systemd/system/ && sudo systemctl enable --now agent-os-embed
+# one-time: python3 -m venv ~/pans-agent-os/embed-venv && embed-venv/bin/pip install fastembed
+sudo cp deploy/pans-agent-embed.service /etc/systemd/system/ && sudo systemctl enable --now pans-agent-embed
 curl http://127.0.0.1:8792/health
 ```
 
 - Model: `Qwen/Qwen3-Embedding-0.6B-Q` (1024-dim, int8, 32k ctx, multilingual; ~1GB RAM, ~1.1GB disk). FastEmbed 0.10 does **not** include `BAAI/bge-m3`.
-- HuggingFace is blocked on Spark: service uses `HF_ENDPOINT=https://hf-mirror.com`; if the mirror API is rate-limited, pre-download files with `huggingface_hub.hf_hub_download(cache_dir=~/agent-os/embed-cache)` then restart.
+- HuggingFace is blocked on Spark: service uses `HF_ENDPOINT=https://hf-mirror.com`; if the mirror API is rate-limited, pre-download files with `huggingface_hub.hf_hub_download(cache_dir=~/pans-agent-os/embed-cache)` then restart.
 - Kernel env: `EMBEDDING_API_URL=http://127.0.0.1:8792/v1/embeddings` (Mac: `http://100.82.102.7:8792/v1/embeddings`), `EMBEDDING_MODEL=qwen3-embedding-0.6b`.
 
 ## Pi agent wiring
@@ -169,8 +169,8 @@ curl http://127.0.0.1:8792/health
 Pi runs as a per-task `pi --mode rpc` subprocess (JSONL over stdio). Isolated config dir:
 
 ```bash
-pi --agent-dir ~/agent-os/pi-agent mcp add kernelos \
-  --url http://127.0.0.1:8790/mcp --header "Authorization=Bearer $KERNEL_MCP_TOKEN"
+pi --agent-dir ~/pans-agent-os/pi-agent mcp add kernelos \
+  --url http://127.0.0.1:8790/mcp --header "Authorization=Bearer $PANS_MCP_TOKEN"
 # spawn flags: --mode rpc --agent-dir <dir> --provider deepseek --model deepseek-flash
 #              --no-builtin-tools --no-skills --no-context-files --offline [--session-id <id> --session-dir <dir>]
 ```

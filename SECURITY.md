@@ -12,10 +12,10 @@ Please report security issues privately via GitHub Security Advisories
 
 - Never commit `.env`, `pi-agent/`, `pi-sessions/`, `hermes-home/`, database dumps, or API keys.
   `.gitignore` blocks the runtime directories; keep it that way.
-- Kernel `.env` files should be `chmod 600` and provided to `agent-osd` via systemd
+- Kernel `.env` files should be `chmod 600` and provided to `pans-agent-osd` via systemd
   `EnvironmentFile`. Agents only receive model credentials; database passwords and
-  `KERNEL_API_TOKEN` / `KERNEL_MCP_TOKEN` stay in the kernel environment.
-- Rotate `KERNEL_API_TOKEN`, `KERNEL_MCP_TOKEN`, and Hermes `API_SERVER_KEY` if a host or
+  `PANS_API_TOKEN` / `PANS_MCP_TOKEN` stay in the kernel environment.
+- Rotate `PANS_API_TOKEN`, `PANS_MCP_TOKEN`, and Hermes `API_SERVER_KEY` if a host or
   backup may have been exposed; `deploy/restore-env.py` can rebuild the kernel `.env` while
   preserving the PostgreSQL password.
 

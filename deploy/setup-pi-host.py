@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Configure the isolated Pi agent dir + env vars on a host running agent-osd."""
+"""Configure the isolated Pi agent dir + env vars on a host running pans-agent-osd."""
 import json
 import pathlib
 
 home = pathlib.Path.home()
-root = home / "agent-os"
+root = home / "pans-agent-os"
 envp = root / ".env"
 txt = envp.read_text()
 env = {}
@@ -13,7 +13,7 @@ for line in txt.splitlines():
         k, v = line.split("=", 1)
         env[k] = v
 
-tok = env.get("KERNEL_MCP_TOKEN", "")
+tok = (env.get("PANS_MCP_TOKEN") or env.get("KERNEL_MCP_TOKEN") or "")
 agent_dir = root / "pi-agent"
 agent_dir.mkdir(exist_ok=True)
 (agent_dir / "mcp.json").write_text(
@@ -71,8 +71,8 @@ ds = env.get("DEEPSEEK_API_KEY") or (
 
 add = {
     "PI_BIN": "/home/dashi/.local/bin/pi",
-    "PI_AGENT_DIR": "/home/dashi/agent-os/pi-agent",
-    "PI_SESSION_DIR": "/home/dashi/agent-os/pi-sessions",
+    "PI_AGENT_DIR": "/home/dashi/pans-agent-os/pi-agent",
+    "PI_SESSION_DIR": "/home/dashi/pans-agent-os/pi-sessions",
     "PI_PROVIDER": "dgx-qwen4",
     "PI_MODEL": "qwen4-35b-a3b",
     "PI_MODEL_BASE_URL": base_url,
