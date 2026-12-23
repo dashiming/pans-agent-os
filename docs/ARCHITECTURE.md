@@ -1,0 +1,127 @@
+# Agent OS — 技术架构 (Phase 1)
+
+> 状态：Phase 1 单机模块化单体，Mac(开发) + DGX Spark(systemd 部署) 双节点同构。
+> 内核只做控制面：身份/任务/策略/审批/审计/记忆；Agent 是不可信执行面。
+
+## 1. 总览
+
+```
+交互端 (SvelteKit 控制台，内核静态托管于 /)
+        │ REST + Bearer KERNEL_API_TOKEN
+        ▼
+agent-osd (Rust · Axum · Tokio · SQLx)
+  ├─ API        /api/tasks /api/approvals /api/memories /api/artifacts /api/stats
+  ├─ MCP Server POST /mcp  (Bearer KERNEL_MCP_TOKEN) — 10 个受管工具
+  ├─ Agent 适配器  agent.rs: echo(原生) / hermes(HTTP /v1/runs) / pi(RPC 子进程)
+  ├─ 策略 + 审批   mcp.rs: Allow / RequireApproval / Deny + approval_requests
+  ├─ 事件日志      task_events 追加写 (task_id, seq 唯一)
+  └─ 记忆          embed_text → pgvector 余弦，回退 FTS + ILIKE
+        │                    │                        │
+        ▼                    ▼                        ▼
+   PostgreSQL 17+pgvector   Embedding 服务 (Spark :8792)   Agent 进程
+   (8 张核心表)             Qwen3-Embedding-0.6B-Q         Hermes 隔离 profile / Pi RPC
+                            1024 维 · ONNX CPU · ~1.46GB   仅见 kernelos MCP 工具
+```
+
+## 2. 节点与端口
+
+| | Mac (开发) | DGX Spark (部署) |
+|---|---|---|
+| 内核 | debug 二进制 `127.0.0.1:8790` | release + systemd `agent-osd.service`, `0.0.0.0:8790` |
+| PostgreSQL | Homebrew PG17 + pgvector 1.0.0, `:5432` | Docker `agent-os-db` (pgvector/pgvector:pg17), `127.0.0.1:5433` |
+| Embedding | 指向 Spark `:8792` | `agent-os-embed.service`, `0.0.0.0:8792`, fastembed ONNX CPU |
+| Hermes | 隔离 profile `agentos` → `:8642/p/agentos` (deepseek-chat) | 默认网关 `:8642` |
+| Pi | `~/.local/bin/pi` → `dgx-qwen4` → Spark `:8082` | `~/.local/bin/pi` → `dgx-qwen4` → `127.0.0.1:8082` |
+| 前端 | 同一份 `frontend/dist` 构建 | 同左 |
+
+**永不触碰 Spark `:8082`**（Qwen4 对话服务，只允许作为模型端点被调用）。
+
+## 3. 访问控制白名单（核心安全机制）
+
+Agent 不可信；内核只暴露受管工具，且每个工具按作用域做白名单/黑名单约束。
+
+### 3.1 两个根目录，读写分离
+
+| 根 | 环境变量 | 权限 | 说明 |
+|---|---|---|---|
+| 工作区 | `WORKSPACE_DIR` (`data/workspace`) | 读 + 审批后可写 | Agent 唯一可写区域；写入前生成 `approval_requests`，批准后落盘并记录 sha256 到 `artifacts` |
+| 代码区 | `CODE_DIR` (默认 `.` = 内核 cwd) | **只读** | 通过 `code_list/code_read/code_search` 查看项目源码；没有代码写工具 |
+
+### 3.2 代码区白名单 / 黑名单（`mcp.rs`）
+
+- **顶层白名单**（`CODE_ALLOW_TOP`）：`apps` `migrations` `deploy` `scripts` `frontend` `docs` `README.md` `Cargo.toml` `Cargo.lock`
+- **组件黑名单**（`code_blocked_component`）：任何 `.` 开头文件（`.env`、`.git`、`.svelte-kit` 等），以及 `target` `node_modules` `data` `pi-agent` `pi-sessions` `hermes-home` `embed-venv` `embed-cache` `auth.json` `mcp.json` `config.yaml` `credentials`
+- **路径校验**（`safe_code_join`）：只接受 `Normal`/`CurDir` 组件（拒绝 `..`、绝对路径、前缀）；首段必须在白名单；`canonicalize` 后必须以代码根为前缀（防符号链接逃逸）；不存在则拒绝读取
+- 每一类失败返回明确错误（`path is blocked: .env` / `path escapes repo: ../.env` / `path is outside the allowed repo area`），不会静默降级
+
+### 3.3 MCP 工具权限矩阵（10 个）
+
+| 工具 | 策略 | 作用域 |
+|---|---|---|
+| `workspace_list` / `workspace_read` / `workspace_search` | Allow | `WORKSPACE_DIR`（`canonicalize` + 前缀校验；`workspace_search` 字面子串，上限 100 行） |
+| `workspace_write` | **RequireApproval** | 仅 `WORKSPACE_DIR`；创建 `approval_requests`+`tool_calls(pending_approval)`；人工批准后执行并登记 `artifacts.sha256` |
+| `code_list` / `code_read` / `code_search` | Allow（**只读**） | `CODE_DIR` 白名单子树，黑名单过滤，无写路径 |
+| `memory_search` / `memory_write` | Allow | `memories` 表；embedding 可用时走 pgvector 余弦，否则 FTS/ILIKE |
+| `shell_exec` | **Deny** | 一律拒绝并记 `tool_calls.status=denied` |
+
+工具调用全部落 `tool_calls`（含 `policy_decision`、`status`、`task_id`），并追加 `task_events`；未随调用传 `task_id` 时归属最新 `queued/running` 任务（Phase 1 单活跃任务假设）。
+
+### 3.4 Agent 侧隔离
+
+- **Hermes 隔离 profile `agentos`**：全部内置 toolset 关闭（`platform_toolsets.cli/api_server = ["kernelos"]`），`mcp_servers.kernelos` 仅指向内核 `/mcp`，`--no-builtin-tools` 等价配置，memory 关闭，`approvals.mode=manual`，profile `.env` 只保留模型 key + `API_SERVER_KEY`。工具面实测为 10 个 `mcp__kernelos__*`（+ Hermes 元工具 `tool_search/describe/call`）。
+- **Pi 隔离 `--agent-dir ~/agent-os/pi-agent`**：`mcp.json` 只有 kernelos；启动参数 `--no-builtin-tools --no-skills --no-context-files --offline`（**不能加 `--no-extensions`**，会连 MCP 一起关掉）；每任务一个 `--mode rpc` 子进程，cancel 走 `{"type":"abort"}`。
+- 凭证分层：Agent 只拿模型 key；PG 密码、`KERNEL_*` token 只在 Kernel 的 `.env`（systemd `EnvironmentFile`，chmod 600）。
+- **工具面更新注意**：Hermes 网关在启动/首次发现时缓存 MCP 工具列表；内核新增工具后需触发重连（改 `mcp_servers.kernelos.url` 加 `?v=N`，网关 60s 内 reconcile），否则会继续只看到旧工具。Pi 每任务新进程，无需处理。
+
+## 4. 数据模型（PostgreSQL）
+
+`agent_profiles` · `tasks`（含 `session_id`、`run_id`、`idempotency_key` 唯一）· `task_events`（追加写，`(task_id, seq)` 唯一）· `tool_calls` · `approval_requests`（`external_id` 部分唯一索引去重）· `memories`（`embedding vector` 无固定维度，另记 `embedding_model/dim/profile`）· `artifacts` · `resource_usage`。
+
+原则：**PG 存原始记录，向量是派生索引**；`memories.embedding` 可随时重建。pgvector 索引暂未建（精确扫描），规模增大再加 HNSW。开启 embedding 前写入的旧记忆在启动时自动补建向量（`embedding IS NULL` 的后台回填）。
+
+## 5. 对话（Chat）机制
+
+- **一条消息 = 一个 task**：控制台「对话框」把每次发送的文本作为 `POST /api/tasks {input, agent, session_id}`；`session_id` 由浏览器生成（localStorage 持久，`＋ 新会话` 重置），写入 `tasks.session_id`。
+- **多轮上下文由 Agent 侧会话承载**：
+  - Hermes：`session_id` 作为 `/v1/runs` 的 `session_id` 透传，Hermes 维护该会话历史；
+  - Pi：`session_id` → `--session-id <id> --session-dir <PI_SESSION_DIR>`，跨任务复用同一 session 文件；
+  - Echo：无状态。
+- **历史渲染**：`GET /api/tasks?session_id=&limit=100` 按创建时间升序渲染为气泡（用户消息 + 助手结果/错误/运行中），每 1.5s 轮询；运行中气泡附带最近事件提示（`tool.start / tool.call / status`）。
+- **控制台联动**：审批中心待审批数显示在「控制台」标签角标；任务详情面板每 1.5s 刷新事件时间线；Dashboard/Agent Manager/产物/审批/记忆均在控制台页。
+- **限制**：Phase 1 的对话是“任务式聊天”，不是 WebSocket 流式 token 推送；输出在任务完成后整段显示，运行中只显示状态与工具活动。
+
+## 6. Agent 适配器
+
+| agent | 接入方式 | 取消 | 会话连续 |
+|---|---|---|---|
+| `echo` | 进程内原生，测试用 | 直接置 cancelled | — |
+| `hermes` | `POST /v1/runs` + 轮询 `GET /v1/runs/{id}`，`Idempotency-Key=task_id`；审批经 `/approval` 回传（仅自动放行 `mcp_kernelos` 前缀，其余进审批中心） | `POST /stop` | 透传 `session_id` |
+| `pi` | `pi --mode rpc` JSONL：`prompt` → `message_update/text_delta`、`message_end`、`tool_execution_*`、`agent_settled` | 任务置 `cancelling` → watcher 发 `abort`，5s 后 kill | `--session-id` + `--session-dir` |
+
+启动恢复：重启时 `queued/running/waiting_approval/cancelling` → `interrupted`，不自动重放有副作用操作。
+
+## 7. 记忆与检索
+
+- 写入：`memory_write` / `POST /api/memories` → `embed_text`（OpenAI 兼容 `/v1/embeddings`）→ 存 `embedding vector` + 元数据；无 embedding 服务时存 NULL。
+- 检索：`memory_search` / `GET /api/memories/search` → 有 embedding 时 `ORDER BY embedding <=> query LIMIT 20`（返回 `similarity`），否则 `to_tsvector/websearch_to_tsquery`，再否则 `ILIKE`。
+- Embedding 服务：`deploy/embed-server.py` + `deploy/agent-os-embed.service`，模型 `Qwen/Qwen3-Embedding-0.6B-Q`（1024 维 int8，CPU/ONNX，RSS ~1.46GB）。FastEmbed 0.10 不支持 `BAAI/bge-m3`；Spark 上 HF 走 `HF_ENDPOINT=https://hf-mirror.com`。
+
+## 8. 部署与配置
+
+- Spark：`deploy/docker-compose.yml`（pgvector，:5433）+ `agent-osd.service` + `agent-os-embed.service`；`.env`（chmod 600）保存 DB 密码、`DATABASE_URL`、`KERNEL_API_TOKEN`、`KERNEL_MCP_TOKEN`、`HERMES_*`、`PI_*`、`EMBEDDING_*`、`CODE_DIR`。
+- 同步：rsync 必须 `--exclude .env --exclude pi-agent --exclude pi-sessions --exclude data --exclude embed-venv --exclude embed-cache`（`--delete` 会误删远端状态）。
+- 备份/恢复：`deploy/restore-env.py` 可从 `docker inspect agent-os-db` 恢复 DB 密码并重建 `.env`。
+- 前端：`frontend/` SvelteKit (Svelte 5, adapter-static) → `frontend/dist`，内核 `ServeDir` 托管。
+
+## 9. 资源控制与 Phase 1 完成度
+
+- `MAX_ACTIVE_TASKS`（默认 1）：超过返回 `429 too many active tasks`；`agent_profiles.enabled=false` 的 Agent 拒绝创建任务。
+- `TASK_TIMEOUT_SECS`（默认 900）：Hermes/Pi 适配器到点自动停止（Hermes `/stop`、Pi `abort`→kill）并标 `failed: task timed out`；Echo 瞬时完成。
+- `MAX_TOOL_CALLS_PER_TASK`（默认 50）：超出后工具返回 `tool call limit reached` 并记 `tool_calls(policy_decision=limit)`；每次工具调用记 `resource_usage(kind=tool_call)`，任务结束记 `duration_ms`。
+- 旧记忆补建：启动时若配置了 `EMBEDDING_API_URL`，后台为 `embedding IS NULL` 的记忆补写向量。
+- Phase 1 验收项：创建任务(API+Web)、Hermes 统一调度、第二种 Agent 不改内核（Echo + Pi）、实时事件（1.5s 轮询事件/工具活动）、权限拒绝、写入审批、并发/超时/工具量限制、记忆检索、审计追溯、重启恢复（interrupted）——均已实现。
+- 控制台五块：Dashboard（任务状态/待审批/记忆/工具调用/产物计数）、Agent Chat、Approval Center、Task Inspector（事件时间线/取消）、Agent Manager（启停/注册）。
+
+## 10. Phase 1 明确未包含
+
+Qdrant/独立向量库 · HNSW/IVF 索引 · Redis/队列 · S3 · 多租户/RBAC · 多活跃任务并发调度 · 工作区文档 RAG 分块 · 代码语义检索（`code_search` 仍为字面匹配）· 语义检索相似度阈值与重排。

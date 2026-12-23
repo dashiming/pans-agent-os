@@ -1,0 +1,69 @@
+use std::env;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub bind: String,
+    pub database_url: String,
+    pub api_token: String,
+    pub mcp_token: String,
+    pub hermes_api_url: String,
+    pub hermes_api_key: String,
+    pub workspace_dir: String,
+    pub artifacts_dir: String,
+    pub frontend_dir: String,
+    pub code_dir: String,
+    pub auto_approve_prefix: String,
+    pub pi_bin: String,
+    pub pi_agent_dir: String,
+    pub pi_session_dir: String,
+    pub pi_provider: String,
+    pub pi_model: String,
+    pub max_active_tasks: i64,
+    pub task_timeout_secs: u64,
+    pub max_tool_calls_per_task: i64,
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        let database_url = env::var("DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://localhost:5432/agentos".to_string());
+        let user = env::var("USER").unwrap_or_else(|_| "postgres".to_string());
+        // If DATABASE_URL has no user part (postgres://localhost...), default to the OS user (peer/trust).
+        let database_url = if database_url.starts_with("postgres://localhost") {
+            database_url.replacen("postgres://", &format!("postgres://{}@", user), 1)
+        } else {
+            database_url
+        };
+        Self {
+            bind: env::var("AGENT_OS_BIND").unwrap_or_else(|_| "127.0.0.1:8790".to_string()),
+            database_url,
+            api_token: env::var("KERNEL_API_TOKEN").unwrap_or_else(|_| "dev-api-token".to_string()),
+            mcp_token: env::var("KERNEL_MCP_TOKEN").unwrap_or_else(|_| "dev-mcp-token".to_string()),
+            hermes_api_url: env::var("HERMES_API_URL").unwrap_or_default(),
+            hermes_api_key: env::var("HERMES_API_KEY").unwrap_or_default(),
+            workspace_dir: env::var("WORKSPACE_DIR").unwrap_or_else(|_| "./data/workspace".to_string()),
+            artifacts_dir: env::var("ARTIFACTS_DIR").unwrap_or_else(|_| "./data/artifacts".to_string()),
+            frontend_dir: env::var("FRONTEND_DIR").unwrap_or_else(|_| "./frontend/dist".to_string()),
+            code_dir: env::var("CODE_DIR").unwrap_or_else(|_| ".".to_string()),
+            auto_approve_prefix: env::var("AUTO_APPROVE_MCP_PREFIX")
+                .unwrap_or_else(|_| "mcp_kernelos".to_string()),
+            pi_bin: env::var("PI_BIN").unwrap_or_else(|_| "pi".to_string()),
+            pi_agent_dir: env::var("PI_AGENT_DIR").unwrap_or_else(|_| "./pi-agent".to_string()),
+            pi_session_dir: env::var("PI_SESSION_DIR").unwrap_or_else(|_| "./pi-sessions".to_string()),
+            pi_provider: env::var("PI_PROVIDER").unwrap_or_else(|_| "deepseek".to_string()),
+            pi_model: env::var("PI_MODEL").unwrap_or_else(|_| "deepseek-flash".to_string()),
+            max_active_tasks: env::var("MAX_ACTIVE_TASKS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1),
+            task_timeout_secs: env::var("TASK_TIMEOUT_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(900),
+            max_tool_calls_per_task: env::var("MAX_TOOL_CALLS_PER_TASK")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(50),
+        }
+    }
+}

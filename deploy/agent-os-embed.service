@@ -1,0 +1,21 @@
+[Unit]
+Description=Agent OS Embedding Server (Qwen3-Embedding-0.6B, FastEmbed/ONNX, CPU)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dashi
+WorkingDirectory=/home/dashi/agent-os
+Environment=EMBED_MODEL=Qwen/Qwen3-Embedding-0.6B-Q
+Environment=EMBED_PUBLIC_NAME=qwen3-embedding-0.6b
+Environment=EMBED_HOST=0.0.0.0
+Environment=EMBED_PORT=8792
+Environment=HF_ENDPOINT=https://hf-mirror.com
+Environment=HF_HOME=/home/dashi/agent-os/embed-cache
+ExecStart=/home/dashi/agent-os/embed-venv/bin/python /home/dashi/agent-os/deploy/embed-server.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

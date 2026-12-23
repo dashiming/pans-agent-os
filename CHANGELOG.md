@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to Agent OS are documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
+this project adheres to [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] — 2026-12-23
+
+**Phase 1: single-node Agent OS kernel.** A Rust control plane that owns tasks, tool policy,
+approvals, memory, and audit; agents run as untrusted executors behind one adapter interface.
+
+### Added
+
+- **Kernel (`agent-osd`)** — Rust (Axum + Tokio + SQLx) single process with PostgreSQL 17 + pgvector.
+  - Task lifecycle: create / list / inspect / cancel, append-only `task_events` with per-task `seq`,
+    crash recovery marks in-flight tasks `interrupted` without replaying side effects.
+  - REST API with Bearer auth: `/api/agents`, `/api/tasks`, `/api/tasks/{id}/events`, `/api/tasks/{id}/cancel`,
+    `/api/approvals`, `/api/approvals/{id}/decide`, `/api/memories`, `/api/memories/search`, `/api/artifacts`, `/api/stats`.
+  - Agent management: register (`POST /api/agents`) and enable/disable (`PATCH /api/agents/{id}`).
+  - Resource controls: `MAX_ACTIVE_TASKS` (429 above cap), `TASK_TIMEOUT_SECS` (wall-clock timeout),
+    `MAX_TOOL_CALLS_PER_TASK`; usage recorded in `resource_usage`.
+- **MCP tool gateway** (`POST /mcp`, JSON-RPC, Bearer token) — 10 tools:
+  - `workspace_list` / `workspace_read` / `workspace_search` (allow, `WORKSPACE_DIR` sandbox)
+  - `workspace_write` (requires human approval; executes after approval, records sha256 artifact)
+  - `code_list` / `code_read` / `code_search` (read-only repo view behind a top-level allowlist + blocked components)
+  - `memory_search` / `memory_write` (pgvector cosine, fallback FTS + ILIKE)
+  - `shell_exec` (denied by policy)
+  - Every call is audited in `tool_calls` + `task_events`.
+- **Agent adapters**
+  - `echo` — native test agent.
+  - `hermes` — HTTP adapter over Hermes API Server (`POST /v1/runs` + polling, `/stop`, `/approval`),
+    designed for an isolated Hermes profile that can only see the kernel MCP tools.
+  - `pi` — subprocess adapter over `pi --mode rpc` JSONL; isolated `--agent-dir`, `--no-builtin-tools`,
+    optional `--session-id` multi-turn sessions; abort on cancel.
+- **Memory & embeddings** — `memories.embedding vector` (pgvector), embedding service
+  (`deploy/embed-server.py` + `agent-os-embed.service`) running `Qwen/Qwen3-Embedding-0.6B-Q`
+  on CPU/ONNX (1024-dim, ~1.46 GB RSS), startup backfill for unembedded rows.
+- **Console** — SvelteKit (Svelte 5, adapter-static) served by the kernel:
+  Chat dialog (multi-turn via `session_id`, live tool activity), Dashboard, Agent Manager,
+  Task list + Inspector with live event timeline, Approval Center, Artifacts, Memory search.
+- **Deployment** — Docker Compose (pgvector/pgvector:pg17), systemd units for kernel and embedding
+  service, Pi install script + host setup scripts, `docs/ARCHITECTURE.md` with the access-control
+  whitelist design and MCP permission matrix.
+
+### Known limitations (Phase 1)
+
+- Single-node, single active task at a time by default; no Redis / S3 / multi-tenant RBAC.
+- pgvector exact scan (no HNSW/IVF index yet); no Qdrant or other vector DB.
+- Chat is task-based polling (1.5 s) rather than token streaming over WebSocket.
+- `workspace_search` / `code_search` are literal substring searches; semantic search covers `memories` only.
+- No chunked RAG pipeline over workspace documents.

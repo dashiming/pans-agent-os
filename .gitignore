@@ -1,0 +1,17 @@
+/target
+/data
+.env
+.env.*
+*.log
+frontend/node_modules
+frontend/.svelte-kit
+frontend/dist/_app
+
+# Runtime state / credentials (never commit)
+pi-agent/
+pi-sessions/
+hermes-home/
+embed-venv/
+embed-cache/
+*.sqlite
+*.db

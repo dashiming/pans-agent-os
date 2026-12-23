@@ -1,0 +1,201 @@
+# Agent OS — Phase 1 (single-node kernel)
+
+**v0.1.0** · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)
+
+Single-process Rust kernel that manages tasks, agents, tool policy, approvals, memory, and audit.
+Agents are untrusted executors: everything they do to files, code, memory, or the host goes through
+the kernel's MCP tool gateway (10 tools, allow / require-approval / deny policy) and is recorded in
+PostgreSQL. Ships with a SvelteKit console (chat dialog + control room), a Hermes adapter, a Pi
+adapter, a native Echo test agent, and a CPU embedding service (Qwen3-Embedding-0.6B) for semantic
+memory search on pgvector.
+
+Full design (access-control whitelists, MCP permission matrix, chat mechanism, data model, adapters,
+embedding): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+## Screenshots
+
+Chat dialog — one message per task, multi-turn via `session_id`, live tool activity:
+
+![Agent OS chat dialog](docs/assets/console-chat.png)
+
+Control room — Dashboard, Agent Manager, task list, task inspector, artifacts, approvals, memory:
+
+![Agent OS console](docs/assets/console-dashboard.png)
+
+## Feature overview
+
+- **Kernel**: Axum + Tokio + SQLx, PostgreSQL 17 + pgvector; 8 core tables; append-only `task_events`;
+  restart recovery marks in-flight tasks `interrupted` without replaying side effects.
+- **Agents**: `echo` (native), `hermes` (HTTP `/v1/runs`), `pi` (JSONL RPC subprocess). Add a second
+  agent without touching the kernel; register/disable agents at runtime via `/api/agents`.
+- **MCP tool gateway** (`POST /mcp`): `workspace_list/read/search/write`, `code_list/read/search`
+  (read-only whitelisted repo view), `memory_search/write`, `shell_exec` (denied). Writes need human
+  approval; every call is audited.
+- **Resource limits**: active-task cap (`MAX_ACTIVE_TASKS`, HTTP 429), wall-clock timeout
+  (`TASK_TIMEOUT_SECS`), tool-call cap (`MAX_TOOL_CALLS_PER_TASK`), `resource_usage` trace.
+- **Memory**: pgvector cosine search with local Qwen3-Embedding-0.6B (ONNX CPU, ~1.46 GB RSS);
+  FTS + ILIKE fallback; startup backfill for legacy rows.
+- **Console**: SvelteKit static build served by the kernel — Chat, Dashboard, Agent Manager, Task
+  Inspector (live events), Approvals, Artifacts, Memory.
+
+## Architecture
+
+```
+apps/agent-osd/     Rust kernel (Axum + Tokio + SQLx/PostgreSQL)
+frontend/           SvelteKit console (adapter-static -> frontend/dist)
+frontend/dist/      Built static console served by the kernel
+migrations/         PostgreSQL schema (8 core tables + pgvector)
+deploy/             docker-compose (PG+pgvector), systemd units, hermes/pi config
+docs/               ARCHITECTURE.md (this design)
+config/             example environment
+```
+
+## What Phase 1 does
+
+- **Task lifecycle**: `POST /api/tasks` -> persisted task -> agent adapter -> append-only `task_events`.
+- **Agents**: `echo` (native test agent), `hermes` (HTTP adapter over Hermes `POST /v1/runs`, polling `GET /v1/runs/{id}`, `POST /stop`, `POST /approval`), and `pi` (subprocess adapter over `pi --mode rpc` JSONL; isolated `--agent-dir` with only the kernel MCP server, `--no-builtin-tools`, optional `--session-id`).
+- **Tool gateway (MCP server)** at `POST /mcp`, 10 tools: `workspace_list`, `workspace_read`, `workspace_search` (allow), `workspace_write` (human approval), `code_list`, `code_read`, `code_search` (read-only repo view: allow-listed dirs only, secrets/runtime state blocked), `memory_search`, `memory_write` (allow; semantic via pgvector when embeddings configured), `shell_exec` (deny).
+- **Approval center**: pending approvals from kernel-gated tools and from unmanaged Hermes tool requests; managed kernel MCP tools are auto-answered inside the adapter.
+- **Memory**: `POST /api/memories`, `GET /api/memories/search?q=` (pgvector cosine when `EMBEDDING_API_URL` is set, otherwise Postgres FTS + ILIKE); the same path backs the MCP `memory_search`/`memory_write` tools.
+- **Audit**: `tool_calls`, `approval_requests`, `task_events`, `resource_usage`.
+- **Crash recovery**: in-flight tasks are marked `interrupted` on restart; never replayed automatically.
+
+## Run on macOS (local dev)
+
+```bash
+brew install pgvector                      # once; needs postgresql@17 running
+createdb agentos
+cd agent-os
+DATABASE_URL=postgres://localhost:5432/agentos \
+KERNEL_API_TOKEN=dev-api-token \
+KERNEL_MCP_TOKEN=dev-mcp-token \
+  cargo run -p agent-osd
+# console: http://127.0.0.1:8790/
+```
+
+`DATABASE_URL=postgres://localhost/...` is rewritten to use the current OS user (Homebrew trust auth).
+
+## Environment
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `AGENT_OS_BIND` | `127.0.0.1:8790` | listen address |
+| `DATABASE_URL` | `postgres://$USER@localhost:5432/agentos` | PostgreSQL |
+| `KERNEL_API_TOKEN` | `dev-api-token` | Bearer token for `/api/*` |
+| `KERNEL_MCP_TOKEN` | `dev-mcp-token` | Bearer token for `/mcp` |
+| `HERMES_API_URL` | unset | e.g. `http://127.0.0.1:8642` |
+| `HERMES_API_KEY` | unset | Hermes API server key |
+| `WORKSPACE_DIR` | `./data/workspace` | agent file workspace |
+| `ARTIFACTS_DIR` | `./data/artifacts` | artifact directory |
+| `FRONTEND_DIR` | `./frontend/dist` | static console |
+| `AUTO_APPROVE_MCP_PREFIX` | `mcp_kernelos` | Hermes tool prefix auto-approved because the kernel gates it itself |
+| `EMBEDDING_API_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | unset | OpenAI-compatible `/v1/embeddings` endpoint |
+| `PI_BIN` | `pi` | Pi CLI path (absolute on hosts whose systemd PATH lacks it) |
+| `PI_AGENT_DIR` | `./pi-agent` | isolated Pi config dir containing `mcp.json` (kernel MCP only) |
+| `PI_SESSION_DIR` | `./pi-sessions` | Pi session storage for `--session-id` chat continuity |
+| `PI_PROVIDER` / `PI_MODEL` | `deepseek` / `deepseek-flash` | Pi model selection; `pi-agent/models.json` defines custom provider `dgx-qwen4` (DGX Spark sglang `:8082`) |
+| `DEEPSEEK_API_KEY` | inherited | model credential passed to the Pi subprocess |
+| `CODE_DIR` | `.` | read-only repo root for `code_*` tools |
+| `MAX_ACTIVE_TASKS` | `1` | concurrency cap (429 above it) |
+| `TASK_TIMEOUT_SECS` | `900` | per-task wall-clock timeout (Hermes/Pi) |
+| `MAX_TOOL_CALLS_PER_TASK` | `50` | tool-call cap per task |
+
+## API quick reference
+
+```
+GET  /healthz
+GET  /api/agents
+POST /api/agents              { "id": "...", "name": "...", "kind": "echo|hermes|pi", "config"?: {}, "enabled"?: true }
+PATCH /api/agents/{id}        { "enabled"?: bool, "name"?: "...", "config"?: {} }
+POST /api/tasks              { "input": "...", "agent": "echo" | "hermes", "idempotency_key"?: "..." }
+GET  /api/tasks?limit=50
+GET  /api/tasks/{id}
+GET  /api/tasks/{id}/events?after=0
+POST /api/tasks/{id}/cancel
+GET  /api/approvals?status=pending|approved|denied|all
+POST /api/approvals/{id}/decide   { "choice": "approve" | "deny", "decided_by"?: "..." }
+POST /api/memories           { "content": "...", "memory_type"?: "note" }
+GET  /api/memories/search?q=...
+GET  /api/artifacts
+GET  /api/stats
+POST /mcp                    MCP JSON-RPC (initialize, tools/list, tools/call) — Bearer KERNEL_MCP_TOKEN
+```
+
+## Frontend (SvelteKit)
+
+```bash
+cd frontend
+npm install
+npm run build      # adapter-static -> frontend/dist (served by agent-osd)
+```
+
+## Deploy on DGX Spark (systemd + Docker Compose)
+
+```bash
+rsync -az --exclude target --exclude node_modules --exclude .svelte-kit --exclude data --exclude .git \
+  --exclude .env --exclude pi-agent --exclude pi-sessions ./ dashi@spark:~/agent-os/
+# on Spark: write ~/agent-os/.env (DATABASE_URL=postgres://agentos:<pw>@127.0.0.1:5433/agentos,
+#   KERNEL_API_TOKEN, KERNEL_MCP_TOKEN, HERMES_API_URL=http://127.0.0.1:8642, HERMES_API_KEY,
+#   PI_BIN=/home/dashi/.local/bin/pi, PI_AGENT_DIR, PI_SESSION_DIR, PI_PROVIDER, PI_MODEL, DEEPSEEK_API_KEY, ...)
+# Spark Pi install: deploy/install-pi-spark.sh (Node tarball + npmmirror); then deploy/setup-pi-host.py
+docker compose --env-file .env -f deploy/docker-compose.yml up -d   # DB on 127.0.0.1:5433
+cargo build --release
+sudo cp deploy/agent-osd.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl enable --now agent-osd
+curl http://127.0.0.1:8790/healthz
+```
+
+If Docker Hub is unreachable on the host, pull via a mirror and retag:
+
+```bash
+docker pull docker.m.daocloud.io/pgvector/pgvector:pg17
+docker tag docker.m.daocloud.io/pgvector/pgvector:pg17 pgvector/pgvector:pg17
+```
+
+## Embedding service (Spark, CPU/ONNX)
+
+```bash
+# one-time: python3 -m venv ~/agent-os/embed-venv && embed-venv/bin/pip install fastembed
+sudo cp deploy/agent-os-embed.service /etc/systemd/system/ && sudo systemctl enable --now agent-os-embed
+curl http://127.0.0.1:8792/health
+```
+
+- Model: `Qwen/Qwen3-Embedding-0.6B-Q` (1024-dim, int8, 32k ctx, multilingual; ~1GB RAM, ~1.1GB disk). FastEmbed 0.10 does **not** include `BAAI/bge-m3`.
+- HuggingFace is blocked on Spark: service uses `HF_ENDPOINT=https://hf-mirror.com`; if the mirror API is rate-limited, pre-download files with `huggingface_hub.hf_hub_download(cache_dir=~/agent-os/embed-cache)` then restart.
+- Kernel env: `EMBEDDING_API_URL=http://127.0.0.1:8792/v1/embeddings` (Mac: `http://100.82.102.7:8792/v1/embeddings`), `EMBEDDING_MODEL=qwen3-embedding-0.6b`.
+
+## Pi agent wiring
+
+Pi runs as a per-task `pi --mode rpc` subprocess (JSONL over stdio). Isolated config dir:
+
+```bash
+pi --agent-dir ~/agent-os/pi-agent mcp add kernelos \
+  --url http://127.0.0.1:8790/mcp --header "Authorization=Bearer $KERNEL_MCP_TOKEN"
+# spawn flags: --mode rpc --agent-dir <dir> --provider deepseek --model deepseek-flash
+#              --no-builtin-tools --no-skills --no-context-files --offline [--session-id <id> --session-dir <dir>]
+```
+
+- Do **not** pass `--no-extensions`: in Pi 1.11 it also disables MCP tools.
+- DGX Spark Qwen4: `pi-agent/models.json` registers provider `dgx-qwen4` (`baseUrl` `http://127.0.0.1:8082/v1` on Spark, `http://100.82.102.7:8082/v1` from Mac), model `qwen4-35b-a3b`, `apiKey: none`. Set `PI_PROVIDER=dgx-qwen4 PI_MODEL=qwen4-35b-a3b` (done in Mac kernel env + Spark `.env`). `deploy/setup-pi-host.py` writes `mcp.json` + `models.json` from `PI_MODEL_BASE_URL`.
+- Pi exposes kernel MCP tools directly (`mcp__kernelos__*`) and via its `codemode` JS wrapper; both end at the kernel `/mcp` gateway and are audited.
+- Cancel: kernel sets status `cancelling`; the watcher sends `{"type":"abort"}` and waits up to 5s, then kills the child.
+
+## Hermes wiring (restricted profile)
+
+Hermes must only expose kernel MCP tools. On the Hermes side:
+
+```bash
+hermes tools disable terminal file code_execution browser web coding computer_use \
+  memory skills session_search delegation cronjob project kanban
+# config.yaml
+# mcp_servers:
+#   kernelos:
+#     url: "http://127.0.0.1:8790/mcp"
+#     headers: { Authorization: "Bearer dev-mcp-token" }
+#     timeout: 600
+#     sampling: { enabled: false }
+# approvals: { mode: manual }
+```
+
+The adapter auto-answers Hermes approval prompts whose payload mentions `mcp_kernelos`
+(kernel already gates those calls) and escalates everything else to the approval center.

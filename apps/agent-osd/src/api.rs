@@ -1,0 +1,813 @@
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::agent;
+use crate::events::{append_event, complete_task};
+use crate::mcp;
+use crate::state::{ApiError, ApiResult, AppState};
+
+pub async fn api_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let token = state.cfg.api_token.clone();
+    if !token.is_empty() {
+        let ok = req
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .map(|h| h == format!("Bearer {token}"))
+            .unwrap_or(false);
+        if !ok {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "unauthorized"})),
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
+}
+
+fn client_error(msg: impl Into<String>) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error": msg.into()})),
+    )
+        .into_response()
+}
+
+pub async fn health(State(state): State<AppState>) -> Response {
+    let db_ok = sqlx::query_scalar::<_, bool>("SELECT true")
+        .fetch_one(&state.pool)
+        .await
+        .is_ok();
+    let body = json!({
+        "status": if db_ok { "ok" } else { "degraded" },
+        "db": db_ok,
+        "hermes_configured": !state.cfg.hermes_api_url.is_empty(),
+        "version": env!("CARGO_PKG_VERSION"),
+    });
+    let code = if db_ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+    (code, Json(body)).into_response()
+}
+
+pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
+         (SELECT id, name, kind, enabled, config, created_at FROM agent_profiles ORDER BY id) t",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+async fn task_json(state: &AppState, id: Uuid) -> ApiResult<Option<Value>> {
+    let row: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM \
+         (SELECT id, agent_id, prompt, status, run_id, session_id, result, error, created_at, updated_at, finished_at \
+          FROM tasks WHERE id = $1) t",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(row)
+}
+
+pub async fn create_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let input = body
+        .get("input")
+        .or_else(|| body.get("prompt"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if input.is_empty() {
+        return Ok(client_error("input is required"));
+    }
+    let agent_id = body
+        .get("agent")
+        .or_else(|| body.get("agent_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("echo")
+        .to_string();
+    let session_id = body
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= 200);
+
+    let idem = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            body.get("idempotency_key")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        });
+
+    if let Some(key) = &idem {
+        let existing: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM tasks WHERE idempotency_key = $1")
+                .bind(key)
+                .fetch_optional(&state.pool)
+                .await?;
+        if let Some(id) = existing {
+            if let Some(t) = task_json(&state, id).await? {
+                return Ok(Json(t).into_response());
+            }
+        }
+    }
+
+    let enabled: Option<bool> = sqlx::query_scalar("SELECT enabled FROM agent_profiles WHERE id = $1")
+        .bind(&agent_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    match enabled {
+        Some(true) => {}
+        Some(false) => return Ok(client_error(format!("agent '{agent_id}' is disabled"))),
+        None => return Ok(client_error(format!("unknown agent '{agent_id}'"))),
+    }
+
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tasks \
+         WHERE status IN ('queued','running','waiting_approval','cancelling') AND finished_at IS NULL",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    if active >= state.cfg.max_active_tasks {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": format!("too many active tasks (max {})", state.cfg.max_active_tasks),
+                "max_active_tasks": state.cfg.max_active_tasks
+            })),
+        )
+            .into_response());
+    }
+
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO tasks (id, agent_id, prompt, session_id, status, idempotency_key) VALUES ($1,$2,$3,$4,'queued',$5)",
+    )
+    .bind(id)
+    .bind(&agent_id)
+    .bind(&input)
+    .bind(&session_id)
+    .bind(&idem)
+    .execute(&state.pool)
+    .await?;
+    append_event(
+        &state.pool,
+        id,
+        "task.created",
+        "user",
+        json!({"agent": agent_id, "input": input}),
+    )
+    .await?;
+
+    match agent::start_task(&state, id, &agent_id, &input, session_id.as_deref()).await {
+        Ok(run_id) => {
+            append_event(
+                &state.pool,
+                id,
+                "task.dispatched",
+                "kernel",
+                json!({"run_id": run_id}),
+            )
+            .await?;
+        }
+        Err(e) => {
+            complete_task(&state.pool, id, "failed", None, Some(&e.to_string())).await?;
+            append_event(
+                &state.pool,
+                id,
+                "task.failed",
+                "kernel",
+                json!({"error": e.to_string()}),
+            )
+            .await?;
+            let t = task_json(&state, id).await?;
+            return Ok((
+                StatusCode::BAD_GATEWAY,
+                Json(t.unwrap_or_else(|| json!({"error": e.to_string()}))),
+            )
+                .into_response());
+        }
+    }
+    let t = task_json(&state, id).await?;
+    Ok((StatusCode::CREATED, Json(t.unwrap_or_else(|| json!({"id": id})))).into_response())
+}
+
+pub async fn register_agent(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let id = body
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        || id.len() > 40
+    {
+        return Ok(client_error("id must be lowercase alphanumeric/-/_ (<=40 chars)"));
+    }
+    if name.is_empty() {
+        return Ok(client_error("name is required"));
+    }
+    if !matches!(kind, "echo" | "hermes" | "pi") {
+        return Ok(client_error("kind must be one of: echo, hermes, pi"));
+    }
+    let config = body.get("config").cloned().unwrap_or_else(|| json!({}));
+    let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    sqlx::query(
+        "INSERT INTO agent_profiles (id, name, kind, config, enabled) VALUES ($1,$2,$3,$4,$5) \
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, \
+         config = EXCLUDED.config, enabled = EXCLUDED.enabled",
+    )
+    .bind(&id)
+    .bind(&name)
+    .bind(kind)
+    .bind(&config)
+    .bind(enabled)
+    .execute(&state.pool)
+    .await?;
+    let row: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at FROM agent_profiles WHERE id = $1) t",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(row.unwrap_or_else(|| json!({"id": id})))).into_response())
+}
+
+pub async fn update_agent(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let enabled = body.get("enabled").and_then(|v| v.as_bool());
+    let name = body.get("name").and_then(|v| v.as_str());
+    let config = body.get("config");
+    if enabled.is_none() && name.is_none() && config.is_none() {
+        return Ok(client_error("nothing to update (enabled/name/config)"));
+    }
+    let updated = sqlx::query(
+        "UPDATE agent_profiles SET \
+           enabled = COALESCE($2, enabled), \
+           name = COALESCE($3, name), \
+           config = COALESCE($4, config) \
+         WHERE id = $1",
+    )
+    .bind(&id)
+    .bind(enabled)
+    .bind(name)
+    .bind(config)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "agent not found"}))).into_response());
+    }
+    let row: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at FROM agent_profiles WHERE id = $1) t",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(Json(row.unwrap_or_else(|| json!({"id": id}))).into_response())
+}
+
+pub async fn list_tasks(
+    State(state): State<AppState>,
+    Query(q): Query<Value>,
+) -> ApiResult<Json<Value>> {
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(50)
+        .min(500) as i64;
+    let session = q
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
+         (SELECT id, agent_id, prompt, status, run_id, session_id, result, error, created_at, updated_at, finished_at \
+          FROM tasks WHERE ($2 = '' OR session_id = $2) ORDER BY created_at DESC LIMIT $1) t",
+    )
+    .bind(limit)
+    .bind(&session)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+pub async fn get_task(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Response> {
+    match task_json(&state, id).await? {
+        Some(t) => Ok(Json(t).into_response()),
+        None => Ok((StatusCode::NOT_FOUND, Json(json!({"error": "task not found"}))).into_response()),
+    }
+}
+
+pub async fn task_events(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<Value>,
+) -> ApiResult<Json<Value>> {
+    let after = q.get("after").and_then(|v| v.as_i64()).unwrap_or(0);
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
+         (SELECT seq, ts, actor, kind, payload FROM task_events \
+          WHERE task_id = $1 AND seq > $2 ORDER BY seq) t",
+    )
+    .bind(id)
+    .bind(after)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+pub async fn cancel_task(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Response> {
+    let row: Option<(String, Option<String>, String)> =
+        sqlx::query_as("SELECT status, run_id, agent_id FROM tasks WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let Some((status, run_id, agent_id)) = row else {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "task not found"}))).into_response());
+    };
+    if matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
+        return Ok(Json(task_json(&state, id).await?.unwrap_or(json!({}))).into_response());
+    }
+    if agent_id == "hermes" {
+        if let Some(rid) = run_id {
+            let base = state.cfg.hermes_api_url.trim_end_matches('/').to_string();
+            if !base.is_empty() {
+                let _ = state
+                    .http
+                    .post(format!("{base}/v1/runs/{rid}/stop"))
+                    .bearer_auth(&state.cfg.hermes_api_key)
+                    .send()
+                    .await;
+            }
+            sqlx::query("UPDATE tasks SET status='cancelling', updated_at=now() WHERE id=$1")
+                .bind(id)
+                .execute(&state.pool)
+                .await?;
+        } else {
+            complete_task(&state.pool, id, "cancelled", None, Some("cancelled by user")).await?;
+        }
+    } else if agent_id == "pi" {
+        if run_id.is_some() {
+            // The pi watcher polls task status, sends {"type":"abort"} and completes the task.
+            sqlx::query("UPDATE tasks SET status='cancelling', updated_at=now() WHERE id=$1")
+                .bind(id)
+                .execute(&state.pool)
+                .await?;
+        } else {
+            complete_task(&state.pool, id, "cancelled", None, Some("cancelled by user")).await?;
+        }
+    } else {
+        complete_task(&state.pool, id, "cancelled", None, Some("cancelled by user")).await?;
+    }
+    append_event(&state.pool, id, "cancel.requested", "user", json!({})).await?;
+    Ok(Json(task_json(&state, id).await?.unwrap_or(json!({}))).into_response())
+}
+
+pub async fn list_approvals(
+    State(state): State<AppState>,
+    Query(q): Query<Value>,
+) -> ApiResult<Json<Value>> {
+    let status = q
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("pending");
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
+         (SELECT id, task_id, tool_call_id, kind, status, external_id, payload, decided_by, decided_at, \
+                 expires_at, created_at \
+          FROM approval_requests WHERE ($1 = 'all' OR status = $1) ORDER BY created_at DESC LIMIT 200) t",
+    )
+    .bind(status)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+pub async fn decide_approval(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let decision = body
+        .get("choice")
+        .or_else(|| body.get("decision"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let approved = matches!(decision.as_str(), "approve" | "approved" | "once" | "allow");
+    if !approved && !matches!(decision.as_str(), "deny" | "denied" | "reject") {
+        return Ok(client_error("choice must be approve or deny"));
+    }
+    let decided_by = body
+        .get("decided_by")
+        .and_then(|v| v.as_str())
+        .unwrap_or("user")
+        .to_string();
+
+    let row: Option<(String, String, Option<Uuid>, Option<String>, Value)> = sqlx::query_as(
+        "SELECT kind, status, tool_call_id, external_id, payload FROM approval_requests WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((kind, status, tool_call_id, external_id, payload)) = row else {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "approval not found"}))).into_response());
+    };
+    if status != "pending" {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({"error": format!("approval already {status}")})),
+        )
+            .into_response());
+    }
+
+    let mut extra = json!({});
+    if kind == "tool" {
+        if let Some(tcid) = tool_call_id {
+            if approved {
+                match mcp::execute_approved_write(&state, tcid).await {
+                    Ok(v) => extra = v,
+                    Err(e) => {
+                        return Ok((
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": e.to_string()})),
+                        )
+                            .into_response())
+                    }
+                }
+            } else {
+                mcp::mark_tool_denied(&state, tcid).await?;
+            }
+        }
+    } else if kind == "hermes" {
+        let run_id = external_id
+            .as_deref()
+            .and_then(|e| e.split(':').next())
+            .unwrap_or("")
+            .to_string();
+        let request_id = payload
+            .get("request_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let base = state.cfg.hermes_api_url.trim_end_matches('/').to_string();
+        if base.is_empty() {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "hermes is not configured"})),
+            )
+                .into_response());
+        }
+        let mut req = json!({"choice": if approved { "once" } else { "deny" }});
+        if let Some(rid) = &request_id {
+            req["request_id"] = json!(rid);
+        }
+        let resp = state
+            .http
+            .post(format!("{base}/v1/runs/{run_id}/approval"))
+            .bearer_auth(&state.cfg.hermes_api_key)
+            .json(&req)
+            .send()
+            .await?;
+        let st = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        if !st.is_success() {
+            return Ok((
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": format!("hermes approval failed: HTTP {st} {txt}")})),
+            )
+                .into_response());
+        }
+        extra = json!({"hermes": txt});
+    }
+
+    let new_status = if approved { "approved" } else { "denied" };
+    sqlx::query(
+        "UPDATE approval_requests SET status=$2, decided_by=$3, decided_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .bind(new_status)
+    .bind(&decided_by)
+    .execute(&state.pool)
+    .await?;
+
+    Ok(Json(json!({"id": id, "status": new_status, "decided_by": decided_by, "result": extra})).into_response())
+}
+
+pub async fn create_memory(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let content = body
+        .get("content")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if content.is_empty() {
+        return Ok(client_error("content is required"));
+    }
+    let memory_type = body
+        .get("memory_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("note")
+        .to_string();
+    let metadata = body.get("metadata").cloned().unwrap_or_else(|| json!({}));
+    let (id, embedded) = insert_memory(&state, &content, &memory_type, &metadata).await?;
+    Ok((StatusCode::CREATED, Json(json!({"id": id, "embedded": embedded}))).into_response())
+}
+
+/// Shared by REST and the MCP `memory_write` tool.
+pub(crate) async fn insert_memory(
+    state: &AppState,
+    content: &str,
+    memory_type: &str,
+    metadata: &Value,
+) -> ApiResult<(Uuid, bool)> {
+    let embedding = embed_text(content).await;
+    let embedded = embedding.is_some();
+    let id = Uuid::new_v4();
+
+    match embedding {
+        Some(vec) => {
+            let vec_lit = format!(
+                "[{}]",
+                vec.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
+            );
+            sqlx::query(
+                "INSERT INTO memories (id, content, memory_type, metadata, embedding, embedding_model, embedding_dim, embedding_profile_id) \
+                 VALUES ($1,$2,$3,$4,$5::vector,$6,$7,'default')",
+            )
+            .bind(id)
+            .bind(content)
+            .bind(memory_type)
+            .bind(metadata)
+            .bind(&vec_lit)
+            .bind(std::env::var("EMBEDDING_MODEL").unwrap_or_default())
+            .bind(vec.len() as i32)
+            .execute(&state.pool)
+            .await?;
+        }
+        None => {
+            sqlx::query(
+                "INSERT INTO memories (id, content, memory_type, metadata) VALUES ($1,$2,$3,$4)",
+            )
+            .bind(id)
+            .bind(content)
+            .bind(memory_type)
+            .bind(metadata)
+            .execute(&state.pool)
+            .await?;
+        }
+    }
+    Ok((id, embedded))
+}
+
+pub(crate) async fn embed_text(text: &str) -> Option<Vec<f32>> {
+    let url = std::env::var("EMBEDDING_API_URL").ok()?;
+    let key = std::env::var("EMBEDDING_API_KEY").unwrap_or_default();
+    let model = std::env::var("EMBEDDING_MODEL").ok()?;
+    if url.is_empty() || model.is_empty() {
+        return None;
+    }
+    let client = reqwest::Client::new();
+    let mut req = client.post(&url).json(&json!({"model": model, "input": text}));
+    if !key.is_empty() {
+        req = req.bearer_auth(key);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: Value = resp.json().await.ok()?;
+    let arr = v.get("data")?.get(0)?.get("embedding")?.as_array()?;
+    let out: Vec<f32> = arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect();
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+pub async fn search_memories(
+    State(state): State<AppState>,
+    Query(q): Query<Value>,
+) -> ApiResult<Json<Value>> {
+    let query = q
+        .get("q")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if query.trim().is_empty() {
+        return Ok(Json(json!([])));
+    }
+    let rows = search_memories_value(&state, &query).await?;
+    Ok(Json(rows))
+}
+
+/// Shared by REST and the MCP `memory_search` tool: pgvector cosine when the query
+/// embeds, else Postgres FTS, else ILIKE.
+pub(crate) async fn search_memories_value(state: &AppState, query: &str) -> ApiResult<Value> {
+    let limit = 20_i64;
+    // Semantic path when an embedding endpoint is configured.
+    if let Some(vec) = embed_text(query).await {
+        let vec_lit = format!(
+            "[{}]",
+            vec.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
+        );
+        let rows: Value = sqlx::query_scalar(
+            "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+                SELECT id, content, memory_type, metadata, created_at, \
+                       1 - (embedding <=> $1::vector) AS similarity \
+                FROM memories WHERE embedding IS NOT NULL \
+                ORDER BY embedding <=> $1::vector LIMIT $2) t",
+        )
+        .bind(&vec_lit)
+        .bind(limit)
+        .fetch_one(&state.pool)
+        .await?;
+        if rows.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+            return Ok(rows);
+        }
+    }
+    // Full-text fallback.
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+            SELECT id, content, memory_type, metadata, created_at, \
+                   ts_rank(to_tsvector('simple', content), websearch_to_tsquery('simple', $1)) AS rank \
+            FROM memories \
+            WHERE to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $1) \
+            ORDER BY rank DESC LIMIT $2) t",
+    )
+    .bind(query)
+    .bind(limit)
+    .fetch_one(&state.pool)
+    .await?;
+    if rows.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+        return Ok(rows);
+    }
+    let like = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+            SELECT id, content, memory_type, metadata, created_at \
+            FROM memories WHERE content ILIKE $1 ESCAPE '\\' ORDER BY created_at DESC LIMIT $2) t",
+    )
+    .bind(&like)
+    .bind(limit)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn list_artifacts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
+         (SELECT id, task_id, path, sha256, size, mime, created_at FROM artifacts ORDER BY created_at DESC LIMIT 200) t",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+pub async fn stats(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let tasks_by_status: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_object_agg(t.status, t.c), '{}'::jsonb) FROM \
+         (SELECT status, count(*) AS c FROM tasks GROUP BY status) t",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let pending_approvals: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM approval_requests WHERE status = 'pending'")
+            .fetch_one(&state.pool)
+            .await?;
+    let memories: i64 = sqlx::query_scalar("SELECT count(*) FROM memories")
+        .fetch_one(&state.pool)
+        .await?;
+    let tool_calls: i64 = sqlx::query_scalar("SELECT count(*) FROM tool_calls")
+        .fetch_one(&state.pool)
+        .await?;
+    let artifacts: i64 = sqlx::query_scalar("SELECT count(*) FROM artifacts")
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(Json(json!({
+        "tasks_by_status": tasks_by_status,
+        "pending_approvals": pending_approvals,
+        "memories": memories,
+        "tool_calls": tool_calls,
+        "artifacts": artifacts,
+    })))
+}
+
+/// Minimal MCP server over Streamable HTTP (JSON responses), used by Hermes' MCP client.
+pub async fn mcp_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !state.cfg.mcp_token.is_empty() {
+        let ok = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .map(|h| h == format!("Bearer {}", state.cfg.mcp_token))
+            .unwrap_or(false);
+        if !ok {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "unauthorized"})),
+            )
+                .into_response();
+        }
+    }
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    if id.is_null() || method.starts_with("notifications/") {
+        // JSON-RPC notification: acknowledge without a body.
+        return StatusCode::ACCEPTED.into_response();
+    }
+
+    let result: Value = match method {
+        "initialize" => {
+            let protocol = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("2025-03-26");
+            json!({
+                "protocolVersion": protocol,
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "agent-os-kernel", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": "Kernel-managed tools. workspace_write requires human approval; shell_exec is denied."
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": mcp::tools_spec()}),
+        "tools/call" => {
+            let tool = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let task_id = args
+                .get("task_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok());
+            match mcp::call_tool(&state, tool, &args, task_id).await {
+                Ok((text, is_error)) => json!({
+                    "content": [{"type": "text", "text": text}],
+                    "isError": is_error
+                }),
+                Err(e) => json!({
+                    "content": [{"type": "text", "text": format!("kernel error: {e}")}],
+                    "isError": true
+                }),
+            }
+        }
+        other => {
+            return Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32601, "message": format!("method not found: {other}")}
+            }))
+            .into_response();
+        }
+    };
+
+    Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
+}
+
+pub fn internal_error(e: impl std::fmt::Display) -> ApiError {
+    ApiError(e.to_string())
+}

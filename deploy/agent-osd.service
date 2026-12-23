@@ -1,0 +1,18 @@
+[Unit]
+Description=Agent OS Kernel (agent-osd)
+After=network-online.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+User=dashi
+WorkingDirectory=/home/dashi/agent-os
+EnvironmentFile=/home/dashi/agent-os/.env
+Environment=PATH=/home/dashi/.local/node/bin:/home/dashi/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/dashi/agent-os/target/release/agent-osd
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,98 @@
+model:
+  default: deepseek-chat
+  provider: deepseek
+  base_url: https://api.deepseek.com/v1
+  api_mode: chat_completions
+voice:
+  voice_chat_mode: chained
+_config_version: 59
+platforms:
+  api_server:
+    enabled: true
+    host: 127.0.0.1
+    port: 8791
+    key: <REDACTED>
+stt:
+  language: zh
+  local:
+    model: large-v3-turbo
+    initial_prompt: 以下是普通话的句子，请用简体中文转写。
+tts:
+  edge:
+    voice: zh-CN-XiaoxiaoNeural
+approvals:
+  mode: manual
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+mcp_servers:
+  kernelos:
+    url: http://127.0.0.1:8790/mcp
+    headers:
+      Authorization: Bearer <KERNEL_MCP_TOKEN>
+    timeout: 600
+    sampling:
+      enabled: false
+platform_toolsets:
+  cli:
+    - kernelos
+  api_server:
+    - kernelos
+known_plugin_toolsets:
+  cli:
+    - a2a
+  api_server:
+    - a2a
+known_builtin_toolsets:
+  cli:
+    - browser
+    - clarify
+    - code_execution
+    - computer_use
+    - connections
+    - context_engine
+    - cronjob
+    - delegation
+    - discord
+    - discord_admin
+    - file
+    - image_gen
+    - kanban
+    - memory
+    - session_search
+    - skills
+    - stt
+    - terminal
+    - todo
+    - tts
+    - video
+    - video_gen
+    - vision
+    - web
+    - x_search
+  api_server:
+    - browser
+    - clarify
+    - code_execution
+    - computer_use
+    - connections
+    - context_engine
+    - cronjob
+    - delegation
+    - discord
+    - discord_admin
+    - file
+    - image_gen
+    - kanban
+    - memory
+    - session_search
+    - skills
+    - stt
+    - terminal
+    - todo
+    - tts
+    - video
+    - video_gen
+    - vision
+    - web
+    - x_search
