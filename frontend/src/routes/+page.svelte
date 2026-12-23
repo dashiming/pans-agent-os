@@ -33,6 +33,7 @@
   let vcEst = $state(160);
   let chatInputEl = $state(null);
   let lastChatSig = '';
+  let vcRestoring = $state(false);
 
   // console / dashboard
   let allTasks = $state([]);
@@ -635,16 +636,26 @@
     const el = document.querySelector('.chat-viewport');
     if (!el) return;
     const saved = chatScrollMap[sessionId];
+    // 恢复窗口内隐藏视口 + 冻结 scroll-spy：首帧估算高度落点是错的，
+    // 等测量完成二次校正后再淡入，避免用户看到点位跳变
+    vcRestoring = true;
     const apply = () => {
       const max = Math.max(0, el.scrollHeight - el.clientHeight);
       if (typeof saved === 'number' && saved <= max + 240) el.scrollTop = saved;
       else el.scrollTop = max;
     };
     apply();
+    setTimeout(apply, 250);
     // 二次校正：虚拟列表首帧用估算高度，测量完成后重新落位
-    setTimeout(apply, 700);
+    setTimeout(() => {
+      apply();
+      vcRestoring = false;
+      // 落位完成后重算一次 scroll-spy，圆点回到正确消息
+      requestAnimationFrame(() => updateActiveFromDom());
+    }, 700);
   }
   function updateActiveFromDom() {
+    if (vcRestoring) return;
     const el = document.querySelector('.chat-viewport');
     const n = chatTasks.length;
     if (!el || n === 0) return;
@@ -1080,6 +1091,7 @@
 
   function switchTab(next) {
     if (tab === 'chat' && next !== 'chat') saveChatScroll();
+    if (next === 'chat') vcRestoring = true;
     tab = next;
     try { localStorage.setItem(TAB_KEY, next); } catch { /* ignore */ }
     if (next === 'console' || next === 'dashboard') {
@@ -1155,7 +1167,7 @@
 </header>
 
 {#if tab === 'chat'}
-  <div class="chat-shell">
+  <div class="chat-shell" style:opacity={vcRestoring ? '0' : ''}>
     <aside class="chat-sidebar">
       <div class="sidebar-head">
         <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建对话</button>
