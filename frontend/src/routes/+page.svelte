@@ -1000,7 +1000,7 @@
 <header>
   <h1>Pans Agent OS</h1>
   <div class="tabs">
-    <button class:active={tab === 'chat'} onclick={() => switchTab('chat')}>对话框</button>
+    <button class:active={tab === 'chat'} onclick={() => switchTab('chat')}>对话</button>
     <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>Dashboard</button>
     <button class:active={tab === 'models'} onclick={() => switchTab('models')}>大模型</button>
     <button class:active={tab === 'plugins'} onclick={() => switchTab('plugins')}>Plugins</button>
@@ -1024,9 +1024,8 @@
       <div class="sidebar-head">
         <div>
           <b>对话</b>
-          <div class="muted" style="font-size:11px">按 Agent 分组</div>
         </div>
-        <button class="mini" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建对话</button>
+        <button class="mini" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">新建对话</button>
       </div>
       <div class="sidebar-scroll">
         {#each agentConversations as g (g.agent.id)}
@@ -1068,7 +1067,7 @@
             {/if}
           </div>
         {/each}
-        {#if agentConversations.length === 0}<div class="muted" style="padding:10px">暂无对话，点击上方「＋ 新建对话」开始</div>{/if}
+        {#if agentConversations.length === 0}<div class="muted" style="padding:10px">暂无对话，点击上方「新建对话」开始</div>{/if}
       </div>
     </aside>
 
@@ -1096,7 +1095,7 @@
       <div class="messages" bind:this={messagesEl}>
         <div class="chat-inner">
           {#if chatTasks.length === 0}
-            <div class="empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「＋ 新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
+            <div class="empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
           {/if}
           {#each chatTasks as t (t.id)}
             <div class="msg user"><div class="bubble">{t.prompt}</div></div>
@@ -1878,11 +1877,11 @@
                 <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
               </div>
               {#if a.host}<div class="node-ws muted" title={'所在机器: ' + a.host}>🖥 {a.host}</div>{/if}
-              <div class="node-ws muted" title="该 Agent 的对话数（对应对话框左侧）">💬 对话 {conversationCounts[a.id] || 0}</div>
+              <div class="node-ws muted" title="该 Agent 的对话数（对应对话左侧）">💬 对话 {conversationCounts[a.id] || 0}</div>
               {#if a.workspace}<div class="node-ws muted" title={a.workspace}>{a.workspace.split('/').pop() || a.workspace}</div>{/if}
               {#if a.model_name}<div class="node-ws muted" title={'已分配模型: ' + a.model_name}>模型 {a.model_name}</div>{/if}
               <div class="agent-actions">
-                <button class="mini" onclick={(e) => { e.stopPropagation(); dispatchTo(a); }} title="在对话框中派任务">派任务</button>
+                <button class="mini" onclick={(e) => { e.stopPropagation(); dispatchTo(a); }} title="在对话中派任务">派任务</button>
                 <button class="ghost mini" onclick={(e) => { e.stopPropagation(); openMapEdit(a); }} title="编辑 Agent">编辑</button>
                 <button class="ghost mini" onclick={(e) => { e.stopPropagation(); toggleAgent(a.id, !a.enabled); }} title={a.enabled ? '停用' : '启用'}>{a.enabled ? '停' : '启'}</button>
                 <button class="ghost mini" onclick={(e) => { e.stopPropagation(); deleteAgent(a.id); }} title="删除 Agent">删</button>
