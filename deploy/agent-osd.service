@@ -1,5 +1,5 @@
 [Unit]
-Description=Agent OS Kernel (agent-osd)
+Description=Pans Agent OS Kernel (agent-osd)
 After=network-online.target docker.service
 Wants=docker.service
 

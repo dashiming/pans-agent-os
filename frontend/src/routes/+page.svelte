@@ -258,7 +258,7 @@
 </script>
 
 <header>
-  <h1>Agent OS</h1>
+  <h1>Pans Agent OS</h1>
   <div class="tabs">
     <button class:active={tab === 'chat'} onclick={() => switchTab('chat')}>对话框</button>
     <button class:active={tab === 'console'} onclick={() => switchTab('console')}>

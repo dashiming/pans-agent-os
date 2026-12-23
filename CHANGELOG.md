@@ -1,12 +1,12 @@
 # Changelog
 
-All notable changes to Agent OS are documented in this file.
+All notable changes to Pans Agent OS are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.1.0] — 2026-12-23
 
-**Phase 1: single-node Agent OS kernel.** A Rust control plane that owns tasks, tool policy,
+**Phase 1: single-node Pans Agent OS kernel.** A Rust control plane that owns tasks, tool policy,
 approvals, memory, and audit; agents run as untrusted executors behind one adapter interface.
 
 ### Added

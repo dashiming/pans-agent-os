@@ -1,5 +1,6 @@
 [package]
 name = "agent-osd"
+description = "Pans Agent OS kernel — task/approval/audit control plane for untrusted AI agents"
 version.workspace = true
 edition.workspace = true
 

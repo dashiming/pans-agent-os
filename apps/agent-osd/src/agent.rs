@@ -87,7 +87,7 @@ async fn start_hermes(
     }
     let mut payload = json!({
         "input": prompt,
-        "instructions": "You are executing a task dispatched by the Agent OS kernel. \
+        "instructions": "You are executing a task dispatched by the Pans Agent OS kernel. \
 Use only the managed kernel MCP tools for file or shell operations. Keep the final answer concise."
     });
     if let Some(sid) = session_id {

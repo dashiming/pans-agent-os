@@ -70,7 +70,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "code_list",
-            "description": "List files in the read-only Agent OS source repo (secrets/runtime state excluded)",
+            "description": "List files in the read-only Pans Agent OS source repo (secrets/runtime state excluded)",
             "inputSchema": {
                 "type": "object",
                 "properties": {"path": {"type": "string", "description": "Sub-path relative to repo root (e.g. apps/agent-osd/src)"}}
@@ -78,7 +78,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "code_read",
-            "description": "Read a source file from the read-only Agent OS repo",
+            "description": "Read a source file from the read-only Pans Agent OS repo",
             "inputSchema": {
                 "type": "object",
                 "properties": {"path": {"type": "string"}, "max_bytes": {"type": "integer"}},
@@ -87,7 +87,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "code_search",
-            "description": "Literal substring search over the read-only Agent OS repo source",
+            "description": "Literal substring search over the read-only Pans Agent OS repo source",
             "inputSchema": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}, "path": {"type": "string"}},
@@ -368,7 +368,7 @@ pub async fn call_tool(
             let out = json!({
                 "status": "approval_required",
                 "approval_id": approval_id,
-                "message": "This tool call is waiting for human approval in the Agent OS approval center."
+                "message": "This tool call is waiting for human approval in the Pans Agent OS approval center."
             });
             Ok((out.to_string(), false))
         }

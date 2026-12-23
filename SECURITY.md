@@ -1,6 +1,6 @@
 # Security Policy
 
-Agent OS treats agents as untrusted executors. The kernel is the only approval and audit
+Pans Agent OS treats agents as untrusted executors. The kernel is the only approval and audit
 entry point, and all tool access is scoped by policy (allow / require approval / deny).
 
 ## Reporting a vulnerability

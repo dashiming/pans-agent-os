@@ -1,4 +1,4 @@
--- Agent OS Phase 1 schema
+-- Pans Agent OS Phase 1 schema
 CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE IF NOT EXISTS agent_profiles (

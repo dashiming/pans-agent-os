@@ -1,4 +1,4 @@
-# Agent OS — Phase 1 (single-node kernel)
+# Pans Agent OS — Phase 1 (single-node kernel)
 
 **v0.1.0** · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)
 
@@ -16,11 +16,11 @@ embedding): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 Chat dialog — one message per task, multi-turn via `session_id`, live tool activity:
 
-![Agent OS chat dialog](docs/assets/console-chat.png)
+![Pans Agent OS chat dialog](docs/assets/console-chat.png)
 
 Control room — Dashboard, Agent Manager, task list, task inspector, artifacts, approvals, memory:
 
-![Agent OS console](docs/assets/console-dashboard.png)
+![Pans Agent OS console](docs/assets/console-dashboard.png)
 
 ## Feature overview
 

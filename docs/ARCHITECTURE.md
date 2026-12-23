@@ -1,4 +1,4 @@
-# Agent OS — 技术架构 (Phase 1)
+# Pans Agent OS — 技术架构 (Phase 1)
 
 > 状态：Phase 1 单机模块化单体，Mac(开发) + DGX Spark(systemd 部署) 双节点同构。
 > 内核只做控制面：身份/任务/策略/审批/审计/记忆；Agent 是不可信执行面。
