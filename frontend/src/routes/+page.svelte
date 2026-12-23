@@ -1004,9 +1004,9 @@
     <button class:active={tab === 'console'} onclick={() => switchTab('console')}>
       控制台{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
     </button>
-    <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>Dashboard</button>
+    <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>纵览</button>
     <button class:active={tab === 'models'} onclick={() => switchTab('models')}>大模型</button>
-    <button class:active={tab === 'plugins'} onclick={() => switchTab('plugins')}>Plugins</button>
+    <button class:active={tab === 'plugins'} onclick={() => switchTab('plugins')}>插件</button>
     <button class:active={tab === 'memory'} onclick={() => switchTab('memory')}>记忆</button>
   </div>
 </header>
@@ -1145,7 +1145,7 @@
     <div class="dash">
       <section>
         <div class="row" style="justify-content:space-between;flex-wrap:wrap">
-          <h2>Dashboard <span class="muted map-sub">· 主机内存实时监控 · 全指标可视化</span></h2>
+          <h2>纵览 <span class="muted map-sub">· 主机内存实时监控 · 全指标可视化</span></h2>
           <span class="muted" style="font-size:11px">每 3 秒采样 · 保留最近 15 分钟 · 刷新 {hostMem?.sampled_at ? fmtClock(hostMem.sampled_at) : '…'}</span>
         </div>
         <div class="mem-grid">
@@ -1601,7 +1601,7 @@
     <div class="dash">
       <section>
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-          <h2>Plugins <span class="muted map-sub">· 内置插件 · 管理 / 检查更新 / 升级核心</span></h2>
+          <h2>插件 <span class="muted map-sub">· 内置插件 · 管理 / 检查更新 / 升级核心</span></h2>
           <div class="row" style="gap:6px">
             <button class="ghost mini" onclick={loadPlugins}>刷新</button>
           </div>
