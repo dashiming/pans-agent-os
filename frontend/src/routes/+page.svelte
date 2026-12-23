@@ -1110,7 +1110,7 @@
             <div class="empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
           {/if}
           {#each chatTasks as t (t.id)}
-            <div class="msg user"><div class="bubble md">{@html renderMarkdown(t.prompt)}</div></div>
+            <div class="msg user"><div class="bubble md">{@html renderMarkdown(t.prompt)}</div><span class="msg-dot" title="我的提问"></span></div>
             {#if t.status === 'completed'}
               <div class="msg assistant">
                 <div>

@@ -311,3 +311,5 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .conv-row:not(.active) .conv-title { color: #8b949e; }
 .conv-row:not(.active):hover { opacity: 1; }
 .conv-row.active .conv-title { color: #e6edf3; }
+
+.msg.user .msg-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: #6b7280; margin-top: 12px; }
