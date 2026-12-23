@@ -39,6 +39,7 @@
   let memType = $state('note');
   let memSaving = $state(false);
   let agentContext = $state(null);
+  let activeUserMsg = $state(0);
   let stats = $state(null);
   let artifacts = $state([]);
   let chatActivity = $state('');
@@ -610,6 +611,17 @@
     if (!messagesEl) return true;
     return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 200;
   }
+  function updateActiveUserMsg() {
+    if (!messagesEl) return;
+    const users = [...messagesEl.querySelectorAll('.msg.user')];
+    if (!users.length) { activeUserMsg = 0; return; }
+    const top = messagesEl.getBoundingClientRect().top + 90;
+    let idx = 0;
+    for (let k = 0; k < users.length; k++) {
+      if (users[k].getBoundingClientRect().top <= top) idx = k;
+    }
+    activeUserMsg = idx;
+  }
   function scrollToUserMsg(i) {
     const el = document.getElementById('user-msg-' + i);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -617,6 +629,7 @@
   async function scrollToBottom() {
     await tick();
     if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
+    updateActiveUserMsg();
   }
 
   async function loadChat(forceScroll = false) {
@@ -1103,7 +1116,7 @@
         {/if}
         <span class="muted chat-head-session">会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span>
       </div>
-      <div class="messages" bind:this={messagesEl}>
+      <div class="messages" bind:this={messagesEl} onscroll={updateActiveUserMsg}>
         <div class="chat-inner">
           {#if chatTasks.length === 0}
             <div class="empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
@@ -1141,7 +1154,7 @@
       {#if chatTasks.length > 0}
         <div class="msg-rail" title="每个灰点代表一次提问，点击跳转">
           {#each chatTasks as t, i (t.id)}
-            <button class="rail-dot" onclick={() => scrollToUserMsg(i)} title={t.prompt.slice(0, 40)}></button>
+            <button class="rail-dot" class:active={i === activeUserMsg} onclick={() => scrollToUserMsg(i)} title={t.prompt.slice(0, 40)}></button>
           {/each}
         </div>
       {/if}
