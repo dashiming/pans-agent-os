@@ -65,6 +65,87 @@ pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>
     Ok(Json(rows))
 }
 
+/// Per-agent context window usage, compression cadence and early warnings.
+pub async fn agent_context(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let agents: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
+         (SELECT id, name, kind, enabled, model_endpoint_id, model_name FROM pans_agent_profiles WHERE deleted_at IS NULL AND enabled ORDER BY id) t",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let endpoints: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
+         (SELECT id, models FROM pans_model_endpoints) t",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let stats: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT agent_id, \
+                COUNT(*)::int8, \
+                COUNT(DISTINCT session_id)::int8, \
+                COALESCE(SUM(sess), 0)::int8, \
+                COALESCE(MAX(sess), 0)::int8 \
+         FROM (SELECT agent_id, session_id, \
+                      SUM(char_length(prompt) + char_length(coalesce(result, ''))) / 4 AS sess \
+               FROM pans_tasks GROUP BY agent_id, session_id) x \
+         GROUP BY agent_id",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let stat_map: std::collections::HashMap<String, (i64, i64, i64, i64)> = stats
+        .into_iter()
+        .map(|(id, msgs, sessions, total, max)| (id, (msgs, sessions, total, max)))
+        .collect();
+    let ep_models: std::collections::HashMap<String, Value> = endpoints
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| {
+                    let id = e.get("id")?.as_str()?.to_string();
+                    Some((id, e.get("models").cloned().unwrap_or(Value::Null)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    if let Some(arr) = agents.as_array() {
+        for a in arr {
+            let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let model_name = a.get("model_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let ep_id = a.get("model_endpoint_id").and_then(|v| v.as_str()).unwrap_or("");
+            let limit = ep_models
+                .get(ep_id)
+                .and_then(|m| models::model_context_length(m, &model_name))
+                .unwrap_or(131072)
+                .clamp(8192, 2_000_000);
+            let (messages, sessions, total_tokens, used) = stat_map
+                .get(&id)
+                .copied()
+                .unwrap_or((0, 0, 0, 0));
+            let pct = if limit > 0 { (used as f64 / limit as f64 * 100.0).round() as i64 } else { 0 };
+            let avg_per_msg = if messages > 0 { total_tokens / messages } else { 0 };
+            let turns_left = if avg_per_msg > 0 { ((limit - used).max(0) / avg_per_msg).max(0) } else { 0 };
+            let status = if pct >= 95 { "critical" } else if pct >= 80 { "warn" } else { "ok" };
+            out.push(json!({
+                "agent_id": id,
+                "name": a.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                "kind": a.get("kind").and_then(|v| v.as_str()).unwrap_or(""),
+                "model": model_name,
+                "context_limit": limit,
+                "used_tokens": used,
+                "total_tokens": total_tokens,
+                "messages": messages,
+                "sessions": sessions,
+                "avg_tokens_per_msg": avg_per_msg,
+                "turns_left": turns_left,
+                "usage_pct": pct,
+                "status": status,
+            }));
+        }
+    }
+    Ok(Json(json!({ "agents": out })))
+}
+
 async fn task_json(state: &AppState, id: Uuid) -> ApiResult<Option<Value>> {
     let row: Option<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(t) FROM \
