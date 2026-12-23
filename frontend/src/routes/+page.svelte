@@ -33,6 +33,9 @@
   let pendingApprovals = $state([]);
   let memQuery = $state('');
   let memResults = $state([]);
+  let memContent = $state('');
+  let memType = $state('note');
+  let memSaving = $state(false);
   let stats = $state(null);
   let artifacts = $state([]);
   let chatActivity = $state('');
@@ -912,6 +915,19 @@
       memResults = await api('/memories/search?q=' + encodeURIComponent(q));
     } catch (e) { memResults = []; }
   }
+  async function createMemory() {
+    const content = memContent.trim();
+    if (!content || memSaving) return;
+    memSaving = true;
+    try {
+      await api('/memories', { method: 'POST', body: JSON.stringify({ content, memory_type: memType }) });
+      memContent = '';
+      if (!memQuery.trim()) memQuery = content.slice(0, 30);
+      await searchMemories();
+      await loadStats();
+    } catch (e) { alert(e.message); }
+    finally { memSaving = false; }
+  }
 
   async function refreshAll() {
     await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadMagpie(), loadStill(), loadHostMemory(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
@@ -942,7 +958,7 @@
     const savedAgent = localStorage.getItem(AGENT_KEY);
     if (savedAgent) chatAgent = savedAgent;
     const savedTab = localStorage.getItem(TAB_KEY);
-    if (savedTab === 'chat' || savedTab === 'dashboard' || savedTab === 'console') tab = savedTab;
+    if (['chat', 'dashboard', 'models', 'memory', 'console'].includes(savedTab)) tab = savedTab;
     refreshAll();
     timer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
@@ -974,6 +990,7 @@
     <button class:active={tab === 'chat'} onclick={() => switchTab('chat')}>对话框</button>
     <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>Dashboard</button>
     <button class:active={tab === 'models'} onclick={() => switchTab('models')}>大模型</button>
+    <button class:active={tab === 'memory'} onclick={() => switchTab('memory')}>记忆</button>
     <button class:active={tab === 'console'} onclick={() => switchTab('console')}>
       控制台{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
     </button>
@@ -1609,6 +1626,68 @@
             {/each}
           </div>
         {/if}
+      </section>
+    </div>
+  </div>
+{:else if tab === 'memory'}
+  <div class="console-view">
+    <div class="dash">
+      <section>
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <h2>记忆 <span class="muted map-sub">· 本地 PostgreSQL · pgvector 语义检索 / 全文检索回退</span></h2>
+          <span class="pill">共 {Number(stats?.memories || 0)} 条</span>
+        </div>
+        <div class="chart-grid" style="margin-top:10px">
+          <section class="chart-card">
+            <h2>检索记忆</h2>
+            <div class="row">
+              <input bind:value={memQuery} placeholder="输入关键词或语义问题…" onkeydown={(e) => e.key === 'Enter' && searchMemories()} />
+              <button onclick={searchMemories}>搜索</button>
+            </div>
+            <div style="margin-top:10px">
+              {#if !memQuery.trim()}
+                <span class="muted">输入后搜索。优先 pgvector 语义相似度，其次 PostgreSQL 全文检索，最后模糊匹配。</span>
+              {:else if memResults.length === 0}
+                <span class="muted">没有匹配的记忆。</span>
+              {:else}
+                {#each memResults as m, i (m.id || i)}
+                  <div class="event">
+                    <div class="row" style="justify-content:space-between;gap:8px">
+                      <span class="pill">{m.memory_type || 'note'}</span>
+                      {#if m.similarity}<span class="muted" style="font-size:11px">相似度 {(Number(m.similarity) * 100).toFixed(1)}%</span>{/if}
+                    </div>
+                    <pre>{m.content}</pre>
+                    {#if m.created_at}<div class="muted" style="font-size:11px">{fmtTime(m.created_at)}</div>{/if}
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          </section>
+          <section class="chart-card">
+            <h2>写入记忆</h2>
+            <textarea class="w-full" rows="5" bind:value={memContent} placeholder="写入一条长期记忆…"></textarea>
+            <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">
+              <select bind:value={memType} style="width:130px">
+                <option value="note">note</option>
+                <option value="fact">fact</option>
+                <option value="preference">preference</option>
+                <option value="task">task</option>
+              </select>
+              <button onclick={createMemory} disabled={memSaving}>{memSaving ? '写入中…' : '写入记忆'}</button>
+            </div>
+            <div class="muted" style="font-size:11px;margin-top:8px">写入后如配置了 embedding 服务会自动生成向量；否则仅存文本，检索走全文/模糊。</div>
+          </section>
+          <section class="chart-card">
+            <h2>记忆后端</h2>
+            <div class="chart-legend">
+              <div class="legend-row"><span class="legend-dot" style="background:#a371f7"></span><span class="legend-label">存储</span><span class="legend-val">Postgres · pans_memories</span></div>
+              <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">向量</span><span class="legend-val">pgvector</span></div>
+              <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">Embedding</span><span class="legend-val">qwen3-embedding-0.6b</span></div>
+              <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">接口</span><span class="legend-val">/pans/api/memories</span></div>
+            </div>
+            <div class="muted" style="font-size:11px;margin-top:8px">MCP 侧也提供 memory_write / memory_search，Agent 任务里可读写同一份记忆。</div>
+          </section>
+        </div>
       </section>
     </div>
   </div>
