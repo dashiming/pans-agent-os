@@ -1024,10 +1024,7 @@
   <div class="chat-shell">
     <aside class="chat-sidebar">
       <div class="sidebar-head">
-        <div>
-          <b>对话</b>
-        </div>
-        <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建</button>
+        <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建对话</button>
       </div>
       <div class="sidebar-scroll">
         {#each agentConversations as g (g.agent.id)}
