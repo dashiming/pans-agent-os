@@ -23,6 +23,9 @@ pub struct Config {
     pub max_tool_calls_per_task: i64,
     pub max_chain_depth: i32,
     pub herdr_bin: String,
+    pub model_scan_subnets: String,
+    pub model_scan_hosts: String,
+    pub model_scan_ports: String,
 }
 
 impl Config {
@@ -71,6 +74,11 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(3),
             herdr_bin: env::var("HERDR_BIN").unwrap_or_else(|_| "herdr".to_string()),
+            model_scan_subnets: env::var("MODEL_SCAN_SUBNETS").unwrap_or_default(),
+            model_scan_hosts: env::var("MODEL_SCAN_HOSTS").unwrap_or_default(),
+            model_scan_ports: env::var("MODEL_SCAN_PORTS").unwrap_or_else(|_| {
+                "3425,8000,8001,8080,8081,8082,8083,11434,1234,5000,9000,64187,30000".to_string()
+            }),
         }
     }
 }

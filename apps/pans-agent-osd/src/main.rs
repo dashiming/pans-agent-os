@@ -4,6 +4,7 @@ mod config;
 mod events;
 mod herdr;
 mod mcp;
+mod models;
 mod scheduler;
 mod state;
 
@@ -72,6 +73,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("run runtime/chain migration")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0006_models.sql"))
+        .execute(&pool)
+        .await
+        .context("run models migration")?;
 
     // Crash recovery: never blindly replay a task whose side effects are unknown.
     let interrupted = sqlx::query(
@@ -177,6 +182,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/artifacts", get(api::list_artifacts))
         .route("/stats", get(api::stats))
         .route("/sessions", get(api::list_sessions))
+        .route("/models", get(api::list_models))
+        .route("/models/scan", post(api::scan_models))
+        .route("/models/refresh", post(api::refresh_models))
+        .route("/models/endpoints", post(api::add_model_endpoint))
+        .route("/models/endpoints/{id}", delete(api::delete_model_endpoint))
+        .route("/agents/{id}/model", post(api::assign_agent_model))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             api::api_auth,

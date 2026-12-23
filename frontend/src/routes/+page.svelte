@@ -45,6 +45,11 @@
 
   // agent map / links
   let links = $state([]);
+  let modelsEndpoints = $state([]);
+  let modelsScanning = $state(false);
+  let newModelUrl = $state('');
+  let newModelName = $state('');
+  let newModelKey = $state('');
   let positions = $state({});
   let mapEl = $state(null);
   let connectTarget = $state(null);
@@ -56,6 +61,16 @@
 
   let enabledAgents = $derived(agents.filter((a) => a.enabled));
   let chatDownstream = $derived(links.filter((l) => l.from_agent === chatAgent).map((l) => l.to_agent));
+  let modelSummary = $derived((() => {
+    const eps = modelsEndpoints || [];
+    const models = eps.flatMap((e) => e.models || []);
+    return {
+      endpoints: eps.length,
+      online: eps.filter((e) => e.status === 'online').length,
+      models: models.length,
+      active: eps.reduce((s, e) => s + (e.active_tasks || 0) + (e.active_requests || 0), 0),
+    };
+  })());
   let chatActive = $derived(
     [...chatTasks]
       .reverse()
@@ -178,6 +193,62 @@
 
   async function loadLinks() {
     try { links = await api('/links'); } catch { /* ignore */ }
+  }
+
+  async function loadModels() {
+    try { modelsEndpoints = await api('/models'); } catch { /* ignore */ }
+  }
+  function fmtCtx(n) {
+    if (!n) return '';
+    if (n >= 1048576) return (n / 1048576).toFixed(0) + 'M';
+    if (n >= 1024) return Math.round(n / 1024) + 'K';
+    return String(n);
+  }
+  function agentModelValue(a) {
+    return a.model_endpoint_id && a.model_name ? a.model_endpoint_id + '|' + a.model_name : '';
+  }
+  function modelRunning(ep, modelId) {
+    return (ep.assigned_agents || []).some((a) => a.model_name === modelId && a.status === 'working');
+  }
+  function assignedForModel(ep, modelId) {
+    return (ep.assigned_agents || []).filter((a) => a.model_name === modelId);
+  }
+  async function scanModels() {
+    modelsScanning = true;
+    try {
+      modelsEndpoints = await api('/models/scan', { method: 'POST', body: '{}' });
+      await Promise.all([loadAgents(), loadStats()]);
+    } catch (e) { alert(e.message); }
+    finally { modelsScanning = false; }
+  }
+  async function refreshModels() {
+    try {
+      modelsEndpoints = await api('/models/refresh', { method: 'POST', body: '{}' });
+      await loadAgents();
+    } catch (e) { alert(e.message); }
+  }
+  async function addModelEndpoint() {
+    if (!newModelUrl.trim()) return;
+    try {
+      await api('/models/endpoints', { method: 'POST', body: JSON.stringify({ base_url: newModelUrl.trim(), name: newModelName.trim(), api_key: newModelKey }) });
+      newModelUrl = ''; newModelName = ''; newModelKey = '';
+      await Promise.all([loadModels(), loadAgents()]);
+    } catch (e) { alert(e.message); }
+  }
+  async function deleteModelEndpoint(id) {
+    if (!confirm('移除该模型端点？')) return;
+    try {
+      await api('/models/endpoints/' + id, { method: 'DELETE' });
+      await Promise.all([loadModels(), loadAgents()]);
+    } catch (e) { alert(e.message); }
+  }
+  async function assignModel(agentId, value) {
+    const [ep, ...rest] = (value || '').split('|');
+    const model = rest.join('|');
+    try {
+      await api('/agents/' + agentId + '/model', { method: 'POST', body: JSON.stringify({ endpoint_id: ep || null, model }) });
+      await Promise.all([loadModels(), loadAgents()]);
+    } catch (e) { alert(e.message); }
   }
 
   function fmtTime(iso) {
@@ -487,7 +558,7 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
+    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
     if (tab === 'console' || tab === 'dashboard') {
       await loadTasks();
       if (tab === 'console' && selected) await openTask(selected);
@@ -502,6 +573,7 @@
       if (next === 'console' && selected) openTask(selected);
       loadLinks();
     }
+    if (next === 'models') { loadModels(); loadAgents(); }
     if (next === 'chat') loadChat();
   }
 
@@ -522,6 +594,7 @@
       loadChat();
       loadStats();
       loadSessions();
+      loadModels();
       if (tab === 'console' || tab === 'dashboard') {
         loadTasks();
         loadArtifacts();
@@ -540,6 +613,7 @@
   <div class="tabs">
     <button class:active={tab === 'chat'} onclick={() => switchTab('chat')}>对话框</button>
     <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>Dashboard</button>
+    <button class:active={tab === 'models'} onclick={() => switchTab('models')}>大模型</button>
     <button class:active={tab === 'console'} onclick={() => switchTab('console')}>
       控制台{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
     </button>
@@ -713,6 +787,114 @@
       </div>
     </div>
   </div>
+{:else if tab === 'models'}
+  <div class="console-view">
+    <div class="dash">
+      <section>
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+          <h2>大模型适配器 <span class="muted map-sub">· 局域网模型发现 / 调用状态 / 分配到 Agent</span></h2>
+          <div class="row">
+            <button onclick={scanModels} disabled={modelsScanning}>{modelsScanning ? '扫描中…' : '扫描局域网'}</button>
+            <button class="ghost" onclick={refreshModels}>刷新探测</button>
+          </div>
+        </div>
+        <div class="stats" style="margin-top:10px">
+          <div class="stat"><b>{modelSummary.endpoints}</b><span>模型端点</span></div>
+          <div class="stat"><b>{modelSummary.online}</b><span>在线</span></div>
+          <div class="stat"><b>{modelSummary.models}</b><span>现存模型</span></div>
+          <div class="stat"><b>{modelSummary.active}</b><span>正在调用</span></div>
+        </div>
+        <div class="row" style="margin-top:10px;flex-wrap:wrap">
+          <input bind:value={newModelUrl} placeholder="http://host:port" style="flex:1;min-width:200px" />
+          <input bind:value={newModelName} placeholder="名称（可选）" style="width:140px" />
+          <input bind:value={newModelKey} type="password" placeholder="API Key（可选）" style="width:150px" />
+          <button class="ghost" onclick={addModelEndpoint}>添加端点</button>
+        </div>
+        <div class="muted" style="font-size:11px;margin-top:6px">扫描范围：本机局域网 /24 + 环境变量 MODEL_SCAN_HOSTS（Tailscale/指定主机）；端口列表来自 MODEL_SCAN_PORTS。</div>
+      </section>
+
+      <section>
+        <h2>Agent 模型分配</h2>
+        <div class="model-assign-list">
+          {#each agents as a (a.id)}
+            <div class="model-assign-row">
+              <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
+              <div class="model-assign-info">
+                <b>{a.id}</b> <span class="muted">{a.name} · {a.kind}</span>
+                <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
+                {#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'}
+                  <span class="muted" style="font-size:10px">· 记录用（外部 harness 自管模型）</span>
+                {/if}
+              </div>
+              <select class="model-select" value={agentModelValue(a)} onchange={(e) => assignModel(a.id, e.currentTarget.value)} title="分配大模型">
+                <option value="">默认（不注入）</option>
+                {#each modelsEndpoints as ep (ep.id)}
+                  <optgroup label={(ep.name || ep.base_url) + (ep.status === 'online' ? '' : ' (离线)')}>
+                    {#each ep.models || [] as m (m.id)}
+                      <option value={ep.id + '|' + m.id}>{m.id}{m.context_length ? ' · ' + fmtCtx(m.context_length) : ''}</option>
+                    {/each}
+                  </optgroup>
+                {/each}
+              </select>
+              {#if a.model_endpoint_id}
+                <button class="ghost mini" onclick={() => assignModel(a.id, '')} title="清除分配">清除</button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+        <div class="muted" style="font-size:11px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；echo 无模型；hermes / herdr 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
+      </section>
+
+      <section>
+        <h2>局域网模型（现存 / 正在调用）</h2>
+        {#if modelsEndpoints.length === 0}
+          <span class="muted">还没有发现模型。点「扫描局域网」或手动添加端点。</span>
+        {:else}
+          {#each modelsEndpoints as ep (ep.id)}
+            <div class="model-card" class:offline={ep.status !== 'online'}>
+              <div class="model-card-head">
+                <div>
+                  <b>{ep.name || ep.base_url}</b>
+                  <span class="pill {ep.status === 'online' ? 'status-idle' : 'status-error'}">{ep.status}</span>
+                  {#if ep.latency_ms}<span class="muted">{ep.latency_ms} ms</span>{/if}
+                  <span class="pill">{ep.source}</span>
+                  <span class="muted" style="font-size:11px">{ep.base_url}</span>
+                </div>
+                <button class="ghost mini" onclick={() => deleteModelEndpoint(ep.id)}>移除</button>
+              </div>
+              <div class="model-card-meta">
+                <span class:ok={ep.active_tasks > 0} class:bad={ep.status !== 'online'}>
+                  内核正在调用 {ep.active_tasks || 0} 个任务
+                </span>
+                {#if ep.active_requests > 0}<span class="ok">· 服务端活跃请求 {ep.active_requests}</span>{/if}
+                {#if (ep.assigned_agents || []).length}
+                  <span class="muted">· 已分配: {ep.assigned_agents.map((x) => x.id + (x.status === 'working' ? ' ⚡' : '')).join('、')}</span>
+                {/if}
+              </div>
+              {#if ep.models && ep.models.length}
+                <div class="model-list">
+                  {#each ep.models as m (m.id)}
+                    <div class="model-row">
+                      <b>{m.id}</b>
+                      {#if m.context_length}<span class="muted">ctx {fmtCtx(m.context_length)}</span>{/if}
+                      {#if m.display_name}<span class="muted">{m.display_name}</span>{/if}
+                      {#if modelRunning(ep, m.id)}<span class="pill status-working">正在调用</span>{/if}
+                      {#each assignedForModel(ep, m.id) as ag (ag.id)}
+                        <span class="pill">{ag.id}{ag.status === 'working' ? ' ⚡' : ''}</span>
+                      {/each}
+                    </div>
+                  {/each}
+                </div>
+              {:else}
+                <span class="muted">该端点未返回模型列表</span>
+              {/if}
+              {#if ep.last_error}<div class="muted" style="font-size:11px">{ep.last_error}</div>{/if}
+            </div>
+          {/each}
+        {/if}
+      </section>
+    </div>
+  </div>
 {:else}
   <div class="console-view">
     <section class="map-card">
@@ -782,6 +964,7 @@
                 <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
               </div>
               {#if a.workspace}<div class="node-ws muted" title={a.workspace}>{a.workspace.split('/').pop() || a.workspace}</div>{/if}
+              {#if a.model_name}<div class="node-ws muted" title={'已分配模型: ' + a.model_name}>模型 {a.model_name}</div>{/if}
               <div class="agent-actions">
                 <button class="mini" onclick={(e) => { e.stopPropagation(); dispatchTo(a); }}>派任务</button>
               </div>

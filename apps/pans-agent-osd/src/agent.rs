@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::events::{append_event, complete_task, set_task_status};
 use crate::herdr;
+use crate::models;
 use crate::scheduler;
 use crate::state::AppState;
 
@@ -22,13 +23,24 @@ pub async fn start_task(
     prompt: &str,
     session_id: Option<&str>,
 ) -> anyhow::Result<Option<String>> {
-    let row: Option<(String, Value)> = sqlx::query_as(
-        "SELECT kind, config FROM pans_agent_profiles WHERE id = $1",
+    let row: Option<(
+        String,
+        Value,
+        Option<Uuid>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<Value>,
+    )> = sqlx::query_as(
+        "SELECT p.kind, p.config, p.model_endpoint_id, p.model_name, e.base_url, e.api_key, e.models \
+         FROM pans_agent_profiles p LEFT JOIN pans_model_endpoints e ON e.id = p.model_endpoint_id \
+         WHERE p.id = $1",
     )
     .bind(agent_id)
     .fetch_optional(&state.pool)
     .await?;
-    let (kind, config) = row.ok_or_else(|| anyhow!("unknown agent: {agent_id}"))?;
+    let (kind, config, model_ep, model_name, base_url, api_key, ep_models) =
+        row.ok_or_else(|| anyhow!("unknown agent: {agent_id}"))?;
     scheduler::set_agent_runtime(&state.pool, agent_id, "working", Some(task_id)).await;
     match kind.as_str() {
         "echo" | "native" => {
@@ -47,7 +59,25 @@ pub async fn start_task(
             Ok(Some(run_id))
         }
         "pi" => {
-            start_pi(state, task_id, prompt, session_id).await?;
+            let mut override_model = None;
+            let mname = model_name.trim();
+            if !mname.is_empty() {
+                if let (Some(ep_id), Some(base)) = (model_ep, base_url.as_deref()) {
+                    let ctx = ep_models
+                        .as_ref()
+                        .and_then(|m| models::model_context_length(m, mname));
+                    let provider = prepare_pi_provider(
+                        &state.cfg.pi_agent_dir,
+                        ep_id,
+                        base,
+                        api_key.as_deref().unwrap_or(""),
+                        mname,
+                        ctx,
+                    )?;
+                    override_model = Some((provider, mname.to_string()));
+                }
+            }
+            start_pi(state, task_id, prompt, session_id, override_model).await?;
             Ok(None)
         }
         "herdr" => {
@@ -708,25 +738,88 @@ fn abs_dir(p: &str) -> anyhow::Result<PathBuf> {
     Ok(abs)
 }
 
+/// Write/update a PanS provider entry in the Pi agent's models.json so Pi can
+/// use a LAN-discovered OpenAI-compatible endpoint for this task.
+fn prepare_pi_provider(
+    agent_dir: &str,
+    endpoint_id: Uuid,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    context_length: Option<i64>,
+) -> anyhow::Result<String> {
+    let dir = abs_dir(agent_dir)?;
+    let path = dir.join("models.json");
+    let mut root: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({ "$schema": "https://pi.dev/schemas/models.schema.json", "providers": {} }));
+    if !root.is_object() {
+        root = json!({ "providers": {} });
+    }
+    let short = endpoint_id.simple().to_string();
+    let provider_id = format!("pans-{}", &short[..8]);
+    let mut base = base_url.trim_end_matches('/').to_string();
+    if !base.ends_with("/v1") {
+        base.push_str("/v1");
+    }
+    let api_key_val = if api_key.trim().is_empty() {
+        "none".to_string()
+    } else {
+        api_key.trim().to_string()
+    };
+    let ctx = context_length.unwrap_or(131072).clamp(8192, 2_000_000);
+    let provider = json!({
+        "api": "openai-completions",
+        "apiKey": api_key_val,
+        "baseUrl": base,
+        "models": [{
+            "id": model,
+            "name": format!("{model} · {provider_id}"),
+            "reasoning": true,
+            "input": ["text"],
+            "contextWindow": ctx,
+            "maxTokens": 32768,
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+        }]
+    });
+    let obj = root.as_object_mut().unwrap();
+    let providers = obj
+        .entry("providers")
+        .or_insert_with(|| json!({}));
+    if !providers.is_object() {
+        *providers = json!({});
+    }
+    providers.as_object_mut().unwrap().insert(provider_id.clone(), provider);
+    let tmp = dir.join("models.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&root)? + "\n")?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(provider_id)
+}
+
 async fn start_pi(
     state: &AppState,
     task_id: Uuid,
     prompt: &str,
     session_id: Option<&str>,
+    model_override: Option<(String, String)>,
 ) -> anyhow::Result<()> {
     let workspace = abs_dir(&state.cfg.workspace_dir)?;
     let agent_dir = abs_dir(&state.cfg.pi_agent_dir)?;
     let session_dir = abs_dir(&state.cfg.pi_session_dir)?;
 
+    let (provider, model) = model_override.unwrap_or_else(|| {
+        (state.cfg.pi_provider.clone(), state.cfg.pi_model.clone())
+    });
     let mut cmd = Command::new(&state.cfg.pi_bin);
     cmd.arg("--mode")
         .arg("rpc")
         .arg("--agent-dir")
         .arg(&agent_dir)
         .arg("--provider")
-        .arg(&state.cfg.pi_provider)
+        .arg(&provider)
         .arg("--model")
-        .arg(&state.cfg.pi_model)
+        .arg(&model)
         // NOTE: do NOT pass --no-extensions: it also removes MCP tools.
         .args(["--no-builtin-tools", "--no-skills", "--no-context-files", "--offline"])
         .current_dir(&workspace)
@@ -762,7 +855,7 @@ async fn start_pi(
         task_id,
         "run.started",
         "kernel",
-        json!({"agent": "pi", "pid": pid}),
+        json!({"agent": "pi", "pid": pid, "provider": provider, "model": model}),
     )
     .await?;
 

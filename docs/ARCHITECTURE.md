@@ -75,7 +75,7 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 
 ## 4. 数据模型（PostgreSQL）
 
-`pans_agent_profiles`（运行态：`status` idle/working/blocked/error、`current_task_id`、`last_heartbeat`、`workspace`、`session_key`）· `pans_tasks`（含 `session_id`、`run_id`、`idempotency_key` 唯一，以及串联字段 `parent_task_id`、`chain_depth`、`source_link_id`）· `pans_task_events`（追加写，`(task_id, seq)` 唯一）· `pans_tool_calls` · `pans_approval_requests`（`external_id` 部分唯一索引去重）· `pans_memories`（`embedding vector` 无固定维度，另记 `embedding_model/dim/profile`）· `pans_artifacts` · `pans_resource_usage` · `pans_agent_links`（有向连线：`from_agent → to_agent`，`(from_agent, to_agent)` 唯一，`ON DELETE CASCADE`）。
+`pans_agent_profiles`（运行态：`status` idle/working/blocked/error、`current_task_id`、`last_heartbeat`、`workspace`、`session_key`、模型分配 `model_endpoint_id`/`model_name`）· `pans_tasks`（含 `session_id`、`run_id`、`idempotency_key` 唯一，以及串联字段 `parent_task_id`、`chain_depth`、`source_link_id`）· `pans_task_events`（追加写，`(task_id, seq)` 唯一）· `pans_tool_calls` · `pans_approval_requests`（`external_id` 部分唯一索引去重）· `pans_memories`（`embedding vector` 无固定维度，另记 `embedding_model/dim/profile`）· `pans_artifacts` · `pans_resource_usage` · `pans_agent_links`（有向连线：`from_agent → to_agent`，`(from_agent, to_agent)` 唯一，`ON DELETE CASCADE`）· `pans_model_endpoints`（LLM 端点：`base_url` 唯一、`api_key`、`protocol`、`source` manual/scan、`status`、`latency_ms`、`models jsonb`、`active_requests`、`last_seen`、`last_error`；`ON DELETE` 时 Agent 的 `model_endpoint_id` 置 NULL）。
 
 原则：**PG 存原始记录，向量是派生索引**；`pans_memories.embedding` 可随时重建。pgvector 索引暂未建（精确扫描），规模增大再加 HNSW。开启 embedding 前写入的旧记忆在启动时自动补建向量（`embedding IS NULL` 的后台回填）。
 
@@ -125,6 +125,14 @@ herdr 适配器细节：派发前检查目标 `herdr` agent 必须 `idle/done`�
 - 写入：`memory_write` / `POST /pans/api/memories` → `embed_text`（OpenAI 兼容 `/v1/embeddings`）→ 存 `embedding vector` + 元数据；无 embedding 服务时存 NULL。
 - 检索：`memory_search` / `GET /pans/api/memories/search` → 有 embedding 时 `ORDER BY embedding <=> query LIMIT 20`（返回 `similarity`），否则 `to_tsvector/websearch_to_tsquery`，再否则 `ILIKE`。
 - Embedding 服务：`deploy/embed-server.py` + `deploy/pans-agent-embed.service`，模型 `Qwen/Qwen3-Embedding-0.6B-Q`（1024 维 int8，CPU/ONNX，RSS ~1.46GB）。FastEmbed 0.10 不支持 `BAAI/bge-m3`；Spark 上 HF 走 `HF_ENDPOINT=https://hf-mirror.com`。
+
+### 7.1 大模型适配器（局域网模型发现与分配）
+
+- **数据表**：`pans_model_endpoints`（`id, name, base_url UNIQUE, api_key, protocol, source manual|scan, status, latency_ms, models jsonb, active_requests, last_seen, last_error, created_at, updated_at`）；`pans_agent_profiles.model_endpoint_id / model_name`（`ON DELETE SET NULL`）。API 永远不返回 `api_key`。
+- **发现（`models.rs`）**：`POST /pans/api/models/scan` 扫描 `MODEL_SCAN_SUBNETS`（未设置时从本机 `ifconfig`/`ip` 取 RFC1918 网段按 /24）与 `MODEL_SCAN_HOSTS`（如 Tailscale 对端）上的 `MODEL_SCAN_PORTS`（默认 3425,8000,8081,8082,11434,64187 等）；先直接探测额外主机避免被局域网并发 TCP 扫描饿死，再用信号量并发 TCP 探测（280ms 超时）后对开放端口探测：① `GET {base}/v1/models`（OpenAI 兼容，解析 id/context_length/max_model_len 等）② 失败时回退 Ollama `/api/tags`；③ 活跃请求：Prometheus `/metrics` 聚合 `num_running_reqs`/`num_requests_running`/`requests_processing`/`request_running`，否则 llama.cpp `/slots` 统计 `is_processing`。`POST /models/refresh` 重探所有已保存端点；`POST/DELETE /models/endpoints` 手动增删并立即探测。
+- **“正在调用”与分配**：`GET /pans/api/models` 每个端点返回 `models`、`active_requests`（服务端指标）、`active_tasks`（内核里 `status in active` 且 Agent 分配到该端点的任务数）以及 `assigned_agents`（id/status/model_name）。`POST /pans/api/agents/{id}/model {endpoint_id, model}` 校验模型在该端点的 `models` 列表中后写入分配；`endpoint_id=null` 清除。
+- **应用**：`pi` 适配器在任务启动时读取 Agent 的分配：若是已发现端点，写入 `pi-agent/models.json` 的 `pans-<endpoint前8位>` provider（`api=openai-completions`、`baseUrl` 自动补 `/v1`、`apiKey` 空则 `none`、`contextWindow` 取端点 context_length 默认 131072、`maxTokens=32768`），并以 `--provider/--model` 启动 Pi；事件 `run.started` 记录 provider/model。`hermes`/`herdr` 的模型由各自 harness 配置管理，内核只记录分配用于统计与后续编排；`echo` 无模型。
+- **前端（大模型 tab）**：顶部 4 个标签 `对话框 / Dashboard / 大模型 / 控制台`；大模型页含统计卡（端点数/在线/现存模型/正在调用）、扫描/刷新按钮、手动添加端点、Agent 模型分配行（每个 Agent 一个下拉框 + 清除）、端点卡片（状态/延迟/来源/正在调用任务数/服务端活跃请求/已分配 Agent，模型行显示 ctx、`正在调用` 胶囊和分配 Agent 胶囊）。
 
 ## 8. 部署与配置
 

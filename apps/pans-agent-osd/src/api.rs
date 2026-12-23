@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::agent;
 use crate::events::{append_event, complete_task};
 use crate::mcp;
+use crate::models;
 use crate::state::{ApiError, ApiResult, AppState};
 
 pub async fn api_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
@@ -57,7 +58,7 @@ pub async fn health(State(state): State<AppState>) -> Response {
 pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
-         (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key FROM pans_agent_profiles ORDER BY id) t",
+         (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name FROM pans_agent_profiles ORDER BY id) t",
     )
     .fetch_one(&state.pool)
     .await?;
@@ -289,7 +290,7 @@ pub async fn register_agent(
     .execute(&state.pool)
     .await?;
     let row: Option<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key FROM pans_agent_profiles WHERE id = $1) t",
+        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name FROM pans_agent_profiles WHERE id = $1) t",
     )
     .bind(&id)
     .fetch_optional(&state.pool)
@@ -332,7 +333,7 @@ pub async fn update_agent(
         return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "agent not found"}))).into_response());
     }
     let row: Option<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key FROM pans_agent_profiles WHERE id = $1) t",
+        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name FROM pans_agent_profiles WHERE id = $1) t",
     )
     .bind(&id)
     .fetch_optional(&state.pool)
@@ -340,6 +341,56 @@ pub async fn update_agent(
     Ok(Json(row.unwrap_or_else(|| json!({"id": id}))).into_response())
 }
 
+
+
+pub async fn list_models(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(models::list_models(&state).await?))
+}
+
+pub async fn scan_models(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    models::scan(&state, &body).await?;
+    Ok(Json(models::list_models(&state).await?))
+}
+
+pub async fn refresh_models(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    models::refresh_all(&state).await?;
+    Ok(Json(models::list_models(&state).await?))
+}
+
+pub async fn add_model_endpoint(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    match models::add_endpoint(&state, &body).await? {
+        Ok(v) => Ok((StatusCode::CREATED, Json(v)).into_response()),
+        Err(e) => Ok(client_error(e)),
+    }
+}
+
+pub async fn delete_model_endpoint(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Response> {
+    if models::delete_endpoint(&state, id).await? {
+        Ok(Json(json!({"deleted": id})).into_response())
+    } else {
+        Ok((StatusCode::NOT_FOUND, Json(json!({"error": "endpoint not found"}))).into_response())
+    }
+}
+
+pub async fn assign_agent_model(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    match models::assign_model(&state, &id, &body).await? {
+        Ok(v) => Ok(Json(v).into_response()),
+        Err(e) => Ok(client_error(e)),
+    }
+}
 
 pub async fn list_sessions(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let rows: Value = sqlx::query_scalar(

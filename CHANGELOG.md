@@ -26,6 +26,14 @@ this project adheres to [Semantic Versioning](https://semver.org/).
   (`agent prompt`), poll `agent get`, read output (`agent read`), cancel with `ctrl+c`, mirror blocked
   prompts into the kernel approval center (approve → `enter`, deny → `esc`); Mac fleet registered as
   `herdr-pi` / `herdr-codex` / `herdr-claude`. Env: `HERDR_BIN`.
+- **Model adapter (大模型 tab)**: LAN scan for OpenAI-compatible `/v1/models` / Ollama model servers
+  (`POST /pans/api/models/scan`, local `/24` + `MODEL_SCAN_HOSTS` + `MODEL_SCAN_PORTS`), registry in
+  `pans_model_endpoints` with online/offline status, latency, model ids + context length,
+  server-reported active requests (`/metrics`, `/slots`) and active kernel task counts; manual
+  endpoint add/remove and refresh; assign any known model to any agent
+  (`POST /pans/api/agents/{id}/model`). `pi` agents get the model injected per task via a generated
+  `pans-<endpoint>` provider in `pi-agent/models.json` (`--provider/--model`); `hermes`/`herdr`
+  assignments are recorded for orchestration/stats.
 - **Agent runtime state**: `status` (idle/working/blocked/error), `current_task_id`, `last_heartbeat`,
   `workspace`, `session_key`; live status pills on map/Dashboard/Agent Manager, animated map edges
   (flowing blue when upstream is working, amber when blocked).

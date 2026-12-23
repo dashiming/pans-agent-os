@@ -152,3 +152,17 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .agent-node.connecting { border-color: #4bb7ff; box-shadow: 0 0 0 2px rgba(75, 183, 255, .4), 0 10px 26px rgba(0,0,0,.45); }
 .edge-preview { stroke: #4bb7ff; stroke-width: 2; stroke-dasharray: 7 5; fill: none; pointer-events: none; animation: edgeflow .9s linear infinite; opacity: .95; }
 .agent-map.wiring { cursor: crosshair; }
+
+/* model adapter tab */
+.model-assign-list { display: flex; flex-direction: column; gap: 6px; }
+.model-assign-row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border: 1px solid #1c2733; border-radius: 9px; background: #0d141c; flex-wrap: wrap; }
+.model-assign-info { flex: 1; min-width: 180px; font-size: 12px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.model-select { max-width: 360px; font-size: 12px; padding: 5px 8px; height: 30px; }
+.model-card { border: 1px solid #1c2733; border-radius: 10px; background: #0d141c; padding: 10px 12px; margin-bottom: 10px; }
+.model-card.offline { opacity: .65; }
+.model-card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; flex-wrap: wrap; }
+.model-card-head > div { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.model-card-meta { font-size: 11px; margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.model-list { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+.model-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; padding: 5px 8px; background: #101720; border-radius: 7px; }
+.model-row b { font-family: ui-monospace, Menlo, monospace; }
