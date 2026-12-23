@@ -306,3 +306,6 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .bubble.md a { color: #58a6ff; text-decoration: none; }
 .bubble.md a:hover { text-decoration: underline; }
 .bubble.md hr { border: 0; border-top: 1px solid #30363d; margin: 7px 0; }
+
+.conv-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: #30363d; margin-right: 2px; }
+.conv-dot.active { background: #3fb950; box-shadow: 0 0 6px #3fb95088; }

@@ -1059,6 +1059,7 @@
                       <span class="conv-title">新对话</span>
                       <span class="conv-meta"><span class="muted">待开始</span></span>
                     </button>
+                    <span class="conv-dot active" title="当前新对话"></span>
                     <button class="conv-del" onclick={(e) => { e.stopPropagation(); dismissNewConversation(g.agent.id); }} title="删除新对话">×</button>
                   </div>
                 {/if}
@@ -1068,6 +1069,7 @@
                       <span class="conv-title">{sessionTitle(s)}</span>
                       <span class="conv-meta"><span class="pill mini-pill">{s.task_count}</span><span class="muted">{fmtTime(s.last_activity)}</span></span>
                     </button>
+                    <span class="conv-dot" class:active={s.session_id === sessionId} title={s.session_id === sessionId ? '当前对话' : '对话'}></span>
                     <button class="conv-del" onclick={(e) => { e.stopPropagation(); deleteConversation(s); }} title="删除对话">×</button>
                   </div>
                 {/each}
