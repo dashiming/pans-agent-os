@@ -57,7 +57,7 @@ pub async fn health(State(state): State<AppState>) -> Response {
 pub async fn list_agents(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
-         (SELECT id, name, kind, enabled, config, created_at FROM agent_profiles ORDER BY id) t",
+         (SELECT id, name, kind, enabled, config, created_at FROM pans_agent_profiles ORDER BY id) t",
     )
     .fetch_one(&state.pool)
     .await?;
@@ -68,7 +68,7 @@ async fn task_json(state: &AppState, id: Uuid) -> ApiResult<Option<Value>> {
     let row: Option<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(t) FROM \
          (SELECT id, agent_id, prompt, status, run_id, session_id, result, error, created_at, updated_at, finished_at \
-          FROM tasks WHERE id = $1) t",
+          FROM pans_tasks WHERE id = $1) t",
     )
     .bind(id)
     .fetch_optional(&state.pool)
@@ -114,7 +114,7 @@ pub async fn create_task(
 
     if let Some(key) = &idem {
         let existing: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM tasks WHERE idempotency_key = $1")
+            sqlx::query_scalar("SELECT id FROM pans_tasks WHERE idempotency_key = $1")
                 .bind(key)
                 .fetch_optional(&state.pool)
                 .await?;
@@ -125,7 +125,7 @@ pub async fn create_task(
         }
     }
 
-    let enabled: Option<bool> = sqlx::query_scalar("SELECT enabled FROM agent_profiles WHERE id = $1")
+    let enabled: Option<bool> = sqlx::query_scalar("SELECT enabled FROM pans_agent_profiles WHERE id = $1")
         .bind(&agent_id)
         .fetch_optional(&state.pool)
         .await?;
@@ -136,7 +136,7 @@ pub async fn create_task(
     }
 
     let active: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM tasks \
+        "SELECT count(*) FROM pans_tasks \
          WHERE status IN ('queued','running','waiting_approval','cancelling') AND finished_at IS NULL",
     )
     .fetch_one(&state.pool)
@@ -154,7 +154,7 @@ pub async fn create_task(
 
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO tasks (id, agent_id, prompt, session_id, status, idempotency_key) VALUES ($1,$2,$3,$4,'queued',$5)",
+        "INSERT INTO pans_tasks (id, agent_id, prompt, session_id, status, idempotency_key) VALUES ($1,$2,$3,$4,'queued',$5)",
     )
     .bind(id)
     .bind(&agent_id)
@@ -239,7 +239,7 @@ pub async fn register_agent(
     let config = body.get("config").cloned().unwrap_or_else(|| json!({}));
     let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
     sqlx::query(
-        "INSERT INTO agent_profiles (id, name, kind, config, enabled) VALUES ($1,$2,$3,$4,$5) \
+        "INSERT INTO pans_agent_profiles (id, name, kind, config, enabled) VALUES ($1,$2,$3,$4,$5) \
          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, \
          config = EXCLUDED.config, enabled = EXCLUDED.enabled",
     )
@@ -251,7 +251,7 @@ pub async fn register_agent(
     .execute(&state.pool)
     .await?;
     let row: Option<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at FROM agent_profiles WHERE id = $1) t",
+        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at FROM pans_agent_profiles WHERE id = $1) t",
     )
     .bind(&id)
     .fetch_optional(&state.pool)
@@ -271,7 +271,7 @@ pub async fn update_agent(
         return Ok(client_error("nothing to update (enabled/name/config)"));
     }
     let updated = sqlx::query(
-        "UPDATE agent_profiles SET \
+        "UPDATE pans_agent_profiles SET \
            enabled = COALESCE($2, enabled), \
            name = COALESCE($3, name), \
            config = COALESCE($4, config) \
@@ -288,7 +288,7 @@ pub async fn update_agent(
         return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "agent not found"}))).into_response());
     }
     let row: Option<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at FROM agent_profiles WHERE id = $1) t",
+        "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at FROM pans_agent_profiles WHERE id = $1) t",
     )
     .bind(&id)
     .fetch_optional(&state.pool)
@@ -313,7 +313,7 @@ pub async fn list_tasks(
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
          (SELECT id, agent_id, prompt, status, run_id, session_id, result, error, created_at, updated_at, finished_at \
-          FROM tasks WHERE ($2 = '' OR session_id = $2) ORDER BY created_at DESC LIMIT $1) t",
+          FROM pans_tasks WHERE ($2 = '' OR session_id = $2) ORDER BY created_at DESC LIMIT $1) t",
     )
     .bind(limit)
     .bind(&session)
@@ -340,7 +340,7 @@ pub async fn task_events(
     let after = q.get("after").and_then(|v| v.as_i64()).unwrap_or(0);
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
-         (SELECT seq, ts, actor, kind, payload FROM task_events \
+         (SELECT seq, ts, actor, kind, payload FROM pans_task_events \
           WHERE task_id = $1 AND seq > $2 ORDER BY seq) t",
     )
     .bind(id)
@@ -355,7 +355,7 @@ pub async fn cancel_task(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
     let row: Option<(String, Option<String>, String)> =
-        sqlx::query_as("SELECT status, run_id, agent_id FROM tasks WHERE id = $1")
+        sqlx::query_as("SELECT status, run_id, agent_id FROM pans_tasks WHERE id = $1")
             .bind(id)
             .fetch_optional(&state.pool)
             .await?;
@@ -376,7 +376,7 @@ pub async fn cancel_task(
                     .send()
                     .await;
             }
-            sqlx::query("UPDATE tasks SET status='cancelling', updated_at=now() WHERE id=$1")
+            sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")
                 .bind(id)
                 .execute(&state.pool)
                 .await?;
@@ -386,7 +386,7 @@ pub async fn cancel_task(
     } else if agent_id == "pi" {
         if run_id.is_some() {
             // The pi watcher polls task status, sends {"type":"abort"} and completes the task.
-            sqlx::query("UPDATE tasks SET status='cancelling', updated_at=now() WHERE id=$1")
+            sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")
                 .bind(id)
                 .execute(&state.pool)
                 .await?;
@@ -412,7 +412,7 @@ pub async fn list_approvals(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
          (SELECT id, task_id, tool_call_id, kind, status, external_id, payload, decided_by, decided_at, \
                  expires_at, created_at \
-          FROM approval_requests WHERE ($1 = 'all' OR status = $1) ORDER BY created_at DESC LIMIT 200) t",
+          FROM pans_approval_requests WHERE ($1 = 'all' OR status = $1) ORDER BY created_at DESC LIMIT 200) t",
     )
     .bind(status)
     .fetch_one(&state.pool)
@@ -442,7 +442,7 @@ pub async fn decide_approval(
         .to_string();
 
     let row: Option<(String, String, Option<Uuid>, Option<String>, Value)> = sqlx::query_as(
-        "SELECT kind, status, tool_call_id, external_id, payload FROM approval_requests WHERE id = $1",
+        "SELECT kind, status, tool_call_id, external_id, payload FROM pans_approval_requests WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&state.pool)
@@ -519,7 +519,7 @@ pub async fn decide_approval(
 
     let new_status = if approved { "approved" } else { "denied" };
     sqlx::query(
-        "UPDATE approval_requests SET status=$2, decided_by=$3, decided_at=now() WHERE id=$1",
+        "UPDATE pans_approval_requests SET status=$2, decided_by=$3, decided_at=now() WHERE id=$1",
     )
     .bind(id)
     .bind(new_status)
@@ -570,7 +570,7 @@ pub(crate) async fn insert_memory(
                 vec.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
             );
             sqlx::query(
-                "INSERT INTO memories (id, content, memory_type, metadata, embedding, embedding_model, embedding_dim, embedding_profile_id) \
+                "INSERT INTO pans_memories (id, content, memory_type, metadata, embedding, embedding_model, embedding_dim, embedding_profile_id) \
                  VALUES ($1,$2,$3,$4,$5::vector,$6,$7,'default')",
             )
             .bind(id)
@@ -585,7 +585,7 @@ pub(crate) async fn insert_memory(
         }
         None => {
             sqlx::query(
-                "INSERT INTO memories (id, content, memory_type, metadata) VALUES ($1,$2,$3,$4)",
+                "INSERT INTO pans_memories (id, content, memory_type, metadata) VALUES ($1,$2,$3,$4)",
             )
             .bind(id)
             .bind(content)
@@ -654,7 +654,7 @@ pub(crate) async fn search_memories_value(state: &AppState, query: &str) -> ApiR
             "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
                 SELECT id, content, memory_type, metadata, created_at, \
                        1 - (embedding <=> $1::vector) AS similarity \
-                FROM memories WHERE embedding IS NOT NULL \
+                FROM pans_memories WHERE embedding IS NOT NULL \
                 ORDER BY embedding <=> $1::vector LIMIT $2) t",
         )
         .bind(&vec_lit)
@@ -670,7 +670,7 @@ pub(crate) async fn search_memories_value(state: &AppState, query: &str) -> ApiR
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
             SELECT id, content, memory_type, metadata, created_at, \
                    ts_rank(to_tsvector('simple', content), websearch_to_tsquery('simple', $1)) AS rank \
-            FROM memories \
+            FROM pans_memories \
             WHERE to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $1) \
             ORDER BY rank DESC LIMIT $2) t",
     )
@@ -685,7 +685,7 @@ pub(crate) async fn search_memories_value(state: &AppState, query: &str) -> ApiR
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
             SELECT id, content, memory_type, metadata, created_at \
-            FROM memories WHERE content ILIKE $1 ESCAPE '\\' ORDER BY created_at DESC LIMIT $2) t",
+            FROM pans_memories WHERE content ILIKE $1 ESCAPE '\\' ORDER BY created_at DESC LIMIT $2) t",
     )
     .bind(&like)
     .bind(limit)
@@ -697,7 +697,7 @@ pub(crate) async fn search_memories_value(state: &AppState, query: &str) -> ApiR
 pub async fn list_artifacts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
-         (SELECT id, task_id, path, sha256, size, mime, created_at FROM artifacts ORDER BY created_at DESC LIMIT 200) t",
+         (SELECT id, task_id, path, sha256, size, mime, created_at FROM pans_artifacts ORDER BY created_at DESC LIMIT 200) t",
     )
     .fetch_one(&state.pool)
     .await?;
@@ -707,21 +707,21 @@ pub async fn list_artifacts(State(state): State<AppState>) -> ApiResult<Json<Val
 pub async fn stats(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let tasks_by_status: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_object_agg(t.status, t.c), '{}'::jsonb) FROM \
-         (SELECT status, count(*) AS c FROM tasks GROUP BY status) t",
+         (SELECT status, count(*) AS c FROM pans_tasks GROUP BY status) t",
     )
     .fetch_one(&state.pool)
     .await?;
     let pending_approvals: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM approval_requests WHERE status = 'pending'")
+        sqlx::query_scalar("SELECT count(*) FROM pans_approval_requests WHERE status = 'pending'")
             .fetch_one(&state.pool)
             .await?;
-    let memories: i64 = sqlx::query_scalar("SELECT count(*) FROM memories")
+    let memories: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_memories")
         .fetch_one(&state.pool)
         .await?;
-    let tool_calls: i64 = sqlx::query_scalar("SELECT count(*) FROM tool_calls")
+    let tool_calls: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_tool_calls")
         .fetch_one(&state.pool)
         .await?;
-    let artifacts: i64 = sqlx::query_scalar("SELECT count(*) FROM artifacts")
+    let artifacts: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_artifacts")
         .fetch_one(&state.pool)
         .await?;
     Ok(Json(json!({
@@ -771,7 +771,7 @@ pub async fn mcp_handler(
             json!({
                 "protocolVersion": protocol,
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "agent-os-kernel", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "pans-agent-os", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Kernel-managed tools. workspace_write requires human approval; shell_exec is denied."
             })
         }

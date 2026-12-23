@@ -3,11 +3,11 @@ import httpx2
 from mcp.client.streamable_http import streamable_http_client
 from mcp.client.session import ClientSession
 
-URL = "http://127.0.0.1:8790/mcp"
+URL = "http://127.0.0.1:8790/pans/mcp"
 
 
 async def main():
-    http_client = httpx2.AsyncClient(headers={"Authorization": "Bearer dev-mcp-token"}, timeout=30)
+    http_client = httpx2.AsyncClient(headers={"Authorization": "Bearer pans-dev-mcp-token"}, timeout=30)
     async with streamable_http_client(URL, http_client=http_client) as (read, write):
         async with ClientSession(read, write) as session:
             init = await session.initialize()

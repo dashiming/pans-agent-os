@@ -12,20 +12,20 @@ approvals, memory, and audit; agents run as untrusted executors behind one adapt
 ### Added
 
 - **Kernel (`pans-agent-osd`)** — Rust (Axum + Tokio + SQLx) single process with PostgreSQL 17 + pgvector.
-  - Task lifecycle: create / list / inspect / cancel, append-only `task_events` with per-task `seq`,
+  - Task lifecycle: create / list / inspect / cancel, append-only `pans_task_events` with per-task `seq`,
     crash recovery marks in-flight tasks `interrupted` without replaying side effects.
-  - REST API with Bearer auth: `/api/agents`, `/api/tasks`, `/api/tasks/{id}/events`, `/api/tasks/{id}/cancel`,
-    `/api/approvals`, `/api/approvals/{id}/decide`, `/api/memories`, `/api/memories/search`, `/api/artifacts`, `/api/stats`.
-  - Agent management: register (`POST /api/agents`) and enable/disable (`PATCH /api/agents/{id}`).
+  - REST API with Bearer auth: `/pans/api/agents`, `/pans/api/tasks`, `/pans/api/tasks/{id}/events`, `/pans/api/tasks/{id}/cancel`,
+    `/pans/api/approvals`, `/pans/api/approvals/{id}/decide`, `/pans/api/memories`, `/pans/api/memories/search`, `/pans/api/artifacts`, `/pans/api/stats`.
+  - Agent management: register (`POST /pans/api/agents`) and enable/disable (`PATCH /pans/api/agents/{id}`).
   - Resource controls: `MAX_ACTIVE_TASKS` (429 above cap), `TASK_TIMEOUT_SECS` (wall-clock timeout),
-    `MAX_TOOL_CALLS_PER_TASK`; usage recorded in `resource_usage`.
-- **MCP tool gateway** (`POST /mcp`, JSON-RPC, Bearer token) — 10 tools:
+    `MAX_TOOL_CALLS_PER_TASK`; usage recorded in `pans_resource_usage`.
+- **MCP tool gateway** (`POST /pans/mcp`, JSON-RPC, Bearer token) — 10 tools:
   - `workspace_list` / `workspace_read` / `workspace_search` (allow, `WORKSPACE_DIR` sandbox)
   - `workspace_write` (requires human approval; executes after approval, records sha256 artifact)
   - `code_list` / `code_read` / `code_search` (read-only repo view behind a top-level allowlist + blocked components)
   - `memory_search` / `memory_write` (pgvector cosine, fallback FTS + ILIKE)
   - `shell_exec` (denied by policy)
-  - Every call is audited in `tool_calls` + `task_events`.
+  - Every call is audited in `pans_tool_calls` + `pans_task_events`.
 - **Agent adapters**
   - `echo` — native test agent.
   - `hermes` — HTTP adapter over Hermes API Server (`POST /v1/runs` + polling, `/stop`, `/approval`),
@@ -47,5 +47,5 @@ approvals, memory, and audit; agents run as untrusted executors behind one adapt
 - Single-node, single active task at a time by default; no Redis / S3 / multi-tenant RBAC.
 - pgvector exact scan (no HNSW/IVF index yet); no Qdrant or other vector DB.
 - Chat is task-based polling (1.5 s) rather than token streaming over WebSocket.
-- `workspace_search` / `code_search` are literal substring searches; semantic search covers `memories` only.
+- `workspace_search` / `code_search` are literal substring searches; semantic search covers `pans_memories` only.
 - No chunked RAG pipeline over workspace documents.

@@ -13,15 +13,15 @@ for line in txt.splitlines():
         k, v = line.split("=", 1)
         env[k] = v
 
-tok = (env.get("PANS_MCP_TOKEN") or env.get("KERNEL_MCP_TOKEN") or "")
+tok = env.get("PANS_MCP_TOKEN", "")
 agent_dir = root / "pi-agent"
 agent_dir.mkdir(exist_ok=True)
 (agent_dir / "mcp.json").write_text(
     json.dumps(
         {
             "mcpServers": {
-                "kernelos": {
-                    "url": "http://127.0.0.1:8790/mcp",
+                "pans": {
+                    "url": "http://127.0.0.1:8790/pans/mcp",
                     "headers": {"Authorization": "Bearer " + tok},
                 }
             }

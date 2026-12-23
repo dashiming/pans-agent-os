@@ -2,8 +2,8 @@
 
 - model: deepseek-chat (key only in profile `.env`)
 - built-in toolsets: all disabled
-- `platform_toolsets.cli` / `.api_server`: `[kernelos]` (explicit list; an empty list disables MCP too)
-- `mcp_servers.kernelos`: url `http://127.0.0.1:8790/mcp`, Bearer PANS_MCP_TOKEN, timeout 600, sampling disabled
+- `platform_toolsets.cli` / `.api_server`: `[pans]` (explicit list; an empty list disables MCP too)
+- `mcp_servers.pans`: url `http://127.0.0.1:8790/pans/mcp`, Bearer PANS_MCP_TOKEN, timeout 600, sampling disabled
 - `approvals.mode: manual`, memory disabled
 
 Apply to a fresh profile on another host:

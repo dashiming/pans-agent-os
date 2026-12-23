@@ -271,7 +271,7 @@ async fn record_tool_call(
 ) -> anyhow::Result<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO tool_calls (id, task_id, tool_name, arguments, status, policy_decision, result, finished_at) \
+        "INSERT INTO pans_tool_calls (id, task_id, tool_name, arguments, status, policy_decision, result, finished_at) \
          VALUES ($1,$2,$3,$4,$5,$6,$7, CASE WHEN $5 IN ('done','denied','error') THEN now() ELSE NULL END)",
     )
     .bind(id)
@@ -298,13 +298,13 @@ pub async fn call_tool(
     let task_id = match task_id {
         Some(t) => Some(t),
         None => sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM tasks WHERE status IN ('queued','running') ORDER BY created_at DESC LIMIT 1",
+            "SELECT id FROM pans_tasks WHERE status IN ('queued','running') ORDER BY created_at DESC LIMIT 1",
         )
         .fetch_optional(&state.pool)
         .await?,
     };
     if let Some(tid) = task_id {
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tool_calls WHERE task_id = $1")
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_tool_calls WHERE task_id = $1")
             .bind(tid)
             .fetch_one(&state.pool)
             .await
@@ -317,7 +317,7 @@ pub async fn call_tool(
             return Ok((result.to_string(), true));
         }
         let _ = sqlx::query(
-            "INSERT INTO resource_usage (task_id, kind, amount) VALUES ($1, 'tool_call', 1)",
+            "INSERT INTO pans_resource_usage (task_id, kind, amount) VALUES ($1, 'tool_call', 1)",
         )
         .bind(tid)
         .execute(&state.pool)
@@ -346,7 +346,7 @@ pub async fn call_tool(
                     .await?;
             let approval_id = Uuid::new_v4();
             sqlx::query(
-                "INSERT INTO approval_requests (id, task_id, tool_call_id, kind, status, payload) \
+                "INSERT INTO pans_approval_requests (id, task_id, tool_call_id, kind, status, payload) \
                  VALUES ($1,$2,$3,'tool','pending',$4)",
             )
             .bind(approval_id)
@@ -588,7 +588,7 @@ async fn run_allowed(state: &AppState, tool: &str, args: &Value) -> anyhow::Resu
 /// Execute a workspace_write that has been approved by a human.
 pub async fn execute_approved_write(state: &AppState, tool_call_id: Uuid) -> anyhow::Result<Value> {
     let row: (Option<Uuid>, String, Value) = sqlx::query_as(
-        "SELECT task_id, tool_name, arguments FROM tool_calls WHERE id = $1",
+        "SELECT task_id, tool_name, arguments FROM pans_tool_calls WHERE id = $1",
     )
     .bind(tool_call_id)
     .fetch_one(&state.pool)
@@ -610,13 +610,13 @@ pub async fn execute_approved_write(state: &AppState, tool_call_id: Uuid) -> any
     std::fs::write(&path, content.as_bytes())?;
     let hash = hex::encode(Sha256::digest(content.as_bytes()));
     let result = json!({"path": rel, "bytes": content.len(), "sha256": hash});
-    sqlx::query("UPDATE tool_calls SET status='done', result=$2, finished_at=now() WHERE id=$1")
+    sqlx::query("UPDATE pans_tool_calls SET status='done', result=$2, finished_at=now() WHERE id=$1")
         .bind(tool_call_id)
         .bind(&result)
         .execute(&state.pool)
         .await?;
     sqlx::query(
-        "INSERT INTO artifacts (id, task_id, path, sha256, size, mime) VALUES ($1,$2,$3,$4,$5,'text/plain')",
+        "INSERT INTO pans_artifacts (id, task_id, path, sha256, size, mime) VALUES ($1,$2,$3,$4,$5,'text/plain')",
     )
     .bind(Uuid::new_v4())
     .bind(task_id)
@@ -640,7 +640,7 @@ pub async fn execute_approved_write(state: &AppState, tool_call_id: Uuid) -> any
 
 pub async fn mark_tool_denied(state: &AppState, tool_call_id: Uuid) -> anyhow::Result<()> {
     let result = json!({"error": "denied by human"});
-    sqlx::query("UPDATE tool_calls SET status='denied', result=$2, finished_at=now() WHERE id=$1")
+    sqlx::query("UPDATE pans_tool_calls SET status='denied', result=$2, finished_at=now() WHERE id=$1")
         .bind(tool_call_id)
         .bind(&result)
         .execute(&state.pool)

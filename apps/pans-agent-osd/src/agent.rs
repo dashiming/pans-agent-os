@@ -114,7 +114,7 @@ Use only the managed kernel MCP tools for file or shell operations. Keep the fin
         .ok_or_else(|| anyhow!("hermes response missing run_id: {body}"))?
         .to_string();
 
-    sqlx::query("UPDATE tasks SET run_id = $2, status = 'running', updated_at = now() WHERE id = $1")
+    sqlx::query("UPDATE pans_tasks SET run_id = $2, status = 'running', updated_at = now() WHERE id = $1")
         .bind(task_id)
         .bind(&run_id)
         .execute(&state.pool)
@@ -320,7 +320,7 @@ async fn handle_hermes_approval(
     } else {
         // Unmanaged tool request: surface to the human approval center.
         let _ = sqlx::query(
-            "INSERT INTO approval_requests (id, task_id, kind, status, external_id, payload) \
+            "INSERT INTO pans_approval_requests (id, task_id, kind, status, external_id, payload) \
              VALUES ($1,$2,'hermes','pending',$3,$4) ON CONFLICT (external_id) WHERE external_id IS NOT NULL DO NOTHING",
         )
         .bind(Uuid::new_v4())
@@ -401,7 +401,7 @@ async fn start_pi(
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("pi stdout unavailable"))?;
     let stderr = child.stderr.take().ok_or_else(|| anyhow!("pi stderr unavailable"))?;
 
-    sqlx::query("UPDATE tasks SET status = 'running', run_id = $2, updated_at = now() WHERE id = $1")
+    sqlx::query("UPDATE pans_tasks SET status = 'running', run_id = $2, updated_at = now() WHERE id = $1")
         .bind(task_id)
         .bind(format!("pi:{pid}"))
         .execute(&state.pool)
@@ -587,7 +587,7 @@ async fn pi_watch(
             _ = ticker.tick() => {
                 let now = tokio::time::Instant::now();
                 if !cancel_sent {
-                    let st: Option<String> = sqlx::query_scalar("SELECT status FROM tasks WHERE id = $1")
+                    let st: Option<String> = sqlx::query_scalar("SELECT status FROM pans_tasks WHERE id = $1")
                         .bind(task_id)
                         .fetch_optional(&state.pool)
                         .await?;

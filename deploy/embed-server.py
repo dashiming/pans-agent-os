@@ -48,7 +48,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("Authorization") == f"Bearer {TOKEN}"
 
     def do_GET(self):
-        if self.path in ("/health", "/healthz"):
+        if self.path in ("/health", "/pans/healthz"):
             self._send(200, {"status": "ok", "model": PUBLIC_MODEL, "backend": "fastembed-onnx"})
         else:
             self._send(404, {"error": "not found"})

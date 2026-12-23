@@ -26,8 +26,8 @@ memory:
   memory_enabled: false
   user_profile_enabled: false
 mcp_servers:
-  kernelos:
-    url: http://127.0.0.1:8790/mcp
+  pans:
+    url: http://127.0.0.1:8790/pans/mcp
     headers:
       Authorization: Bearer <PANS_MCP_TOKEN>
     timeout: 600
@@ -35,9 +35,9 @@ mcp_servers:
       enabled: false
 platform_toolsets:
   cli:
-    - kernelos
+    - pans
   api_server:
-    - kernelos
+    - pans
 known_plugin_toolsets:
   cli:
     - a2a

@@ -13,13 +13,13 @@ pub async fn append_event(
 ) -> anyhow::Result<i64> {
     for _ in 0..8 {
         let seq: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM task_events WHERE task_id = $1",
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM pans_task_events WHERE task_id = $1",
         )
         .bind(task_id)
         .fetch_one(pool)
         .await?;
         let r = sqlx::query(
-            "INSERT INTO task_events (task_id, seq, actor, kind, payload) VALUES ($1,$2,$3,$4,$5) \
+            "INSERT INTO pans_task_events (task_id, seq, actor, kind, payload) VALUES ($1,$2,$3,$4,$5) \
              ON CONFLICT (task_id, seq) DO NOTHING",
         )
         .bind(task_id)
@@ -37,7 +37,7 @@ pub async fn append_event(
 }
 
 pub async fn set_task_status(pool: &PgPool, task_id: Uuid, status: &str) -> anyhow::Result<()> {
-    sqlx::query("UPDATE tasks SET status = $2, updated_at = now() WHERE id = $1")
+    sqlx::query("UPDATE pans_tasks SET status = $2, updated_at = now() WHERE id = $1")
         .bind(task_id)
         .bind(status)
         .execute(pool)
@@ -53,7 +53,7 @@ pub async fn complete_task(
     error: Option<&str>,
 ) -> anyhow::Result<()> {
     sqlx::query(
-        "UPDATE tasks SET status = $2, result = COALESCE($3, result), error = $4, \
+        "UPDATE pans_tasks SET status = $2, result = COALESCE($3, result), error = $4, \
          updated_at = now(), finished_at = now() WHERE id = $1",
     )
     .bind(task_id)
@@ -64,9 +64,9 @@ pub async fn complete_task(
     .await?;
     // Record task duration (ms) once, as a coarse resource-usage trace.
     let _ = sqlx::query(
-        "INSERT INTO resource_usage (task_id, kind, amount) \
+        "INSERT INTO pans_resource_usage (task_id, kind, amount) \
          SELECT id, 'duration_ms', GREATEST(0, (EXTRACT(EPOCH FROM (now() - created_at)) * 1000)::bigint) \
-         FROM tasks WHERE id = $1",
+         FROM pans_tasks WHERE id = $1",
     )
     .bind(task_id)
     .execute(pool)

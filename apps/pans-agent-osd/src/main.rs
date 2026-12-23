@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use axum::middleware;
-use axum::routing::{get, patch, post};
+use axum::routing::{any, get, patch, post};
 use axum::Router;
 use sqlx::postgres::PgPoolOptions;
 use tower_http::cors::CorsLayer;
@@ -19,12 +19,19 @@ use tower_http::services::{ServeDir, ServeFile};
 use crate::config::Config;
 use crate::state::AppState;
 
+async fn legacy_moved() -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        axum::Json(serde_json::json!({"error": "endpoint moved: use /pans/api, /pans/mcp or /pans/healthz"})),
+    )
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "agent_osd=info,tower_http=warn".into()),
+                .unwrap_or_else(|_| "pans_agent_osd=info,tower_http=warn".into()),
         )
         .init();
 
@@ -39,6 +46,10 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("connect to {}", cfg.database_url))?;
 
+    sqlx::raw_sql(include_str!("../../../migrations/0000_rename_legacy.sql"))
+        .execute(&pool)
+        .await
+        .context("rename legacy tables")?;
     sqlx::raw_sql(include_str!("../../../migrations/0001_init.sql"))
         .execute(&pool)
         .await
@@ -54,7 +65,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Crash recovery: never blindly replay a task whose side effects are unknown.
     let interrupted = sqlx::query(
-        "UPDATE tasks SET status = 'interrupted', \
+        "UPDATE pans_tasks SET status = 'interrupted', \
          error = COALESCE(error, 'kernel restarted while task was in flight; needs manual resume'), \
          updated_at = now(), finished_at = now() \
          WHERE status IN ('queued','running','waiting_approval','cancelling') AND finished_at IS NULL",
@@ -82,7 +93,7 @@ async fn main() -> anyhow::Result<()> {
         let st = state.clone();
         tokio::spawn(async move {
             let rows: Vec<(uuid::Uuid, String)> = match sqlx::query_as(
-                "SELECT id, content FROM memories WHERE embedding IS NULL ORDER BY created_at",
+                "SELECT id, content FROM pans_memories WHERE embedding IS NULL ORDER BY created_at",
             )
             .fetch_all(&st.pool)
             .await
@@ -101,7 +112,7 @@ async fn main() -> anyhow::Result<()> {
                         vec.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
                     );
                     let _ = sqlx::query(
-                        "UPDATE memories SET embedding = $2::vector, embedding_dim = $3, \
+                        "UPDATE pans_memories SET embedding = $2::vector, embedding_dim = $3, \
                          embedding_model = $4, updated_at = now() WHERE id = $1 AND embedding IS NULL",
                     )
                     .bind(id)
@@ -141,9 +152,12 @@ async fn main() -> anyhow::Result<()> {
     let static_service = ServeDir::new(&cfg.frontend_dir).fallback(ServeFile::new(index));
 
     let app = Router::new()
-        .route("/healthz", get(api::health))
-        .nest("/api", api_routes)
-        .route("/mcp", post(api::mcp_handler))
+        .route("/healthz", any(legacy_moved))
+        .route("/mcp", any(legacy_moved))
+        .route("/api/{*rest}", any(legacy_moved))
+        .route("/pans/healthz", get(api::health))
+        .nest("/pans/api", api_routes)
+        .route("/pans/mcp", post(api::mcp_handler))
         .fallback_service(static_service)
         .layer(CorsLayer::permissive())
         .with_state(state);
@@ -151,7 +165,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&cfg.bind)
         .await
         .with_context(|| format!("bind {}", cfg.bind))?;
-    tracing::info!("agent-osd listening on http://{}", cfg.bind);
+    tracing::info!("pans-agent-osd listening on http://{}", cfg.bind);
     tracing::info!(
         "hermes_api_url={} workspace={} frontend={}",
         if cfg.hermes_api_url.is_empty() { "(unset)" } else { &cfg.hermes_api_url },

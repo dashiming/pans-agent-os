@@ -24,15 +24,15 @@ Control room — Dashboard, Agent Manager, task list, task inspector, artifacts,
 
 ## Feature overview
 
-- **Kernel**: Axum + Tokio + SQLx, PostgreSQL 17 + pgvector; 8 core tables; append-only `task_events`;
+- **Kernel**: Axum + Tokio + SQLx, PostgreSQL 17 + pgvector; 8 core tables; append-only `pans_task_events`;
   restart recovery marks in-flight tasks `interrupted` without replaying side effects.
 - **Agents**: `echo` (native), `hermes` (HTTP `/v1/runs`), `pi` (JSONL RPC subprocess). Add a second
-  agent without touching the kernel; register/disable agents at runtime via `/api/agents`.
-- **MCP tool gateway** (`POST /mcp`): `workspace_list/read/search/write`, `code_list/read/search`
+  agent without touching the kernel; register/disable agents at runtime via `/pans/api/agents`.
+- **MCP tool gateway** (`POST /pans/mcp`): `workspace_list/read/search/write`, `code_list/read/search`
   (read-only whitelisted repo view), `memory_search/write`, `shell_exec` (denied). Writes need human
   approval; every call is audited.
 - **Resource limits**: active-task cap (`MAX_ACTIVE_TASKS`, HTTP 429), wall-clock timeout
-  (`TASK_TIMEOUT_SECS`), tool-call cap (`MAX_TOOL_CALLS_PER_TASK`), `resource_usage` trace.
+  (`TASK_TIMEOUT_SECS`), tool-call cap (`MAX_TOOL_CALLS_PER_TASK`), `pans_resource_usage` trace.
 - **Memory**: pgvector cosine search with local Qwen3-Embedding-0.6B (ONNX CPU, ~1.46 GB RSS);
   FTS + ILIKE fallback; startup backfill for legacy rows.
 - **Console**: SvelteKit static build served by the kernel — Chat, Dashboard, Agent Manager, Task
@@ -52,12 +52,12 @@ config/             example environment
 
 ## What Phase 1 does
 
-- **Task lifecycle**: `POST /api/tasks` -> persisted task -> agent adapter -> append-only `task_events`.
+- **Task lifecycle**: `POST /pans/api/tasks` -> persisted task -> agent adapter -> append-only `pans_task_events`.
 - **Agents**: `echo` (native test agent), `hermes` (HTTP adapter over Hermes `POST /v1/runs`, polling `GET /v1/runs/{id}`, `POST /stop`, `POST /approval`), and `pi` (subprocess adapter over `pi --mode rpc` JSONL; isolated `--agent-dir` with only the kernel MCP server, `--no-builtin-tools`, optional `--session-id`).
-- **Tool gateway (MCP server)** at `POST /mcp`, 10 tools: `workspace_list`, `workspace_read`, `workspace_search` (allow), `workspace_write` (human approval), `code_list`, `code_read`, `code_search` (read-only repo view: allow-listed dirs only, secrets/runtime state blocked), `memory_search`, `memory_write` (allow; semantic via pgvector when embeddings configured), `shell_exec` (deny).
+- **Tool gateway (MCP server)** at `POST /pans/mcp`, 10 tools: `workspace_list`, `workspace_read`, `workspace_search` (allow), `workspace_write` (human approval), `code_list`, `code_read`, `code_search` (read-only repo view: allow-listed dirs only, secrets/runtime state blocked), `memory_search`, `memory_write` (allow; semantic via pgvector when embeddings configured), `shell_exec` (deny).
 - **Approval center**: pending approvals from kernel-gated tools and from unmanaged Hermes tool requests; managed kernel MCP tools are auto-answered inside the adapter.
-- **Memory**: `POST /api/memories`, `GET /api/memories/search?q=` (pgvector cosine when `EMBEDDING_API_URL` is set, otherwise Postgres FTS + ILIKE); the same path backs the MCP `memory_search`/`memory_write` tools.
-- **Audit**: `tool_calls`, `approval_requests`, `task_events`, `resource_usage`.
+- **Memory**: `POST /pans/api/memories`, `GET /pans/api/memories/search?q=` (pgvector cosine when `EMBEDDING_API_URL` is set, otherwise Postgres FTS + ILIKE); the same path backs the MCP `memory_search`/`memory_write` tools.
+- **Audit**: `pans_tool_calls`, `pans_approval_requests`, `pans_task_events`, `pans_resource_usage`.
 - **Crash recovery**: in-flight tasks are marked `interrupted` on restart; never replayed automatically.
 
 ## Run on macOS (local dev)
@@ -67,8 +67,8 @@ brew install pgvector                      # once; needs postgresql@17 running
 createdb pans_agent_os
 cd pans-agent-os
 DATABASE_URL=postgres://localhost:5432/pans_agent_os \
-PANS_API_TOKEN=dev-api-token \
-PANS_MCP_TOKEN=dev-mcp-token \
+PANS_API_TOKEN=pans-dev-api-token \
+PANS_MCP_TOKEN=pans-dev-mcp-token \
   cargo run -p pans-agent-osd
 # console: http://127.0.0.1:8790/
 ```
@@ -81,14 +81,14 @@ PANS_MCP_TOKEN=dev-mcp-token \
 |---|---|---|
 | `PANS_AGENT_OS_BIND` | `127.0.0.1:8790` | listen address |
 | `DATABASE_URL` | `postgres://$USER@localhost:5432/pans_agent_os` | PostgreSQL |
-| `PANS_API_TOKEN` | `dev-api-token` | Bearer token for `/api/*` |
-| `PANS_MCP_TOKEN` | `dev-mcp-token` | Bearer token for `/mcp` |
+| `PANS_API_TOKEN` | `pans-dev-api-token` | Bearer token for `/pans/api/*` |
+| `PANS_MCP_TOKEN` | `pans-dev-mcp-token` | Bearer token for `/pans/mcp` |
 | `HERMES_API_URL` | unset | e.g. `http://127.0.0.1:8642` |
 | `HERMES_API_KEY` | unset | Hermes API server key |
 | `WORKSPACE_DIR` | `./data/workspace` | agent file workspace |
 | `ARTIFACTS_DIR` | `./data/artifacts` | artifact directory |
 | `FRONTEND_DIR` | `./frontend/dist` | static console |
-| `AUTO_APPROVE_MCP_PREFIX` | `mcp_kernelos` | Hermes tool prefix auto-approved because the kernel gates it itself |
+| `AUTO_APPROVE_MCP_PREFIX` | `mcp_pans` | Hermes tool prefix auto-approved because the kernel gates it itself |
 | `EMBEDDING_API_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | unset | OpenAI-compatible `/v1/embeddings` endpoint |
 | `PI_BIN` | `pi` | Pi CLI path (absolute on hosts whose systemd PATH lacks it) |
 | `PI_AGENT_DIR` | `./pi-agent` | isolated Pi config dir containing `mcp.json` (kernel MCP only) |
@@ -103,22 +103,22 @@ PANS_MCP_TOKEN=dev-mcp-token \
 ## API quick reference
 
 ```
-GET  /healthz
-GET  /api/agents
-POST /api/agents              { "id": "...", "name": "...", "kind": "echo|hermes|pi", "config"?: {}, "enabled"?: true }
-PATCH /api/agents/{id}        { "enabled"?: bool, "name"?: "...", "config"?: {} }
-POST /api/tasks              { "input": "...", "agent": "echo" | "hermes", "idempotency_key"?: "..." }
-GET  /api/tasks?limit=50
-GET  /api/tasks/{id}
-GET  /api/tasks/{id}/events?after=0
-POST /api/tasks/{id}/cancel
-GET  /api/approvals?status=pending|approved|denied|all
-POST /api/approvals/{id}/decide   { "choice": "approve" | "deny", "decided_by"?: "..." }
-POST /api/memories           { "content": "...", "memory_type"?: "note" }
-GET  /api/memories/search?q=...
-GET  /api/artifacts
-GET  /api/stats
-POST /mcp                    MCP JSON-RPC (initialize, tools/list, tools/call) — Bearer PANS_MCP_TOKEN
+GET  /pans/healthz
+GET  /pans/api/agents
+POST /pans/api/agents              { "id": "...", "name": "...", "kind": "echo|hermes|pi", "config"?: {}, "enabled"?: true }
+PATCH /pans/api/agents/{id}        { "enabled"?: bool, "name"?: "...", "config"?: {} }
+POST /pans/api/tasks              { "input": "...", "agent": "echo" | "hermes", "idempotency_key"?: "..." }
+GET  /pans/api/tasks?limit=50
+GET  /pans/api/tasks/{id}
+GET  /pans/api/tasks/{id}/events?after=0
+POST /pans/api/tasks/{id}/cancel
+GET  /pans/api/approvals?status=pending|approved|denied|all
+POST /pans/api/approvals/{id}/decide   { "choice": "approve" | "deny", "decided_by"?: "..." }
+POST /pans/api/memories           { "content": "...", "memory_type"?: "note" }
+GET  /pans/api/memories/search?q=...
+GET  /pans/api/artifacts
+GET  /pans/api/stats
+POST /pans/mcp                    MCP JSON-RPC (initialize, tools/list, tools/call) — Bearer PANS_MCP_TOKEN
 ```
 
 ## Frontend (SvelteKit)
@@ -142,7 +142,7 @@ docker compose --env-file .env -f deploy/docker-compose.yml up -d   # DB on 127.
 cargo build --release
 sudo cp deploy/pans-pans-agent-osd.service /etc/systemd/system/ && sudo systemctl daemon-reload
 sudo systemctl enable --now pans-agent-osd
-curl http://127.0.0.1:8790/healthz
+curl http://127.0.0.1:8790/pans/healthz
 ```
 
 If Docker Hub is unreachable on the host, pull via a mirror and retag:
@@ -169,15 +169,15 @@ curl http://127.0.0.1:8792/health
 Pi runs as a per-task `pi --mode rpc` subprocess (JSONL over stdio). Isolated config dir:
 
 ```bash
-pi --agent-dir ~/pans-agent-os/pi-agent mcp add kernelos \
-  --url http://127.0.0.1:8790/mcp --header "Authorization=Bearer $PANS_MCP_TOKEN"
+pi --agent-dir ~/pans-agent-os/pi-agent mcp add pans \
+  --url http://127.0.0.1:8790/pans/mcp --header "Authorization=Bearer $PANS_MCP_TOKEN"
 # spawn flags: --mode rpc --agent-dir <dir> --provider deepseek --model deepseek-flash
 #              --no-builtin-tools --no-skills --no-context-files --offline [--session-id <id> --session-dir <dir>]
 ```
 
 - Do **not** pass `--no-extensions`: in Pi 1.11 it also disables MCP tools.
 - DGX Spark Qwen4: `pi-agent/models.json` registers provider `dgx-qwen4` (`baseUrl` `http://127.0.0.1:8082/v1` on Spark, `http://100.82.102.7:8082/v1` from Mac), model `qwen4-35b-a3b`, `apiKey: none`. Set `PI_PROVIDER=dgx-qwen4 PI_MODEL=qwen4-35b-a3b` (done in Mac kernel env + Spark `.env`). `deploy/setup-pi-host.py` writes `mcp.json` + `models.json` from `PI_MODEL_BASE_URL`.
-- Pi exposes kernel MCP tools directly (`mcp__kernelos__*`) and via its `codemode` JS wrapper; both end at the kernel `/mcp` gateway and are audited.
+- Pi exposes kernel MCP tools directly (`mcp__pans__*`) and via its `codemode` JS wrapper; both end at the kernel `/pans/mcp` gateway and are audited.
 - Cancel: kernel sets status `cancelling`; the watcher sends `{"type":"abort"}` and waits up to 5s, then kills the child.
 
 ## Hermes wiring (restricted profile)
@@ -189,13 +189,13 @@ hermes tools disable terminal file code_execution browser web coding computer_us
   memory skills session_search delegation cronjob project kanban
 # config.yaml
 # mcp_servers:
-#   kernelos:
-#     url: "http://127.0.0.1:8790/mcp"
-#     headers: { Authorization: "Bearer dev-mcp-token" }
+#   pans:
+#     url: "http://127.0.0.1:8790/pans/mcp"
+#     headers: { Authorization: "Bearer pans-dev-mcp-token" }
 #     timeout: 600
 #     sampling: { enabled: false }
 # approvals: { mode: manual }
 ```
 
-The adapter auto-answers Hermes approval prompts whose payload mentions `mcp_kernelos`
+The adapter auto-answers Hermes approval prompts whose payload mentions `mcp_pans`
 (kernel already gates those calls) and escalates everything else to the approval center.

@@ -32,8 +32,8 @@ if not pw:
 if not pw:
     raise SystemExit("cannot determine POSTGRES_PASSWORD")
 
-api = (existing.get("PANS_API_TOKEN") or existing.get("KERNEL_API_TOKEN")) or secrets.token_hex(20)
-mcp = (existing.get("PANS_MCP_TOKEN") or existing.get("KERNEL_MCP_TOKEN")) or secrets.token_hex(20)
+api = existing.get("PANS_API_TOKEN") or secrets.token_hex(20)
+mcp = existing.get("PANS_MCP_TOKEN") or secrets.token_hex(20)
 
 hermes_key = existing.get("HERMES_API_KEY")
 if not hermes_key:
@@ -75,7 +75,7 @@ base = {
     "WORKSPACE_DIR": "/home/dashi/pans-agent-os/data/workspace",
     "ARTIFACTS_DIR": "/home/dashi/pans-agent-os/data/artifacts",
     "FRONTEND_DIR": "/home/dashi/pans-agent-os/frontend/dist",
-    "RUST_LOG": "agent_osd=info,tower_http=warn",
+    "RUST_LOG": "pans_agent_osd=info,tower_http=warn",
 }
 if ds:
     base["DEEPSEEK_API_KEY"] = ds
@@ -84,4 +84,4 @@ merged = {**base, **existing, **{k: v for k, v in base.items() if k in ("POSTGRE
 lines = [f"{k}={v}" for k, v in merged.items()]
 envp.write_text("\n".join(lines) + "\n")
 envp.chmod(0o600)
-print("env rebuilt; tokens:", "kept" if (existing.get("PANS_API_TOKEN") or existing.get("KERNEL_API_TOKEN")) else "new")
+print("env rebuilt; tokens:", "kept" if existing.get("PANS_API_TOKEN") else "new")

@@ -1,7 +1,7 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte';
 
-  let token = $state('dev-api-token');
+  let token = $state('pans-dev-api-token');
   let health = $state({ status: '…', db: false, hermes_configured: false });
   let agents = $state([]);
   let tab = $state('chat');
@@ -39,7 +39,7 @@
 
   async function api(path, opts = {}) {
     const headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token.trim(), ...(opts.headers || {}) };
-    const r = await fetch('/api' + path, { ...opts, headers });
+    const r = await fetch('/pans/api' + path, { ...opts, headers });
     const text = await r.text();
     let data;
     try { data = JSON.parse(text); } catch { data = text; }
@@ -49,7 +49,7 @@
 
   async function loadHealth() {
     try {
-      const r = await fetch('/healthz');
+      const r = await fetch('/pans/healthz');
       health = await r.json();
     } catch {
       health = { status: 'offline', db: false, hermes_configured: false };

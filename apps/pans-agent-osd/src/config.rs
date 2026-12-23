@@ -35,16 +35,10 @@ impl Config {
             database_url
         };
         Self {
-            bind: env::var("PANS_AGENT_OS_BIND")
-                .or_else(|_| env::var("AGENT_OS_BIND"))
-                .unwrap_or_else(|_| "127.0.0.1:8790".to_string()),
+            bind: env::var("PANS_AGENT_OS_BIND").unwrap_or_else(|_| "127.0.0.1:8790".to_string()),
             database_url,
-            api_token: env::var("PANS_API_TOKEN")
-                .or_else(|_| env::var("KERNEL_API_TOKEN"))
-                .unwrap_or_else(|_| "dev-api-token".to_string()),
-            mcp_token: env::var("PANS_MCP_TOKEN")
-                .or_else(|_| env::var("KERNEL_MCP_TOKEN"))
-                .unwrap_or_else(|_| "dev-mcp-token".to_string()),
+            api_token: env::var("PANS_API_TOKEN").unwrap_or_else(|_| "pans-dev-api-token".to_string()),
+            mcp_token: env::var("PANS_MCP_TOKEN").unwrap_or_else(|_| "pans-dev-mcp-token".to_string()),
             hermes_api_url: env::var("HERMES_API_URL").unwrap_or_default(),
             hermes_api_key: env::var("HERMES_API_KEY").unwrap_or_default(),
             workspace_dir: env::var("WORKSPACE_DIR").unwrap_or_else(|_| "./data/workspace".to_string()),
@@ -52,7 +46,7 @@ impl Config {
             frontend_dir: env::var("FRONTEND_DIR").unwrap_or_else(|_| "./frontend/dist".to_string()),
             code_dir: env::var("CODE_DIR").unwrap_or_else(|_| ".".to_string()),
             auto_approve_prefix: env::var("AUTO_APPROVE_MCP_PREFIX")
-                .unwrap_or_else(|_| "mcp_kernelos".to_string()),
+                .unwrap_or_else(|_| "mcp_pans".to_string()),
             pi_bin: env::var("PI_BIN").unwrap_or_else(|_| "pi".to_string()),
             pi_agent_dir: env::var("PI_AGENT_DIR").unwrap_or_else(|_| "./pi-agent".to_string()),
             pi_session_dir: env::var("PI_SESSION_DIR").unwrap_or_else(|_| "./pi-sessions".to_string()),
