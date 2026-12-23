@@ -90,6 +90,7 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 - **控制台联动**：审批中心待审批数显示在「控制台」标签角标；任务详情面板每 1.5s 刷新事件时间线。
 - **Dashboard / 控制台分离**：顶部三个标签 `对话框 / Dashboard / 控制台`。Dashboard 只做总览（任务状态计数、待审批、记忆、工具调用、产物、Agent 连线数、接入 Agent 卡片、最近任务、运行健康）；控制台负责操作（Agent 协调地图、Agent Manager、新任务、任务列表、产物、审批中心、记忆、任务详情）。
 - **对话框分派**：输入框上方 `分派给` Agent 胶囊（按 kind 画大图标），点击切换本次任务执行 Agent 并持久化到 localStorage；地图卡片上的「派任务」直接切到对话框并选中该 Agent；若当前 Agent 有下游连线则显示 `下游 → …` 提示。
+- **会话历史**：会话记录一直保存在 `pans_tasks.session_id`（不会因「＋ 新会话」删除）。`GET /pans/api/sessions` 按 `session_id` 聚合返回 `{session_id, title(首条 prompt), last_agent, last_status, task_count, created_at, last_activity}`，按最近活动倒序（最多 100 条）；对话框底部下拉框列出历史会话，可随时切回（切换会重置本地缓存并重新拉取该会话任务），点「＋ 新会话」只生成新的 `session_id` 并清空当前视图，旧会话仍在列表里。
 - **限制**：Phase 1 的对话是“任务式聊天”，不是 WebSocket 流式 token 推送；输出在任务完成后整段显示，运行中只显示状态与工具活动。
 
 ### 5.1 Agent 协调地图与连线（编排预留）

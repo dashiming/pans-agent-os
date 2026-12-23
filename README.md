@@ -48,6 +48,10 @@ Console — Agent coordination map with big icons and links, plus Agent Manager,
   message; `派任务` on an agent card jumps to chat with that agent selected. While a task is
   running in the chat, a red `■ 停止` button next to `发送` cancels it via
   `POST /pans/api/tasks/{id}/cancel`.
+- **Session history**: every chat session is preserved in PostgreSQL (tasks carry `session_id`);
+  the chat footer has a session selector backed by `GET /pans/api/sessions` (title from first
+  prompt, task count, last activity) so `＋ 新会话` never loses the previous conversation — pick it
+  from the dropdown to switch back.
 - **Live agent runtime state**: `pans_agent_profiles` carries `status` (`idle/working/blocked/error`),
   `current_task_id`, `last_heartbeat`, `workspace`, `session_key`; the map and Dashboard show live
   status (edges animate while upstream is working, amber when blocked).
@@ -145,6 +149,7 @@ POST /pans/api/memories           { "content": "...", "memory_type"?: "note" }
 GET  /pans/api/memories/search?q=...
 GET  /pans/api/artifacts
 GET  /pans/api/stats
+GET  /pans/api/sessions             chat sessions aggregated from pans_tasks(session_id)
 POST /pans/mcp                    MCP JSON-RPC (initialize, tools/list, tools/call) — Bearer PANS_MCP_TOKEN
 ```
 

@@ -17,6 +17,9 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - **Chat dispatch chips**: `分派给` agent selector above the chat composer; downstream link hint;
   sending a message dispatches the task to the selected agent; a red `■ 停止` button appears next to
   `发送` while a task is active in the chat and cancels it (`POST /pans/api/tasks/{id}/cancel`).
+- **Session history**: `GET /pans/api/sessions` aggregates chat sessions from `pans_tasks`; the chat
+  footer gains a session dropdown (title/task count/last activity) so `＋ 新会话` keeps previous
+  conversations accessible and lets you switch back; existing sessions are recovered from the DB.
 - **herdr adapter (`kind=herdr`)**: dispatch tasks to the herdr terminal-agent fleet
   (`agent prompt`), poll `agent get`, read output (`agent read`), cancel with `ctrl+c`, mirror blocked
   prompts into the kernel approval center (approve → `enter`, deny → `esc`); Mac fleet registered as

@@ -176,6 +176,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/memories/search", get(api::search_memories))
         .route("/artifacts", get(api::list_artifacts))
         .route("/stats", get(api::stats))
+        .route("/sessions", get(api::list_sessions))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             api::api_auth,

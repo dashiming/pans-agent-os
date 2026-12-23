@@ -341,6 +341,28 @@ pub async fn update_agent(
 }
 
 
+pub async fn list_sessions(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+           SELECT session_id, \
+                  (array_agg(prompt ORDER BY created_at ASC))[1] AS title, \
+                  (array_agg(agent_id ORDER BY created_at DESC))[1] AS last_agent, \
+                  (array_agg(status ORDER BY created_at DESC))[1] AS last_status, \
+                  count(*) AS task_count, \
+                  min(created_at) AS created_at, \
+                  max(created_at) AS last_activity \
+           FROM pans_tasks \
+           WHERE session_id IS NOT NULL AND session_id <> '' \
+           GROUP BY session_id \
+           ORDER BY max(created_at) DESC \
+           LIMIT 100 \
+         ) t",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
 pub async fn list_links(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \

@@ -14,6 +14,7 @@
   // chat
   let sessionId = $state('');
   let chatTasks = $state([]);
+  let sessions = $state([]);
   let chatInput = $state('');
   let chatAgent = $state('echo');
   let sending = $state(false);
@@ -141,6 +142,22 @@
   function fmtTime(iso) {
     try { return new Date(iso).toLocaleTimeString(); } catch { return ''; }
   }
+  function sessionTitle(s) {
+    const t = (s.title || '').replace(/\s+/g, ' ').trim();
+    return t ? (t.length > 28 ? t.slice(0, 28) + '…' : t) : '(空会话)';
+  }
+  async function loadSessions() {
+    try { sessions = await api('/sessions'); } catch { /* ignore */ }
+  }
+  async function switchSession(id) {
+    if (!id || id === sessionId) return;
+    sessionId = id;
+    localStorage.setItem(SESSION_KEY, id);
+    lastChatSig = '';
+    chatTasks = [];
+    chatActivity = '';
+    await loadChat(true);
+  }
   function nearBottom() {
     if (!messagesEl) return true;
     return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 200;
@@ -228,7 +245,7 @@
     if (chatInputEl) chatInputEl.style.height = 'auto';
     try {
       await api('/tasks', { method: 'POST', body: JSON.stringify({ input: text, agent: chatAgent, session_id: sessionId }) });
-      await loadChat(true);
+      await Promise.all([loadChat(true), loadSessions()]);
     } catch (e) {
       chatTasks = [...chatTasks, { id: 'err-' + Date.now(), prompt: text, status: 'failed', error: e.message, agent_id: chatAgent, created_at: new Date().toISOString(), client_error: true }];
       lastChatSig = '';
@@ -252,11 +269,14 @@
     }
   }
 
-  function newSession() {
+  async function newSession() {
+    await loadSessions();
     sessionId = uuid();
     localStorage.setItem(SESSION_KEY, sessionId);
     lastChatSig = '';
     chatTasks = [];
+    chatActivity = '';
+    if (chatInputEl) chatInputEl.focus();
   }
 
   function onChatKeydown(e) {
@@ -417,7 +437,7 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
+    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
     if (tab === 'console' || tab === 'dashboard') {
       await loadTasks();
       if (tab === 'console' && selected) await openTask(selected);
@@ -451,6 +471,7 @@
       loadApprovals();
       loadChat();
       loadStats();
+      loadSessions();
       if (tab === 'console' || tab === 'dashboard') {
         loadTasks();
         loadArtifacts();
@@ -548,9 +569,18 @@
           </button>
         {/if}
       </div>
-      <div class="hint">
-        <span>会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span> · Enter 发送, Shift+Enter 换行 · 发送给 <b>{chatAgent}</b>
+      <div class="hint session-row">
+        <span>会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span>
+        <select class="session-select" value={sessionId} onchange={(e) => switchSession(e.currentTarget.value)} title="历史会话">
+          {#if !sessions.some((s) => s.session_id === sessionId)}
+            <option value={sessionId}>当前会话 {sessionId ? sessionId.slice(0, 8) : '…'}</option>
+          {/if}
+          {#each sessions as s (s.session_id)}
+            <option value={s.session_id}>{s.session_id.slice(0, 8)} · {sessionTitle(s)} · {s.task_count} 条 · {fmtTime(s.last_activity)}</option>
+          {/each}
+        </select>
         <button class="ghost" onclick={newSession}>＋ 新会话</button>
+        <span class="hint-tail">Enter 发送, Shift+Enter 换行 · 发送给 <b>{chatAgent}</b></span>
       </div>
     </div>
   </div>
