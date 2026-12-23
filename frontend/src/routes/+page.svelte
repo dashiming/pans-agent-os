@@ -56,6 +56,8 @@
   let links = $state([]);
   let modelsEndpoints = $state([]);
   let modelsScanning = $state(false);
+  let magpie = $state(null);
+  let magpieTimer = null;
   let newModelUrl = $state('');
   let newModelName = $state('');
   let newModelKey = $state('');
@@ -218,6 +220,23 @@
   let assignedModelBars = $derived((agents || []).filter((a) => a.model_endpoint_id).map((a, i) => ({
     label: a.id, value: 1, color: CHART_COLORS[i % CHART_COLORS.length], sub: a.model_name,
   })));
+  let magpieUsageBars = $derived((() => {
+    const u = magpie?.usage || {};
+    return [
+      { label: '调用(30天)', value: Number(u.calls || 0), color: '#58a6ff' },
+      { label: '错误', value: Number(u.errors || 0), color: '#f85149' },
+      { label: '取消', value: Number(u.canceled || 0), color: '#d29922' },
+      { label: '重试', value: Number(u.retried || 0), color: '#a371f7' },
+      { label: '输入 tokens', value: Number(u.input || 0), color: '#39c5cf' },
+      { label: '输出 tokens', value: Number(u.output || 0), color: '#3fb950' },
+      { label: '推理 tokens', value: Number(u.reasoning || 0), color: '#f778ba' },
+    ].sort((a, b) => b.value - a.value);
+  })());
+  let magpieUsageMax = $derived(Math.max(1, ...magpieUsageBars.map((b) => b.value)));
+  let magpieModelBars = $derived((magpie?.models || []).map((m, i) => ({
+    key: m.id || String(i), label: m.display_name || m.id, value: Number(m.context_length || m.context_window || 0), color: CHART_COLORS[i % CHART_COLORS.length],
+  })).filter((b) => b.value > 0).sort((a, b) => b.value - a.value).slice(0, 6));
+  let magpieModelMax = $derived(Math.max(1, ...magpieModelBars.map((b) => b.value)));
   let healthRings = $derived([
     { label: '内核', ok: health.status === 'ok', color: CHART_COLORS[0] },
     { label: 'PostgreSQL', ok: !!health.db, color: CHART_COLORS[1] },
@@ -396,6 +415,33 @@
 
   async function loadModels() {
     try { modelsEndpoints = await api('/models'); } catch { /* ignore */ }
+  }
+  async function loadMagpie() {
+    try { magpie = await api('/magpie'); } catch { magpie = null; }
+  }
+  function normalizeEndpointUrl(u) {
+    return String(u || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+  }
+  function magpieEndpoint() {
+    if (!magpie?.url) return null;
+    const target = normalizeEndpointUrl(magpie.url);
+    return (modelsEndpoints || []).find((e) => normalizeEndpointUrl(e.base_url) === target) || null;
+  }
+  async function addMagpieEndpoint() {
+    if (!magpie?.url) return null;
+    try {
+      const ep = await api('/models/endpoints', { method: 'POST', body: JSON.stringify({ base_url: magpie.url, name: 'Magpie 网关' }) });
+      await Promise.all([loadModels(), loadAgents()]);
+      return ep;
+    } catch (e) { alert(e.message); return null; }
+  }
+  async function assignPiMagpie() {
+    const existing = magpieEndpoint();
+    const ep = existing || await addMagpieEndpoint();
+    if (!ep?.id) { alert('未找到 Magpie 端点'); return; }
+    const model = (ep.models && ep.models[0] && ep.models[0].id) || (magpie?.models && magpie.models[0] && magpie.models[0].id);
+    if (!model) { alert('Magpie 没有可用模型'); return; }
+    await assignModel('pi', ep.id + '|' + model);
   }
   function fmtCtx(n) {
     if (!n) return '';
@@ -860,7 +906,7 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadStill(), loadHostMemory(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
+    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadMagpie(), loadStill(), loadHostMemory(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
     if (tab === 'console' || tab === 'dashboard') {
       await loadTasks();
       if (tab === 'console' && selected) await openTask(selected);
@@ -876,7 +922,7 @@
       loadLinks();
       loadStill();
     }
-    if (next === 'models') { loadModels(); loadAgents(); }
+    if (next === 'models') { loadModels(); loadAgents(); loadMagpie(); }
     if (next === 'chat') loadChat();
   }
 
@@ -899,6 +945,7 @@
       loadStats();
       loadSessions();
       loadModels();
+      if (tab === 'models') loadMagpie();
       if (tab === 'dashboard') loadHostMemory();
       if (tab === 'console' || tab === 'dashboard') {
         loadTasks();
@@ -908,7 +955,7 @@
     }, 1500);
   });
 
-  onDestroy(() => { if (timer) clearInterval(timer); });
+  onDestroy(() => { if (timer) clearInterval(timer); if (magpieTimer) clearInterval(magpieTimer); });
 </script>
 
 <svelte:window onpointermove={onWindowPointerMove} onkeydown={onWindowKeydown} />
@@ -1284,7 +1331,75 @@
             <button class="ghost" onclick={refreshModels}>刷新探测</button>
           </div>
         </div>
-        <div class="chart-grid" style="margin-top:10px">
+        <div class="chart-grid magpie-grid" style="margin-top:10px">
+          <section class="chart-card">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <h2>Magpie 网关 <span class="muted map-sub">· 开源 MIT · 本地模型路由 / 配额 / Agent 映射</span></h2>
+              <span class="pill {magpie?.online ? 'status-idle' : 'status-error'}">{magpie?.online ? '在线' : '离线'}</span>
+            </div>
+            {#if magpie?.online}
+              <div class="chart-row">
+                <svg viewBox="0 0 120 120" class="chart-donut">
+                  <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
+                  <circle cx="60" cy="60" r="44" fill="none" stroke="#58a6ff" stroke-width="14" stroke-dasharray={`${Math.min(100, magpie?.model_count ? 100 : 0) / 100 * (2 * Math.PI * 44)} ${2 * Math.PI * 44}`} transform="rotate(-90 60 60)" />
+                  <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{magpie?.model_count || 0}</text>
+                  <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">模型</text>
+                </svg>
+                <div class="chart-legend">
+                  <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">网关</span><span class="legend-val" title={magpie?.url}>{magpie?.url}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">账户</span><span class="legend-val">{magpie?.accounts?.length || 0}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">30天调用</span><span class="legend-val">{magpie?.usage?.calls || 0}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:#a371f7"></span><span class="legend-label">成本</span><span class="legend-val">${Number(magpie?.usage?.cost || 0).toFixed(2)}</span></div>
+                </div>
+              </div>
+              <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+                <button class="ghost mini" onclick={addMagpieEndpoint}>加入模型列表</button>
+                <button class="mini" onclick={assignPiMagpie}>pi 切到 Magpie</button>
+                <span class="muted" style="font-size:11px">只改 Pans Agent OS 里 pi 的任务模型；不改 Magpie 全局设置</span>
+              </div>
+            {:else}
+              <div class="muted" style="margin:8px 0">Magpie 未运行或地址不可达：{magpie?.url || 'http://127.0.0.1:3425'}（可用 MAGPIE_URL 配置）</div>
+            {/if}
+          </section>
+          <section class="chart-card">
+            <h2>Magpie 用量（近 30 天）</h2>
+            {#if magpieUsageBars.length === 0 || !(magpie?.usage?.calls || magpie?.usage?.input)}
+              <span class="muted">暂无用量数据</span>
+            {:else}
+              <div class="bars">
+                {#each magpieUsageBars as b (b.label)}
+                  <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / magpieUsageMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+          <section class="chart-card">
+            <h2>Magpie 模型</h2>
+            {#if magpieModelBars.length === 0}
+              <span class="muted">暂无模型</span>
+            {:else}
+              <div class="bars">
+                {#each magpieModelBars as b (b.key)}
+                  <div class="bar-row"><span class="bar-label" title={b.label}>{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / magpieModelMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{fmtCtx(b.value)}</b></div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+          <section class="chart-card">
+            <h2>Magpie Agent 映射</h2>
+            {#if (magpie?.agents || []).length === 0}
+              <span class="muted">未检测到 Magpie Agent 设置</span>
+            {:else}
+              <div class="bars">
+                {#each (magpie?.agents || []).slice(0, 8) as ag, i (ag.name)}
+                  <div class="bar-row"><span class="bar-label" title={ag.name}>{ag.name}</span><div class="hbar-track"><div class="hbar-fill" style="width:100%;background:{CHART_COLORS[i % CHART_COLORS.length]}"></div></div><b class="bar-val magpie-model" title={ag.model}>{ag.model}</b></div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+        </div>
+
+        <div class="chart-grid">
           <section class="chart-card">
             <h2>端点状态</h2>
             <div class="chart-row">

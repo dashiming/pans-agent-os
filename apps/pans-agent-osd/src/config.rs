@@ -26,6 +26,8 @@ pub struct Config {
     pub model_scan_subnets: String,
     pub model_scan_hosts: String,
     pub model_scan_ports: String,
+    pub magpie_url: String,
+    pub magpie_bin: String,
     pub node_name: String,
     pub host_monitors: Vec<(String, String)>,
 }
@@ -87,6 +89,8 @@ impl Config {
             model_scan_ports: env::var("MODEL_SCAN_PORTS").unwrap_or_else(|_| {
                 "3425,8000,8001,8080,8081,8082,8083,11434,1234,5000,9000,64187,30000".to_string()
             }),
+            magpie_url: env::var("MAGPIE_URL").unwrap_or_else(|_| "http://127.0.0.1:3425".to_string()),
+            magpie_bin: env::var("MAGPIE_BIN").unwrap_or_else(|_| "magpie".to_string()),
             host_monitors: parse_host_monitors(&env::var("HOST_MONITORS").unwrap_or_default()),
             node_name: env::var("PANS_NODE_NAME")
                 .ok()

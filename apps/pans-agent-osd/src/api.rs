@@ -475,6 +475,10 @@ pub async fn still_core_update(
     }
 }
 
+pub async fn magpie_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::models::magpie_status(&state).await?))
+}
+
 pub async fn list_models(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(models::list_models(&state).await?))
 }

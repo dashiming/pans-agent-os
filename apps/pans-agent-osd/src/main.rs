@@ -200,6 +200,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/stats", get(api::stats))
         .route("/sessions", get(api::list_sessions))
         .route("/sessions/{session_id}", delete(api::delete_session))
+        .route("/magpie", get(api::magpie_status))
         .route("/models", get(api::list_models))
         .route("/models/scan", post(api::scan_models))
         .route("/models/refresh", post(api::refresh_models))

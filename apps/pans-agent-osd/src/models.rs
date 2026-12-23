@@ -728,6 +728,88 @@ async fn upsert_and_probe(
     Ok(Some(row))
 }
 
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            for c in chars.by_ref() {
+                if c == 'm' { break; }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    let mut clean = String::with_capacity(out.len());
+    let mut prev = '\0';
+    for ch in out.chars() {
+        if prev == '[' && ch.is_ascii_digit() {
+            // drop trailing ANSI-ish fragments like "[1m]"
+            continue;
+        }
+        clean.push(ch);
+        prev = ch;
+    }
+    clean.replace("[1m]", "").replace("[0m", "")
+}
+
+fn magpie_agents_from_ls(stdout: &str) -> Vec<Value> {
+    let mut agents = Vec::new();
+    for raw in strip_ansi(stdout).lines() {
+        if !raw.starts_with("  ") { continue; }
+        let body = raw.trim_end();
+        let body = body.trim_start();
+        let spaces = body.find("  ").unwrap_or(usize::MAX);
+        if spaces == usize::MAX { continue; }
+        let name = body[..spaces].trim();
+        let rest = body[spaces..].trim();
+        if name.is_empty() || rest.is_empty() { continue; }
+        let mut it = rest.split_whitespace();
+        let model = it.next().unwrap_or("");
+        if model.is_empty() || model == "—" || !model.contains('/') { continue; }
+        let detail = rest[model.len()..].trim();
+        agents.push(serde_json::json!({ "name": name, "model": model, "detail": detail }));
+    }
+    agents
+}
+
+pub async fn magpie_status(state: &AppState) -> anyhow::Result<Value> {
+    let url = state.cfg.magpie_url.trim().trim_end_matches('/').to_string();
+    let empty = Value::Null;
+    let models_url = format!("{url}/v1/models");
+    let usage_url = format!("{url}/v1/magpie/usage");
+    let accounts_url = format!("{url}/v1/magpie/accounts");
+    let quotas_url = format!("{url}/v1/magpie/quotas");
+    let models_fut = fetch_json(&state.http, &models_url, "", 1200);
+    let usage_fut = fetch_json(&state.http, &usage_url, "", 1200);
+    let accounts_fut = fetch_json(&state.http, &accounts_url, "", 1200);
+    let quotas_fut = fetch_json(&state.http, &quotas_url, "", 1200);
+    let (models, usage, accounts, quotas) = tokio::join!(models_fut, usage_fut, accounts_fut, quotas_fut);
+    let online = models.is_some();
+    let model_list = models.as_ref().and_then(|v| v.get("data")).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let magpie_agents: Vec<Value> = if online {
+        let bin = state.cfg.magpie_bin.clone();
+        let out = tokio::task::spawn_blocking(move || std::process::Command::new(&bin).arg("ls").output())
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        magpie_agents_from_ls(&out)
+    } else { Vec::new() };
+    Ok(serde_json::json!({
+        "url": url,
+        "online": online,
+        "models": model_list,
+        "model_count": model_list.len(),
+        "usage": usage.unwrap_or(empty),
+        "accounts": accounts.and_then(|v| v.get("data").cloned()).unwrap_or(serde_json::json!([])),
+        "quotas": quotas.and_then(|v| v.get("data").cloned()).unwrap_or(serde_json::json!([])),
+        "agents": magpie_agents,
+        "checked_at": chrono::Utc::now().to_rfc3339(),
+    }))
+}
+
 pub async fn list_models(state: &AppState) -> anyhow::Result<Value> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
