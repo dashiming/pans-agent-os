@@ -22,7 +22,7 @@ pub struct Config {
     pub task_timeout_secs: u64,
     pub max_tool_calls_per_task: i64,
     pub max_chain_depth: i32,
-    pub herdr_bin: String,
+    pub still_agent_bin: String,
     pub model_scan_subnets: String,
     pub model_scan_hosts: String,
     pub model_scan_ports: String,
@@ -40,6 +40,12 @@ impl Config {
         } else {
             database_url
         };
+        let code_dir = env::var("CODE_DIR").unwrap_or_else(|_| ".".to_string());
+        let still_agent_bin = env::var("STILL_AGENT_BIN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("{}/bin/still-agent-core", code_dir.trim_end_matches('/')));
         Self {
             bind: env::var("PANS_AGENT_OS_BIND").unwrap_or_else(|_| "127.0.0.1:8790".to_string()),
             database_url,
@@ -50,7 +56,7 @@ impl Config {
             workspace_dir: env::var("WORKSPACE_DIR").unwrap_or_else(|_| "./data/workspace".to_string()),
             artifacts_dir: env::var("ARTIFACTS_DIR").unwrap_or_else(|_| "./data/artifacts".to_string()),
             frontend_dir: env::var("FRONTEND_DIR").unwrap_or_else(|_| "./frontend/dist".to_string()),
-            code_dir: env::var("CODE_DIR").unwrap_or_else(|_| ".".to_string()),
+            code_dir,
             auto_approve_prefix: env::var("AUTO_APPROVE_MCP_PREFIX")
                 .unwrap_or_else(|_| "mcp_pans".to_string()),
             pi_bin: env::var("PI_BIN").unwrap_or_else(|_| "pi".to_string()),
@@ -74,7 +80,7 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(3),
-            herdr_bin: env::var("HERDR_BIN").unwrap_or_else(|_| "herdr".to_string()),
+            still_agent_bin,
             model_scan_subnets: env::var("MODEL_SCAN_SUBNETS").unwrap_or_default(),
             model_scan_hosts: env::var("MODEL_SCAN_HOSTS").unwrap_or_default(),
             model_scan_ports: env::var("MODEL_SCAN_PORTS").unwrap_or_else(|_| {

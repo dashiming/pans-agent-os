@@ -441,6 +441,36 @@ pub async fn delete_agent(
     Ok(Json(json!({"deleted": id, "soft": soft})).into_response())
 }
 
+pub async fn still_core_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(state.still.status().await))
+}
+
+pub async fn still_core_check(State(state): State<AppState>) -> ApiResult<Response> {
+    match state.still.check_update().await {
+        Ok(v) => Ok(Json(v).into_response()),
+        Err(e) => Ok((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!("Still Agent update check failed: {e}")})),
+        )
+            .into_response()),
+    }
+}
+
+pub async fn still_core_update(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    match state.still.update(force).await {
+        Ok(v) => Ok(Json(v).into_response()),
+        Err(e) => Ok((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!("Still Agent core update failed: {e}")})),
+        )
+            .into_response()),
+    }
+}
+
 pub async fn list_models(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(models::list_models(&state).await?))
 }
@@ -701,9 +731,9 @@ pub async fn cancel_task(
         } else {
             complete_task(&state, id, "cancelled", None, Some("cancelled by user")).await?;
         }
-    } else if kind == "herdr" {
+    } else if kind == "herdr" || kind == "session" {
         if run_id.is_some() {
-            // The herdr watcher polls task status, sends ctrl+c and completes the task.
+            // The Still Agent watcher polls task status, sends ctrl+c and completes the task.
             sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")
                 .bind(id)
                 .execute(&state.pool)
@@ -833,7 +863,7 @@ pub async fn decide_approval(
                 .into_response());
         }
         extra = json!({"hermes": txt});
-    } else if kind == "herdr" {
+    } else if kind == "herdr" || kind == "still" {
         let target = payload
             .get("agent")
             .and_then(|v| v.as_str())
@@ -843,17 +873,17 @@ pub async fn decide_approval(
         if target.is_empty() {
             return Ok((
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": "herdr approval payload missing agent"})),
+                Json(json!({"error": "Still Agent approval payload missing agent"})),
             )
                 .into_response());
         }
         let key = if approved { "enter" } else { "esc" };
-        match crate::herdr::send_keys(&state.cfg.herdr_bin, session, &target, &[key]).await {
-            Ok(out) => extra = json!({"herdr": out}),
+        match crate::still::send_keys(&state.cfg.still_agent_bin, session, &target, &[key]).await {
+            Ok(out) => extra = json!({"still": out}),
             Err(e) => {
                 return Ok((
                     StatusCode::BAD_GATEWAY,
-                    Json(json!({"error": format!("herdr send-keys failed: {e}")})),
+                    Json(json!({"error": format!("Still Agent send-keys failed: {e}")})),
                 )
                     .into_response())
             }

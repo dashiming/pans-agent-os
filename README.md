@@ -62,16 +62,20 @@ Model adapter — LAN-discovered LLM endpoints/models, active calls, and model a
 - **Live agent runtime state**: `pans_agent_profiles` carries `status` (`idle/working/blocked/error`),
   `current_task_id`, `last_heartbeat`, `workspace`, `session_key`; the map and Dashboard show live
   status (edges animate while upstream is working, amber when blocked).
-- **常驻会话 agent (`kind=session`)**: first-class Agent OS option (display **常驻会话**, icon ◉)
-  for persistent terminal agents. Config `{ "agent": "pi" | "codex" | "claude", "session"?: "...", "cwd"?: "..." }`
-  (legacy `kind=herdr` is still accepted as an alias). Under the hood it dispatches through the local
-  herdr terminal-agent fleet (`herdr agent prompt`, poll `agent get`, read with `agent read`, cancel
-  with `ctrl+c`, `blocked` → approval center). Agent Manager now supports full CRUD for all kinds:
-  add (choose 测试回声 / Hermes Agent / Pi（直接任务）/ 常驻会话), inline 编辑 (name/kind/config/
-  cwd/session/enabled), 停用/启用, and 删除 (`DELETE /pans/api/agents/{id}` — refuses while the agent
-  has an active task; soft-deletes/hides when historical tasks exist, hard-deletes otherwise).
-  Legacy Mac agents `herdr-pi/codex/claude` were migrated to `pi-session / codex-session / claude-session`
-  (`kind=session`). Task history and links are preserved. Env: `HERDR_BIN`.
+- **Still Agent (`kind=session`)**: first-class Agent OS option (display **Still Agent**, icon ◉)
+  for persistent terminal agents. The core is the latest upstream `herdr` release rebranded and
+  integrated as **Still Agent** (managed binary `<CODE_DIR>/bin/still-agent-core`, env
+  `STILL_AGENT_BIN`; legacy `kind=herdr` still accepted). Config `{ "agent": "pi" | "codex" | "claude",
+  "session"?: "...", "cwd"?: "..." }`; the adapter calls the core CLI (`[--session s] agent prompt`,
+  `agent get`, `agent read`, `send-keys`) for dispatch, polling, cancel (`ctrl+c`) and
+  `blocked` → approval center. Console has a **Still Agent 核心** panel showing core version / latest
+  version with **检查更新** and **更新核心** buttons (`GET /pans/api/still`,
+  `POST /pans/api/still/check`, `POST /pans/api/still/update`): it fetches
+  `https://herdr.dev/latest.json`, downloads the platform asset, verifies sha256, validates
+  `--version`, and atomically replaces the core binary (keeping `.prev`) without interrupting
+  existing sessions. Agent Manager supports full CRUD for all kinds (add with Still Agent option and
+  terminal agent/session/cwd fields, inline edit, enable/disable, delete with active-task guard /
+  soft delete when history exists); migrated agents are `pi-session / codex-session / claude-session`.
 - **Chained dispatch (link scheduler)**: completed tasks fan out along outgoing `pans_agent_links`
   into normal downstream tasks (`parent_task_id`, `chain_depth`, `source_link_id`) carrying the
   upstream result + label; background dispatcher starts queued hops within `MAX_ACTIVE_TASKS`;
@@ -87,7 +91,7 @@ Model adapter — LAN-discovered LLM endpoints/models, active calls, and model a
   endpoints (`POST/DELETE /pans/api/models/endpoints`), refresh (`POST /pans/api/models/refresh`),
   and assign any advertised model to an existing agent (`POST /pans/api/agents/{id}/model`). For `pi`
   agents the assignment is injected per task (writes a `pans-<endpoint>` provider into
-  `pi-agent/models.json` and passes `--provider/--model`); `hermes`/`session（常驻会话）` keep their own harness
+  `pi-agent/models.json` and passes `--provider/--model`); `hermes`/`Still Agent` keep their own harness
   model config and show the assignment for orchestration/statistics. Agent cards in the Console map
   and Dashboard/Agent Manager rows show `🖥 host` (node name).
 
@@ -153,7 +157,7 @@ PANS_MCP_TOKEN=pans-dev-mcp-token \
 | `TASK_TIMEOUT_SECS` | `900` | per-task wall-clock timeout (Hermes/Pi) |
 | `MAX_TOOL_CALLS_PER_TASK` | `50` | tool-call cap per task |
 | `MAX_CHAIN_DEPTH` | `3` | max automatic hops along agent links |
-| `HERDR_BIN` | `herdr` | herdr CLI path used by `kind=session` / legacy `kind=herdr` (Mac: `~/.local/bin/herdr`) |
+| `STILL_AGENT_BIN` | `<CODE_DIR>/bin/still-agent-core` | Still Agent core binary (latest upstream herdr release, managed by the update button) |
 | `MODEL_SCAN_HOSTS` | — | comma-separated extra hosts to probe (e.g. Tailscale peers `100.82.102.7`) |
 | `MODEL_SCAN_SUBNETS` | auto local `/24` | CIDR list for LAN scan (defaults from local IPv4 /24) |
 | `MODEL_SCAN_PORTS` | common list | comma-separated ports scanned (3425,8000,8080-8083,11434,64187,...) |
@@ -190,6 +194,9 @@ POST /pans/api/models/endpoints     { "base_url": "...", "name"?: "...", "api_ke
 DELETE /pans/api/models/endpoints/{id}
 PATCH /pans/api/models/endpoints/{id}   { "machine"?: "DGX Spark", "name"?: "..." }
 POST /pans/api/agents/{id}/model    { "endpoint_id": "..."|null, "model": "..." }
+GET  /pans/api/still                Still Agent core status (core/latest version, path, update flags)
+POST /pans/api/still/check          check upstream latest release manifest
+POST /pans/api/still/update         download + sha256 verify + atomically replace core binary
 POST /pans/mcp                    MCP JSON-RPC (initialize, tools/list, tools/call) — Bearer PANS_MCP_TOKEN
 ```
 

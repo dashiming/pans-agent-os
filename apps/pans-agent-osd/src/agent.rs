@@ -10,7 +10,7 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use uuid::Uuid;
 
 use crate::events::{append_event, complete_task, set_task_status};
-use crate::herdr;
+use crate::still;
 use crate::models;
 use crate::scheduler;
 use crate::state::AppState;
@@ -81,7 +81,7 @@ pub async fn start_task(
             Ok(None)
         }
         "herdr" | "session" => {
-            let run_id = start_herdr(state, task_id, prompt, &config).await?;
+            let run_id = start_still_agent(state, task_id, prompt, &config).await?;
             Ok(run_id)
         }
         other => bail!("unsupported agent kind: {other}"),
@@ -386,11 +386,11 @@ async fn handle_hermes_approval(
 }
 
 // ---------------------------------------------------------------------------
-// herdr adapter: dispatch to a live terminal agent managed by the herdr fleet
-// (`herdr --session <s> agent prompt <target> ...`), poll status, read output.
+// Still Agent adapter: dispatch to a live terminal agent managed by the Still Agent core
+// (`still-agent-core --session <s> agent prompt <target> ...`), poll status, read output.
 // ---------------------------------------------------------------------------
 
-async fn start_herdr(
+async fn start_still_agent(
     state: &AppState,
     task_id: Uuid,
     prompt: &str,
@@ -403,7 +403,7 @@ async fn start_herdr(
         .trim()
         .to_string();
     if target.is_empty() {
-        bail!("herdr agent config requires 'agent' (herdr agent name)");
+        bail!("Still Agent config requires 'agent' (Still Agent target name)");
     }
     let session = cfg
         .get("session")
@@ -411,18 +411,18 @@ async fn start_herdr(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    let bin = state.cfg.herdr_bin.clone();
+    let bin = state.cfg.still_agent_bin.clone();
 
-    let agent = herdr::agent_get(&bin, session.as_deref(), &target).await?;
+    let agent = still::agent_get(&bin, session.as_deref(), &target).await?;
     let status = agent
         .get("agent_status")
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
     if status == "working" {
-        bail!("herdr agent '{target}' is busy (status=working)");
+        bail!("Still Agent '{target}' is busy (status=working)");
     }
     if status == "blocked" {
-        bail!("herdr agent '{target}' is blocked; resolve its prompt in herdr first");
+        bail!("Still Agent '{target}' is blocked; resolve its prompt in the Still Agent UI first");
     }
     let initial_completion = agent
         .get("completion_seq")
@@ -433,9 +433,9 @@ async fn start_herdr(
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
 
-    herdr::prompt(&bin, session.as_deref(), &target, prompt).await?;
+    still::prompt(&bin, session.as_deref(), &target, prompt).await?;
 
-    let run_id = format!("herdr:{target}");
+    let run_id = format!("still:{target}");
     sqlx::query("UPDATE pans_tasks SET status = 'running', run_id = $2, updated_at = now() WHERE id = $1")
         .bind(task_id)
         .bind(&run_id)
@@ -446,14 +446,14 @@ async fn start_herdr(
         task_id,
         "run.started",
         "kernel",
-        json!({"agent": "herdr", "target": target, "session": session}),
+        json!({"agent": "still", "target": target, "session": session}),
     )
     .await?;
 
     let st = state.clone();
     let prompt_owned = prompt.to_string();
     tokio::spawn(async move {
-        if let Err(e) = herdr_watch(
+        if let Err(e) = still_watch(
             st,
             task_id,
             target,
@@ -464,29 +464,29 @@ async fn start_herdr(
         )
         .await
         {
-            tracing::error!("herdr adapter failed for task {task_id}: {e:#}");
+            tracing::error!("Still Agent adapter failed for task {task_id}: {e:#}");
         }
     });
     Ok(Some(run_id))
 }
 
 
-async fn herdr_interrupt(state: &AppState, session: Option<&str>, target: &str) {
-    let bin = &state.cfg.herdr_bin;
-    let _ = herdr::send_keys(bin, session, target, &["ctrl+c"]).await;
+async fn still_interrupt(state: &AppState, session: Option<&str>, target: &str) {
+    let bin = &state.cfg.still_agent_bin;
+    let _ = still::send_keys(bin, session, target, &["ctrl+c"]).await;
     tokio::time::sleep(Duration::from_millis(1000)).await;
     // Some TUI harnesses (e.g. Codex) show a Cancel/Background/Exit menu on Ctrl+C.
-    if let Ok(a) = herdr::agent_get(bin, session, target).await {
+    if let Ok(a) = still::agent_get(bin, session, target).await {
         let st = a.get("agent_status").and_then(|v| v.as_str()).unwrap_or("");
         if matches!(st, "blocked" | "working") {
-            let _ = herdr::send_keys(bin, session, target, &["enter"]).await;
+            let _ = still::send_keys(bin, session, target, &["enter"]).await;
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn herdr_watch(
+async fn still_watch(
     state: AppState,
     task_id: Uuid,
     target: String,
@@ -495,7 +495,7 @@ async fn herdr_watch(
     initial_completion: i64,
     initial_state_seq: i64,
 ) -> anyhow::Result<()> {
-    let bin = state.cfg.herdr_bin.clone();
+    let bin = state.cfg.still_agent_bin.clone();
     let started = tokio::time::Instant::now();
     let prompt_at = tokio::time::Instant::now();
     let timeout = Duration::from_secs(state.cfg.task_timeout_secs);
@@ -509,18 +509,18 @@ async fn herdr_watch(
         .bind(task_id)
         .fetch_optional(&state.pool)
         .await?
-        .unwrap_or_else(|| "herdr".to_string());
+        .unwrap_or_else(|| "still".to_string());
 
     loop {
         if started.elapsed() > timeout {
-            herdr_interrupt(&state, session.as_deref(), &target).await;
+            still_interrupt(&state, session.as_deref(), &target).await;
             let msg = format!("task timed out after {}s", state.cfg.task_timeout_secs);
             complete_task(&state, task_id, "failed", None, Some(&msg)).await?;
             append_event(
                 &state.pool,
                 task_id,
                 "run.terminal",
-                "herdr",
+                "still",
                 json!({"status": "failed", "error": msg}),
             )
             .await?;
@@ -532,7 +532,7 @@ async fn herdr_watch(
                 .fetch_optional(&state.pool)
                 .await?;
         if matches!(task_status.as_deref(), Some("cancelling") | Some("cancelled")) {
-            herdr_interrupt(&state, session.as_deref(), &target).await;
+            still_interrupt(&state, session.as_deref(), &target).await;
             complete_task(
                 &state,
                 task_id,
@@ -545,14 +545,14 @@ async fn herdr_watch(
                 &state.pool,
                 task_id,
                 "run.terminal",
-                "herdr",
+                "still",
                 json!({"status": "cancelled", "error": "cancelled by user"}),
             )
             .await?;
             break;
         }
 
-        match herdr::agent_get(&bin, session.as_deref(), &target).await {
+        match still::agent_get(&bin, session.as_deref(), &target).await {
             Ok(agent) => {
                 failures = 0;
                 let status = agent
@@ -580,7 +580,7 @@ async fn herdr_watch(
                         &state.pool,
                         task_id,
                         "status",
-                        "herdr",
+                        "still",
                         json!({
                             "status": status,
                             "completion_seq": completion_seq,
@@ -596,7 +596,7 @@ async fn herdr_watch(
                 if status == "blocked" {
                     // Mirror the blocked prompt into the kernel approval center (one per blocked state).
                     if blocked_seq != Some(state_seq) {
-                        let ext = format!("herdr:{task_id}:{state_seq}");
+                        let ext = format!("still:{task_id}:{state_seq}");
                         let existing: Option<(Uuid, String)> = sqlx::query_as(
                             "SELECT id, status FROM pans_approval_requests WHERE external_id = $1",
                         )
@@ -604,7 +604,7 @@ async fn herdr_watch(
                         .fetch_optional(&state.pool)
                         .await?;
                         if existing.is_none() {
-                            let screen = herdr::read_output(&bin, session.as_deref(), &target, 40)
+                            let screen = still::read_output(&bin, session.as_deref(), &target, 40)
                                 .await
                                 .unwrap_or_default();
                             let aid = Uuid::new_v4();
@@ -616,7 +616,7 @@ async fn herdr_watch(
                             });
                             let res = sqlx::query(
                                 "INSERT INTO pans_approval_requests (id, task_id, kind, status, external_id, payload) \
-                                 VALUES ($1,$2,'herdr','pending',$3,$4) \
+                                 VALUES ($1,$2,'still','pending',$3,$4) \
                                  ON CONFLICT (external_id) WHERE external_id IS NOT NULL DO NOTHING",
                             )
                             .bind(aid)
@@ -630,7 +630,7 @@ async fn herdr_watch(
                                     &state.pool,
                                     task_id,
                                     "approval.requested",
-                                    "herdr",
+                                    "still",
                                     payload.clone(),
                                 )
                                 .await?;
@@ -638,7 +638,7 @@ async fn herdr_watch(
                         }
                         blocked_seq = Some(state_seq);
                     }
-                    let ext = format!("herdr:{task_id}:{state_seq}");
+                    let ext = format!("still:{task_id}:{state_seq}");
                     let ast: Option<String> = sqlx::query_scalar(
                         "SELECT status FROM pans_approval_requests WHERE external_id = $1",
                     )
@@ -651,15 +651,15 @@ async fn herdr_watch(
                             task_id,
                             "cancelled",
                             None,
-                            Some("herdr blocked prompt denied by user"),
+                            Some("Still Agent blocked prompt denied by user"),
                         )
                         .await?;
                         append_event(
                             &state.pool,
                             task_id,
                             "run.terminal",
-                            "herdr",
-                            json!({"status": "cancelled", "error": "herdr blocked prompt denied"}),
+                            "still",
+                            json!({"status": "cancelled", "error": "Still Agent blocked prompt denied"}),
                         )
                         .await?;
                         break;
@@ -670,28 +670,28 @@ async fn herdr_watch(
                         || state_seq > initial_state_seq
                         || seen_working;
                     if changed {
-                        let raw = herdr::read_output(&bin, session.as_deref(), &target, 140)
+                        let raw = still::read_output(&bin, session.as_deref(), &target, 140)
                             .await
                             .unwrap_or_default();
-                        let cleaned = herdr::extract_after_prompt(&raw, &prompt);
+                        let cleaned = still::extract_after_prompt(&raw, &prompt);
                         complete_task(&state, task_id, "completed", Some(&cleaned), None).await?;
                         append_event(
                             &state.pool,
                             task_id,
                             "run.terminal",
-                            "herdr",
+                            "still",
                             json!({"status": "completed", "output": cleaned}),
                         )
                         .await?;
                         break;
                     } else if prompt_at.elapsed() > Duration::from_secs(15) && !seen_working {
-                        let msg = "herdr prompt stalled: agent stayed idle without a new completion";
+                        let msg = "Still Agent prompt stalled: agent stayed idle without a new completion";
                         complete_task(&state, task_id, "failed", None, Some(msg)).await?;
                         append_event(
                             &state.pool,
                             task_id,
                             "run.terminal",
-                            "herdr",
+                            "still",
                             json!({"status": "failed", "error": msg}),
                         )
                         .await?;
@@ -702,13 +702,13 @@ async fn herdr_watch(
             Err(e) => {
                 failures += 1;
                 if failures >= 30 {
-                    let msg = format!("herdr unreachable: {e:#}");
+                    let msg = format!("Still Agent core unreachable: {e:#}");
                     complete_task(&state, task_id, "failed", None, Some(&msg)).await?;
                     append_event(
                         &state.pool,
                         task_id,
                         "run.terminal",
-                        "herdr",
+                        "still",
                         json!({"status": "failed", "error": msg}),
                     )
                     .await?;

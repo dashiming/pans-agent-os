@@ -2,7 +2,7 @@ mod agent;
 mod api;
 mod config;
 mod events;
-mod herdr;
+mod still;
 mod mcp;
 mod models;
 mod scheduler;
@@ -117,18 +117,19 @@ async fn main() -> anyhow::Result<()> {
         http: reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(120))
             .build()?,
+        still: crate::still::StillAgent::new(cfg.still_agent_bin.clone()),
     };
     {
         let st = state.clone();
         tokio::spawn(async move {
             // Queued chain dispatcher.
             tokio::spawn(scheduler::run_chain_dispatcher(st.clone()));
-            // Periodic herdr runtime status refresh (fleet agents changed outside the kernel).
+            // Periodic Still Agent runtime status refresh (agents changed outside the kernel).
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticker.tick().await;
-                scheduler::refresh_herdr_agents(&st).await;
+                scheduler::refresh_still_agents(&st).await;
             }
         });
     }
@@ -200,6 +201,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/models/endpoints", post(api::add_model_endpoint))
         .route("/models/endpoints/{id}", patch(api::update_model_endpoint).delete(api::delete_model_endpoint))
         .route("/agents/{id}/model", post(api::assign_agent_model))
+        .route("/still", get(api::still_core_status))
+        .route("/still/check", post(api::still_core_check))
+        .route("/still/update", post(api::still_core_update))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             api::api_auth,

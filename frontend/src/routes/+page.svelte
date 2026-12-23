@@ -57,6 +57,9 @@
   let newModelUrl = $state('');
   let newModelName = $state('');
   let newModelKey = $state('');
+  let stillInfo = $state(null);
+  let stillBusy = $state(false);
+  let stillMsg = $state('');
   let positions = $state({});
   let mapEl = $state(null);
   let connectTarget = $state(null);
@@ -191,7 +194,7 @@
     return ({ echo: 'E', native: 'E', hermes: 'H', pi: 'π', herdr: '◉', session: '◉' })[kind] || 'AI';
   }
   function kindLabel(kind) {
-    return ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: '常驻会话', herdr: '常驻会话' })[kind] || kind;
+    return ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: 'Still Agent', herdr: 'Still Agent' })[kind] || kind;
   }
 
   async function loadAgents() {
@@ -207,6 +210,26 @@
 
   async function loadLinks() {
     try { links = await api('/links'); } catch { /* ignore */ }
+  }
+
+  async function loadStill() {
+    try { stillInfo = await api('/still'); } catch { /* ignore */ }
+  }
+  async function checkStillUpdate() {
+    stillBusy = true; stillMsg = '';
+    try {
+      stillInfo = await api('/still/check', { method: 'POST', body: '{}' });
+    } catch (e) { alert(e.message); }
+    finally { stillBusy = false; }
+  }
+  async function updateStillCore() {
+    stillBusy = true; stillMsg = '';
+    try {
+      const r = await api('/still/update', { method: 'POST', body: JSON.stringify({}) });
+      stillMsg = r.updated ? `核心已更新：${r.from_version || '?'} → ${r.to_version}` : (r.message || '已是最新版本');
+      stillInfo = await api('/still');
+    } catch (e) { alert(e.message); }
+    finally { stillBusy = false; }
   }
 
   async function loadModels() {
@@ -618,7 +641,7 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
+    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadStill(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
     if (tab === 'console' || tab === 'dashboard') {
       await loadTasks();
       if (tab === 'console' && selected) await openTask(selected);
@@ -632,6 +655,7 @@
       loadTasks();
       if (next === 'console' && selected) openTask(selected);
       loadLinks();
+      loadStill();
     }
     if (next === 'models') { loadModels(); loadAgents(); }
     if (next === 'chat') loadChat();
@@ -928,7 +952,7 @@
             </div>
           {/each}
         </div>
-        <div class="muted" style="font-size:11px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；echo 无模型；hermes / herdr 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
+        <div class="muted" style="font-size:11px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；echo 无模型；hermes / Still Agent 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
       </section>
 
       <section>
@@ -1080,6 +1104,29 @@
     <div class="grid">
       <div>
         <section>
+          <h2>Still Agent 核心</h2>
+          <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <div class="row" style="flex-wrap:wrap;gap:7px">
+              <span class="pill">Still Agent</span>
+              <span class="muted">核心版本 <b>{stillInfo?.core_version || '未安装'}</b></span>
+              {#if stillInfo?.latest_version}<span class="muted">· 最新 {stillInfo.latest_version}</span>{/if}
+              {#if stillInfo?.update_available}<span class="pill status-blocked">可更新</span>{/if}
+              {#if stillInfo?.updating}<span class="pill status-working">更新中…</span>{/if}
+            </div>
+            <div class="row" style="gap:6px">
+              <button class="ghost mini" onclick={checkStillUpdate} disabled={stillBusy}>{stillBusy ? '检查中…' : '检查更新'}</button>
+              <button class="mini" onclick={updateStillCore} disabled={stillBusy}>{stillBusy ? '更新中…' : '更新核心'}</button>
+            </div>
+          </div>
+          <div class="muted" style="font-size:11px;margin-top:6px">
+            核心跟随上游 herdr 最新 release 并整合为 Still Agent；更新会下载对应平台二进制、校验 sha256 并原子替换核心文件（不打断已运行的会话）。
+            {#if stillInfo?.last_error}<span style="color:#f88">· {stillInfo.last_error}</span>{/if}
+            {#if stillMsg}<span style="color:#7ee787">· {stillMsg}</span>{/if}
+          </div>
+          <div class="muted" style="font-size:11px;margin-top:4px">核心路径：{stillInfo?.core_bin || '—'}{#if stillInfo?.checked_at} · 检查于 {stillInfo.checked_at}{/if}</div>
+        </section>
+
+        <section>
           <h2>Agent Manager</h2>
           {#each agents as a (a.id)}
             <div class="agent-mgr-row">
@@ -1100,7 +1147,7 @@
                       <option value="echo">测试回声 (echo)</option>
                       <option value="hermes">Hermes Agent</option>
                       <option value="pi">Pi（直接任务）</option>
-                      <option value="session">常驻会话</option>
+                      <option value="session">Still Agent</option>
                     </select>
                     <label class="muted" style="font-size:11px"><input type="checkbox" bind:checked={editEnabled} /> 启用</label>
                   </div>
@@ -1128,7 +1175,7 @@
                 <option value="echo">测试回声 (echo)</option>
                 <option value="hermes">Hermes Agent</option>
                 <option value="pi">Pi（直接任务）</option>
-                <option value="session">常驻会话</option>
+                <option value="session">Still Agent</option>
               </select>
               <button class="ghost" onclick={registerAgent}>添加</button>
             </div>

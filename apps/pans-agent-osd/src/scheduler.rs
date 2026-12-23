@@ -183,7 +183,7 @@ pub async fn dispatch_queued_chains(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Background loop: dispatch queued chain tasks (and refresh herdr runtime status).
+/// Background loop: dispatch queued chain tasks (and refresh Still Agent runtime status).
 pub async fn run_chain_dispatcher(state: AppState) {
     let mut ticker = tokio::time::interval(Duration::from_millis(800));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -195,12 +195,12 @@ pub async fn run_chain_dispatcher(state: AppState) {
     }
 }
 
-/// Refresh runtime status of herdr-backed agents that are idle/not running a task
-/// (reflects external working/blocked state from the herdr fleet).
-pub async fn refresh_herdr_agents(state: &AppState) {
+/// Refresh runtime status of Still Agent-backed agents that are idle/not running a task
+/// (reflects external working/blocked state from the Still Agent core).
+pub async fn refresh_still_agents(state: &AppState) {
     let rows: Vec<(String, serde_json::Value)> = match sqlx::query_as(
         "SELECT id, config FROM pans_agent_profiles \
-         WHERE kind = 'herdr' AND enabled = true AND status <> 'working'",
+         WHERE kind IN ('herdr','session') AND enabled = true AND status <> 'working'",
     )
     .fetch_all(&state.pool)
     .await
@@ -214,7 +214,7 @@ pub async fn refresh_herdr_agents(state: &AppState) {
             continue;
         }
         let session = cfg.get("session").and_then(|v| v.as_str());
-        match crate::herdr::agent_get(&state.cfg.herdr_bin, session, target).await {
+        match crate::still::agent_get(&state.cfg.still_agent_bin, session, target).await {
             Ok(agent) => {
                 let hs = agent
                     .get("agent_status")
