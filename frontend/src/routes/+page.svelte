@@ -1009,15 +1009,6 @@
       控制台{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
     </button>
   </div>
-  <div class="conn-dots" title="连接状态：绿色=已连接，灰色=未连接">
-    <span class="conn-dot {health.db ? 'on' : 'off'}" title="数据库">DB</span>
-    <span class="conn-dot {health.hermes_configured ? 'on' : 'off'}" title="Hermes">Hermes</span>
-    <span class="conn-dot {magpie?.online ? 'on' : 'off'}" title="Magpie">Magpie</span>
-  </div>
-  <div class="spacer">
-    <input id="token" bind:value={token} placeholder="API token" onchange={refreshAll} />
-    <button class="ghost" onclick={refreshAll}>刷新</button>
-  </div>
 </header>
 
 {#if tab === 'chat'}
@@ -1066,7 +1057,6 @@
             {/if}
           </div>
         {/each}
-        {#if agentConversations.length === 0}<div class="muted" style="padding:10px">暂无对话，点击上方「新建对话」开始</div>{/if}
       </div>
     </aside>
 
