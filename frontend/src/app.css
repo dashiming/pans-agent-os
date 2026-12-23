@@ -281,3 +281,11 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .map-agent-panel { background: #0c131a; border: 1px solid #1c2733; border-radius: 10px; padding: 9px; margin: 8px 0 10px; }
 .agent-actions { display: flex; gap: 4px; flex-wrap: wrap; }
 .agent-actions button { font-size: 10px; padding: 2px 6px; }
+
+.conn-dots { display: flex; gap: 6px; align-items: center; margin-left: 10px; }
+.conn-dot { font-size: 10px; padding: 3px 7px; border-radius: 999px; border: 1px solid #30363d; color: #8b949e; background: #161b22; }
+.conn-dot.on { color: #3fb950; border-color: #2ea04366; background: #12261e; box-shadow: 0 0 0 1px #2ea04322 inset; }
+.conn-dot.off { color: #6e7681; background: #21262d; filter: grayscale(1); opacity: .75; }
+.new-chat-btn { width: 100%; margin-top: 8px; padding: 11px 12px; font-size: 14px; font-weight: 700; border-radius: 10px; background: #238636; border: 1px solid #2ea043; color: #fff; cursor: pointer; }
+.new-chat-btn:hover { background: #2ea043; }
+.sidebar-head { display: block; }

@@ -1009,9 +1009,11 @@
       控制台{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
     </button>
   </div>
-  <span class="pill" class:ok={health.status === 'ok'} class:bad={health.status !== 'ok'}>
-    {health.status} · db={health.db} · hermes={health.hermes_configured}
-  </span>
+  <div class="conn-dots" title="连接状态：绿色=已连接，灰色=未连接">
+    <span class="conn-dot {health.db ? 'on' : 'off'}" title="数据库">DB</span>
+    <span class="conn-dot {health.hermes_configured ? 'on' : 'off'}" title="Hermes">Hermes</span>
+    <span class="conn-dot {magpie?.online ? 'on' : 'off'}" title="Magpie">Magpie</span>
+  </div>
   <div class="spacer">
     <input id="token" bind:value={token} placeholder="API token" onchange={refreshAll} />
     <button class="ghost" onclick={refreshAll}>刷新</button>
@@ -1025,7 +1027,7 @@
         <div>
           <b>对话</b>
         </div>
-        <button class="mini" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">新建对话</button>
+        <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建</button>
       </div>
       <div class="sidebar-scroll">
         {#each agentConversations as g (g.agent.id)}
