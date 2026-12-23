@@ -190,6 +190,7 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
 .chart-card { border: 1px solid #1c2733; border-radius: 12px; background: #0d141c; padding: 12px; }
 .chart-card h2 { margin: 0 0 8px; font-size: 13px; }
+.chart-card .bar-label { width: 112px; }
 .chart-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .chart-donut { width: 128px; height: 128px; flex: 0 0 auto; }
 .chart-legend { flex: 1; min-width: 140px; display: flex; flex-direction: column; gap: 6px; }
@@ -212,3 +213,13 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .agent-dot-bar > span { display: block; height: 100%; border-radius: 3px; }
 .health-rings { display: flex; flex-wrap: wrap; gap: 12px; }
 .health-ring-card { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 92px; padding: 6px; border: 1px solid #1a2531; border-radius: 10px; background: #0b1219; }
+
+/* Console/Models chart-aligned task rows & cards */
+.task-bar-row { display: flex; align-items: center; gap: 9px; width: 100%; background: #0b1219; border: 1px solid #1a2531; border-radius: 8px; padding: 6px 9px; color: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.task-bar-row:hover { border-color: #2f4f6b; }
+.task-bar-label { flex: 1; min-width: 120px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #c9d4df; }
+.task-bar-row .hbar-track { flex: 0 0 90px; }
+.task-bar-agent { width: 82px; text-align: right; flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.chart-card .model-assign-list { gap: 5px; }
+.chart-card .event { background: #0b1219; border: 1px solid #1a2531; }
+.chart-card .agent-mgr-row { background: #0b1219; }
