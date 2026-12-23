@@ -7,6 +7,7 @@
   const COLLAPSED_KEY = 'pans_agent_os_collapsed_agents';
   const TAB_KEY = 'pans_agent_os_tab';
   const MAP_KEY = 'pans_agent_os_map_positions_v2';
+  const CHAT_SCROLL_KEY = 'pans_chat_scroll_positions';
 
   let token = $state('pans-dev-api-token');
   let health = $state({ status: '…', db: false, hermes_configured: false });
@@ -40,6 +41,7 @@
   let memSaving = $state(false);
   let agentContext = $state(null);
   let activeUserMsg = $state(0);
+  let chatScrollMap = {};
   let stats = $state(null);
   let artifacts = $state([]);
   let chatActivity = $state('');
@@ -553,7 +555,8 @@
       lastChatSig = '';
       chatTasks = [];
       chatActivity = '';
-      await loadChat(true);
+      await loadChat();
+      await restoreChatScroll();
     } else {
       await loadChat(true);
     }
@@ -610,6 +613,27 @@
   function nearBottom() {
     if (!messagesEl) return true;
     return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 200;
+  }
+  function saveChatScroll() {
+    if (!sessionId || !messagesEl) return;
+    chatScrollMap = { ...chatScrollMap, [sessionId]: messagesEl.scrollTop };
+    try { localStorage.setItem(CHAT_SCROLL_KEY, JSON.stringify(chatScrollMap)); } catch { /* ignore */ }
+  }
+  async function restoreChatScroll() {
+    await tick();
+    if (!messagesEl) return;
+    const saved = chatScrollMap[sessionId];
+    const max = Math.max(0, messagesEl.scrollHeight - messagesEl.clientHeight);
+    if (typeof saved === 'number' && saved <= max + 4) {
+      messagesEl.scrollTop = saved;
+    } else {
+      messagesEl.scrollTop = max;
+    }
+    updateActiveUserMsg();
+  }
+  function onChatScroll() {
+    updateActiveUserMsg();
+    saveChatScroll();
   }
   function updateActiveUserMsg() {
     if (!messagesEl) return;
@@ -986,6 +1010,7 @@
   }
 
   function switchTab(next) {
+    if (tab === 'chat' && next !== 'chat') saveChatScroll();
     tab = next;
     try { localStorage.setItem(TAB_KEY, next); } catch { /* ignore */ }
     if (next === 'console' || next === 'dashboard') {
@@ -996,11 +1021,12 @@
     if (next === 'models') { loadModels(); loadAgents(); }
     if (next === 'dashboard') loadAgentContext();
     if (next === 'plugins') loadPlugins();
-    if (next === 'chat') loadChat();
+    if (next === 'chat') loadChat().finally(() => restoreChatScroll());
   }
 
   onMount(() => {
     try { collapsedAgents = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '{}') || {}; } catch { collapsedAgents = {}; }
+    try { chatScrollMap = JSON.parse(localStorage.getItem(CHAT_SCROLL_KEY) || '{}') || {}; } catch { chatScrollMap = {}; }
     const saved = localStorage.getItem(SESSION_KEY);
     sessionId = saved || uuid();
     if (!saved) localStorage.setItem(SESSION_KEY, sessionId);
@@ -1121,7 +1147,7 @@
         {/if}
         <span class="muted chat-head-session">会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span>
       </div>
-      <div class="messages" bind:this={messagesEl} onscroll={updateActiveUserMsg}>
+      <div class="messages" bind:this={messagesEl} onscroll={onChatScroll}>
         <div class="chat-inner">
           {#if chatTasks.length === 0}
             <div class="empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
