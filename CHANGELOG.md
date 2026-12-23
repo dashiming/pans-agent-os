@@ -11,10 +11,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - **Separate Dashboard and Console tabs** in the SvelteKit console; Dashboard shows stats, connected
   agents, recent tasks and health, Console owns the operational views.
 - **Agent coordination map** in Console: big-icon agent cards with drag positions (persisted in
-  localStorage), SVG directed links stored in `pans_agent_links`; drag a node onto another agent to
-  connect (upstream → downstream), drop on empty space to reposition, click a link line to cancel
-  (wide invisible hit area, red hover; chip `×` still works); `派任务` jumps to chat with that agent
-  selected.
+  localStorage), SVG directed links stored in `pans_agent_links`; each node has left (input) / right
+  (output) round ports; click a node/port to pull out a dashed rubber-band line and click a target to
+  connect (Esc / empty click cancels); dragging onto another agent also connects; drop on empty space
+  repositions; click a link line to cancel (wide hit area, red hover; chip `×` still works).
 - **Links API**: `GET/POST /pans/api/links`, `DELETE /pans/api/links/{id}`, `agent_links` in `/stats`.
 - **Chat dispatch chips**: `分派给` agent selector above the chat composer; downstream link hint;
   sending a message dispatches the task to the selected agent; a red `■ 停止` button appears next to

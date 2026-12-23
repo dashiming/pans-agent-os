@@ -41,10 +41,12 @@ Console — Agent coordination map with big icons and links, plus Agent Manager,
   FTS + ILIKE fallback; startup backfill for legacy rows.
 - **Console & Dashboard (separate tabs)**: Dashboard (stats / connected agents / recent tasks / health);
   Console (Agent coordination map, Agent Manager, new task, tasks, artifacts, approvals, memory, task inspector).
-- **Agent coordination map**: big-icon topology of connected agents in the Console; drag an agent
-  node onto another agent to create a persisted directed link (dragged = upstream → dropped = downstream);
-  drop on empty space repositions the node; click a link line to cancel it (wide invisible hit area,
-  red hover; link chip `×` still works). Completed tasks fan out along links (see chained dispatch below).
+- **Agent coordination map**: big-icon topology of connected agents in the Console; every agent node
+  has round **ports** on its left (input) and right (output). **Click** a node/port to pull out a
+  dashed rubber-band line, then click a target agent to connect (Esc / click empty space cancels);
+  dragging a node onto another agent also connects (dragged = upstream → dropped = downstream), while
+  dropping on empty space repositions; click a link line to cancel it (wide hit area, red hover; chip
+  `×` still works). Completed tasks fan out along links (see chained dispatch below).
 - **Task dispatch in chat**: `分派给` agent chips in the chat composer select the executing agent for each
   message; `派任务` on an agent card jumps to chat with that agent selected. While a task is
   running in the chat, a red `■ 停止` button next to `发送` cancels it via

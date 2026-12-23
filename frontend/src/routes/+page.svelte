@@ -49,6 +49,8 @@
   let mapEl = $state(null);
   let connectTarget = $state(null);
   let dragFrom = $state(null);
+  let pendingFrom = $state(null);
+  let pendingCursor = $state(null);
 
   let timer = null;
 
@@ -119,6 +121,44 @@
   function statusClass(a) {
     if (!a.enabled) return 'status-off';
     return 'status-' + (a.status || 'idle');
+  }
+
+  function portPos(id, side = 'out') {
+    const p = pos(id);
+    const rect = mapEl ? mapEl.getBoundingClientRect() : null;
+    const half = rect && rect.width > 0 ? (102 * 900) / rect.width : 78;
+    return { x: p.x + (side === 'out' ? half : -half), y: p.y };
+  }
+
+  function startPending(id) {
+    pendingFrom = id;
+    const pp = portPos(id, 'out');
+    pendingCursor = { x: pp.x, y: pp.y };
+    connectTarget = null;
+  }
+
+  function cancelPending() {
+    pendingFrom = null;
+    pendingCursor = null;
+    connectTarget = null;
+  }
+
+  function onWindowPointerMove(ev) {
+    if (!pendingFrom || !mapEl) return;
+    const rect = mapEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    pendingCursor = {
+      x: clamp(((ev.clientX - rect.left) * 900) / rect.width, 8, 892),
+      y: clamp(((ev.clientY - rect.top) * 460) / rect.height, 8, 452),
+    };
+    const el = document.elementFromPoint(ev.clientX, ev.clientY);
+    const node = el && el.closest ? el.closest('.agent-node') : null;
+    const tid = node ? node.dataset.agent : null;
+    connectTarget = tid && tid !== pendingFrom ? tid : null;
+  }
+
+  function onWindowKeydown(ev) {
+    if (ev.key === 'Escape' && pendingFrom) cancelPending();
   }
 
   function agentIcon(kind) {
@@ -361,13 +401,27 @@
       if (dropTarget && dropTarget !== a.id) {
         // Dropped on another agent: snap the node back and create the link (upstream -> downstream).
         positions = { ...positions, [a.id]: { x: ox, y: oy } };
-        createLink(a.id, dropTarget);
+        const from = pendingFrom && pendingFrom !== a.id ? pendingFrom : a.id;
+        cancelPending();
+        createLink(from, dropTarget);
       } else if (moved) {
         try {
           const cur = JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {};
           cur[a.id] = positions[a.id];
           localStorage.setItem(MAP_KEY, JSON.stringify(cur));
         } catch { /* ignore */ }
+      } else if (pendingFrom) {
+        // Click-to-connect: a second click completes the link (or cancels when clicking the source again).
+        if (pendingFrom === a.id) {
+          cancelPending();
+        } else {
+          const from = pendingFrom;
+          cancelPending();
+          createLink(from, a.id);
+        }
+      } else {
+        // Plain click: start a rubber-band dashed connection from this node.
+        startPending(a.id);
       }
     };
     window.addEventListener('pointermove', move);
@@ -478,6 +532,8 @@
 
   onDestroy(() => { if (timer) clearInterval(timer); });
 </script>
+
+<svelte:window onpointermove={onWindowPointerMove} onkeydown={onWindowKeydown} />
 
 <header>
   <h1>Pans Agent OS</h1>
@@ -660,19 +716,28 @@
 {:else}
   <div class="console-view">
     <section class="map-card">
-      <h2>Agent 协调地图 <span class="muted map-sub">· 拖动节点到另一 Agent 上连线（上游 → 下游，完成后自动串联下游）；点击连线取消；拖到空白处调整布局</span></h2>
-      {#if dragFrom && connectTarget}
+      <h2>Agent 协调地图 <span class="muted map-sub">· 点击节点拉出虚线再点目标 Agent，或拖节点到目标上连线；点击连线取消；拖到空白处调整布局</span></h2>
+      {#if pendingFrom}
+        <div class="connect-banner">
+          连线中：<b>{pendingFrom}</b>{#if connectTarget} → <b>{connectTarget}</b>{/if} · 点击目标 Agent 完成，点击空白或按 Esc 取消
+        </div>
+      {:else if dragFrom && connectTarget}
         <div class="connect-banner">
           松开建立连线：<b>{dragFrom}</b> → <b>{connectTarget}</b>
         </div>
       {/if}
-      <div class="agent-map" bind:this={mapEl}>
+      <div class="agent-map" class:wiring={!!pendingFrom} bind:this={mapEl}
+        onpointerdown={(e) => { if (pendingFrom && !e.target.closest('.agent-node') && !e.target.closest('.edge-hit')) cancelPending(); }}>
         <svg class="edges" viewBox="0 0 900 460" preserveAspectRatio="none" aria-hidden="true">
           <defs>
             <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M 0 0 L 10 5 L 0 10 z" fill="#4b8fd6" />
             </marker>
           </defs>
+          {#if pendingFrom && pendingCursor}
+            {@const sp = portPos(pendingFrom, 'out')}
+            <line class="edge-preview" x1={sp.x} y1={sp.y} x2={pendingCursor.x} y2={pendingCursor.y} marker-end="url(#arrow)" vector-effect="non-scaling-stroke" />
+          {/if}
           {#each links as l (l.id)}
             {#if positions[l.from_agent] && positions[l.to_agent]}
               {@const g = edgePoints(l)}
@@ -697,6 +762,7 @@
             class="agent-node"
             class:disabled={!a.enabled}
             class:dragging={dragFrom === a.id}
+            class:connecting={pendingFrom === a.id}
             class:connect-target={connectTarget === a.id}
             class:working={a.enabled && a.status === 'working'}
             class:blocked={a.enabled && a.status === 'blocked'}
@@ -705,7 +771,9 @@
             onpointerdown={(e) => startDrag(e, a)}
             title="拖动节点调整位置；拖到另一个 Agent 上即可连线"
           >
+            <span class="port port-in" title="输入端口"></span>
             <div class="agent-icon kind-{a.kind}">{agentIcon(a.kind)}</div>
+            <span class="port port-out" title="输出端口（点击或拖动连线）"></span>
             <div class="agent-meta">
               <b>{a.id}</b>
               <div class="muted node-sub">{a.name}</div>
@@ -723,7 +791,7 @@
       </div>
       <div class="link-bar">
         {#if links.length === 0}
-          <span class="muted">还没有连线。拖动一个 Agent 节点到另一个 Agent 上即可建立连线（方向：上游 → 下游）；点击连线可取消连线；拖到空白处调整节点位置。</span>
+          <span class="muted">还没有连线。点击 Agent 节点（或左右小圆点）拉出虚线，再点目标 Agent 完成连线；也可把节点直接拖到目标 Agent 上连线（方向：上游 → 下游）；点击连线可取消；拖到空白处调整位置。</span>
         {:else}
           {#each links as l (l.id)}
             <span class="link-chip">
