@@ -17,6 +17,7 @@
   let chatTasks = $state([]);
   let sessions = $state([]);
   let collapsedAgents = $state({});
+  let hiddenNew = $state({});
   let chatInput = $state('');
   let chatAgent = $state('echo');
   let sending = $state(false);
@@ -555,8 +556,16 @@
     }
   }
   async function newSessionFor(agentId) {
-    if (agentId) setChatAgent(agentId);
+    if (agentId) {
+      hiddenNew = { ...hiddenNew, [agentId]: false };
+      setChatAgent(agentId);
+    }
     await newSession();
+  }
+  function dismissNewConversation(agentId) {
+    hiddenNew = { ...hiddenNew, [agentId]: true };
+    const rest = (sessions || []).find((x) => (x.last_agent || '') === agentId);
+    if (rest) openConversation(rest);
   }
   async function assignChatAgent(id) {
     if (!id || id === chatAgent) return;
@@ -1032,13 +1041,13 @@
             </div>
             {#if !collapsedAgents[g.agent.id]}
               <div class="conv-list">
-                {#if chatAgent === g.agent.id && !sessions.some((s) => s.session_id === sessionId)}
+                {#if chatAgent === g.agent.id && !hiddenNew[g.agent.id] && !sessions.some((s) => s.session_id === sessionId)}
                   <div class="conv-row active">
                     <button class="conv-open" onclick={() => {}}>
                       <span class="conv-title">新对话</span>
                       <span class="conv-meta"><span class="muted">待开始</span></span>
                     </button>
-                    <button class="conv-del" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title="清除新对话">×</button>
+                    <button class="conv-del" onclick={(e) => { e.stopPropagation(); dismissNewConversation(g.agent.id); }} title="删除新对话">×</button>
                   </div>
                 {/if}
                 {#each g.items as s (s.session_id)}
