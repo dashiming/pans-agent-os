@@ -1,6 +1,6 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte';
-  import SvelteMarkdown from '@humanspeak/svelte-markdown';
+  import { ChatMessage, markdownPart } from '@ljoukov/chat';
 
   const SESSION_KEY = 'pans_agent_os_session';
   const AGENT_KEY = 'pans_agent_os_agent';
@@ -527,6 +527,9 @@
 
   function fmtTime(iso) {
     try { return new Date(iso).toLocaleTimeString(); } catch { return ''; }
+  }
+  function chatMessageFor(t, role, text) {
+    return { id: t.id + '-' + role, role, parts: [markdownPart(text)] };
   }
   function sessionTitle(s) {
     const t = (s.title || '').replace(/\s+/g, ' ').trim();
@@ -1153,11 +1156,11 @@
             <div class="empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
           {/if}
           {#each chatTasks as t, i (t.id)}
-            <div class="msg user" id={"user-msg-" + i}><div class="bubble md"><SvelteMarkdown source={t.prompt} /></div></div>
+            <div class="msg user" id={"user-msg-" + i}><ChatMessage message={chatMessageFor(t, 'user', t.prompt)} /></div>
             {#if t.status === 'completed'}
               <div class="msg assistant">
                 <div>
-                  <div class="bubble md"><SvelteMarkdown source={t.result || '(空回复)'} /></div>
+                  <ChatMessage message={chatMessageFor(t, 'assistant', t.result || '(空回复)')} />
                   <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
                 </div>
               </div>

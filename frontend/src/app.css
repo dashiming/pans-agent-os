@@ -348,3 +348,25 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .mem-types-card .bar-row { margin-bottom: 6px; }
 
 .running-line { color: #8b949e; font-size: 12px; line-height: 1.4; }
+
+.chat-message { width: 100%; }
+.msg.user .chat-message { display: flex; justify-content: flex-end; }
+.chat-message__bubble { background: #121b26; border: 1px solid #1e2c3c; border-radius: 12px; padding: 8px 12px; max-width: 78%; line-height: 1.38; font-size: 13.5px; word-break: break-word; }
+.msg.user .chat-message__bubble { background: #1d6ef2; border-color: #1d6ef2; color: #fff; border-bottom-right-radius: 4px; }
+.assistant .chat-message__bubble { border-bottom-left-radius: 4px; }
+.chat-message__markdown { line-height: 1.38; }
+.chat-message__markdown > *:first-child { margin-top: 0; }
+.chat-message__markdown > *:last-child { margin-bottom: 0; }
+.chat-message__markdown p { margin: 0 0 4px; }
+.chat-message__markdown h1, .chat-message__markdown h2, .chat-message__markdown h3, .chat-message__markdown h4 { margin: 7px 0 4px; font-size: 13.5px; color: #e6edf3; }
+.chat-message__markdown ul, .chat-message__markdown ol { margin: 4px 0 5px; padding-left: 18px; }
+.chat-message__markdown li { margin: 1px 0; }
+.chat-message__markdown code { background: #161b22; border: 1px solid #30363d; border-radius: 5px; padding: 1px 5px; font-size: 12px; }
+.chat-message__markdown pre { background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 8px 10px; overflow: auto; margin: 6px 0; line-height: 1.35; }
+.chat-message__markdown pre code { background: transparent; border: 0; padding: 0; }
+.chat-message__markdown blockquote { border-left: 3px solid #3b82f6; margin: 5px 0; padding: 2px 8px; color: #9ca3af; }
+.chat-message__markdown table { border-collapse: collapse; margin: 6px 0; font-size: 12px; }
+.chat-message__markdown th, .chat-message__markdown td { border: 1px solid #30363d; padding: 4px 8px; }
+.chat-message__markdown a { color: #58a6ff; text-decoration: none; }
+.msg.user .chat-message__markdown a { color: #fff; text-decoration: underline; }
+.chat-message__markdown hr { border: 0; border-top: 1px solid #30363d; margin: 7px 0; }
