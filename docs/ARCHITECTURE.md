@@ -97,7 +97,7 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 
 - **数据表**：`pans_agent_links(id uuid, from_agent → pans_agent_profiles.id, to_agent → pans_agent_profiles.id, label, created_at)`，方向表示上游 → 下游，禁止自环，`(from_agent, to_agent)` 唯一；删除 Agent 级联删除连线。
 - **API**：`GET /pans/api/links` · `POST /pans/api/links {from_agent, to_agent, label?}`（重复对更新 label） · `DELETE /pans/api/links/{id}`；`GET /pans/api/stats` 增加 `agent_links` 计数。
-- **控制台地图（Console 页顶部）**：每个已注册 Agent 一张大图标卡片（E / H / π，按 kind 着色），SVG 箭头连线；支持拖拽节点（逻辑坐标 900×460，位置存 localStorage `pans_agent_os_map_positions`）、点「连线」再点目标 Agent 建立有向边、点连线胶囊 × 删除、点「派任务」跳转对话框；Esc 取消连线。
+- **控制台地图（Console 页顶部）**：每个已注册 Agent 一张大图标卡片（E / H / π / ⇄，按 kind 着色），SVG 箭头连线；**拖拽连接**：把一个 Agent 节点拖到另一个 Agent 节点上松开即建立有向连线（拖动的为上游，落点为下游；拖动中目标节点高亮并提示「松开建立连线：A → B」，连线后节点自动弹回原位，已有同向连线则跳过）；**拖到空白处**只调整节点位置（localStorage `pans_agent_os_map_positions_v2` 保存自定义坐标，默认 2×3 网格）；**点击连线取消**：每条连线有一条 18px 透明点击热区，悬停变红，点击即删除；底部连线胶囊 × 也可删除；卡片保留「派任务」按钮。
 - **连线上状态流动**：地图连线根据上游 Agent 的 `status` 变色/动画（`working` 蓝色流动虚线，`blocked` 琥珀色，`idle` 暗色）。
 - **已实现自动串联**：任务 `completed` 后，`events::complete_task` 调用 `scheduler::enqueue_downstream`，按 `pans_agent_links` 出边（目标 `enabled=true` 且 `depth < MAX_CHAIN_DEPTH`，默认 3）创建下游任务：`status='queued'`、`parent_task_id`、`chain_depth`、`source_link_id`，prompt 带原始任务、上游结果（截断 6000 字符）和 link label；源任务追加 `chain.spawned`，下游记录 `task.created`（actor=scheduler）。后台 `run_chain_dispatcher` 每 800ms 按容量（`MAX_ACTIVE_TASKS`）认领并启动 queued 串联任务；禁用目标不入队；循环由深度上限截断；每个环节仍是独立 task，可审批/审计；`session_id` 沿用源任务，便于在对话框看到整条链。
 

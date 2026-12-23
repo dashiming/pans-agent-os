@@ -47,7 +47,8 @@
   let links = $state([]);
   let positions = $state({});
   let mapEl = $state(null);
-  let connectFrom = $state(null);
+  let connectTarget = $state(null);
+  let dragFrom = $state(null);
 
   let timer = null;
 
@@ -307,12 +308,9 @@
     chatInputEl?.focus();
   }
 
-  function toggleConnect(id) {
-    connectFrom = connectFrom === id ? null : id;
-  }
-
   async function createLink(from, to, label = '') {
     if (!from || !to || from === to) return;
+    if (links.some((l) => l.from_agent === from && l.to_agent === to)) return;
     try {
       await api('/links', { method: 'POST', body: JSON.stringify({ from_agent: from, to_agent: to, label }) });
       await loadLinks();
@@ -328,16 +326,6 @@
     } catch (e) { alert(e.message); }
   }
 
-  function toggleConnectAndMaybeFinish(id) {
-    if (connectFrom && connectFrom !== id) {
-      const from = connectFrom;
-      connectFrom = null;
-      createLink(from, id);
-    } else {
-      toggleConnect(id);
-    }
-  }
-
   function clamp(v, min, max) {
     return Math.max(min, Math.min(max, v));
   }
@@ -351,23 +339,35 @@
     const p = pos(a.id);
     const sx = e.clientX, sy = e.clientY, ox = p.x, oy = p.y;
     let moved = false;
+    let target = null;
+    dragFrom = a.id;
     const move = (ev) => {
       const dx = ((ev.clientX - sx) * 900) / rect.width;
       const dy = ((ev.clientY - sy) * 460) / rect.height;
       if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
       positions = { ...positions, [a.id]: { x: clamp(ox + dx, 70, 830), y: clamp(oy + dy, 55, 405) } };
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const node = el && el.closest ? el.closest('.agent-node') : null;
+      const tid = node ? node.dataset.agent : null;
+      target = tid && tid !== a.id ? tid : null;
+      connectTarget = target;
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      if (moved) {
+      const dropTarget = target;
+      connectTarget = null;
+      dragFrom = null;
+      if (dropTarget && dropTarget !== a.id) {
+        // Dropped on another agent: snap the node back and create the link (upstream -> downstream).
+        positions = { ...positions, [a.id]: { x: ox, y: oy } };
+        createLink(a.id, dropTarget);
+      } else if (moved) {
         try {
           const cur = JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {};
           cur[a.id] = positions[a.id];
           localStorage.setItem(MAP_KEY, JSON.stringify(cur));
         } catch { /* ignore */ }
-      } else if (connectFrom) {
-        toggleConnectAndMaybeFinish(a.id);
       }
     };
     window.addEventListener('pointermove', move);
@@ -388,10 +388,6 @@
       mx: (a.x + b.x) / 2,
       my: (a.y + b.y) / 2,
     };
-  }
-
-  function onWindowKeydown(e) {
-    if (e.key === 'Escape') connectFrom = null;
   }
 
   async function loadApprovals() {
@@ -482,8 +478,6 @@
 
   onDestroy(() => { if (timer) clearInterval(timer); });
 </script>
-
-<svelte:window onkeydown={onWindowKeydown} />
 
 <header>
   <h1>Pans Agent OS</h1>
@@ -666,11 +660,10 @@
 {:else}
   <div class="console-view">
     <section class="map-card">
-      <h2>Agent 协调地图 <span class="muted map-sub">· 点「连线」再点目标 Agent，方向为上游 → 下游（任务完成后自动串联下游）；拖动卡片调整布局</span></h2>
-      {#if connectFrom}
+      <h2>Agent 协调地图 <span class="muted map-sub">· 拖动节点到另一 Agent 上连线（上游 → 下游，完成后自动串联下游）；点击连线取消；拖到空白处调整布局</span></h2>
+      {#if dragFrom && connectTarget}
         <div class="connect-banner">
-          正在连线：<b>{connectFrom}</b> → 点击目标 Agent 完成
-          <button class="ghost mini" onclick={() => (connectFrom = null)}>取消（Esc）</button>
+          松开建立连线：<b>{dragFrom}</b> → <b>{connectTarget}</b>
         </div>
       {/if}
       <div class="agent-map" bind:this={mapEl}>
@@ -683,9 +676,14 @@
           {#each links as l (l.id)}
             {#if positions[l.from_agent] && positions[l.to_agent]}
               {@const g = edgePoints(l)}
-              <g>
+              <g class="edge-group">
                 <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke="#3f74ad" stroke-width="2" vector-effect="non-scaling-stroke" marker-end="url(#arrow)"
                   class={statusOf(l.from_agent) === 'working' ? 'edge flowing' : (statusOf(l.from_agent) === 'blocked' ? 'edge blocked' : 'edge')} />
+                <line class="edge-hit" x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2}
+                  onclick={(e) => { e.stopPropagation(); deleteLink(l.id); }}
+                  onpointerdown={(e) => e.stopPropagation()}>
+                  <title>点击取消连线 {l.from_agent} → {l.to_agent}</title>
+                </line>
                 {#if l.label}
                   <text x={g.mx} y={g.my - 6} text-anchor="middle" fill="#8fb3d9" font-size="12">{l.label}</text>
                 {/if}
@@ -698,13 +696,14 @@
           <div
             class="agent-node"
             class:disabled={!a.enabled}
-            class:connecting={connectFrom === a.id}
-            class:targetable={connectFrom && connectFrom !== a.id}
+            class:dragging={dragFrom === a.id}
+            class:connect-target={connectTarget === a.id}
             class:working={a.enabled && a.status === 'working'}
             class:blocked={a.enabled && a.status === 'blocked'}
+            data-agent={a.id}
             style="left:{p.x / 9}%; top:{p.y / 4.6}%"
             onpointerdown={(e) => startDrag(e, a)}
-            title="拖动调整位置；连线模式下点击此 Agent 完成连线"
+            title="拖动节点调整位置；拖到另一个 Agent 上即可连线"
           >
             <div class="agent-icon kind-{a.kind}">{agentIcon(a.kind)}</div>
             <div class="agent-meta">
@@ -717,7 +716,6 @@
               {#if a.workspace}<div class="node-ws muted" title={a.workspace}>{a.workspace.split('/').pop() || a.workspace}</div>{/if}
               <div class="agent-actions">
                 <button class="mini" onclick={(e) => { e.stopPropagation(); dispatchTo(a); }}>派任务</button>
-                <button class="mini ghost" onclick={(e) => { e.stopPropagation(); toggleConnect(a.id); }}>{connectFrom === a.id ? '取消' : '连线'}</button>
               </div>
             </div>
           </div>
@@ -725,7 +723,7 @@
       </div>
       <div class="link-bar">
         {#if links.length === 0}
-          <span class="muted">还没有连线。点 Agent 卡片上的「连线」，再点目标 Agent 即可建立方向（上游 → 下游），为后续多 Agent 串联派单预留。</span>
+          <span class="muted">还没有连线。拖动一个 Agent 节点到另一个 Agent 上即可建立连线（方向：上游 → 下游）；点击连线可取消连线；拖到空白处调整节点位置。</span>
         {:else}
           {#each links as l (l.id)}
             <span class="link-chip">
