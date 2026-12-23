@@ -296,6 +296,84 @@ pub async fn update_agent(
     Ok(Json(row.unwrap_or_else(|| json!({"id": id}))).into_response())
 }
 
+
+pub async fn list_links(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
+         (SELECT id, from_agent, to_agent, label, created_at FROM pans_agent_links ORDER BY created_at, id) t",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+pub async fn create_link(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let from = body
+        .get("from_agent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let to = body
+        .get("to_agent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let label = body
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if from.is_empty() || to.is_empty() || from == to {
+        return Ok(client_error("from_agent and to_agent are required and must differ"));
+    }
+    let existing: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pans_agent_profiles WHERE id = $1 OR id = $2")
+            .bind(&from)
+            .bind(&to)
+            .fetch_one(&state.pool)
+            .await?;
+    if existing < 2 {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "agent not found"}))).into_response());
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO pans_agent_links (from_agent, to_agent, label) VALUES ($1,$2,$3) \
+         ON CONFLICT (from_agent, to_agent) DO UPDATE SET label = EXCLUDED.label RETURNING id",
+    )
+    .bind(&from)
+    .bind(&to)
+    .bind(&label)
+    .fetch_one(&state.pool)
+    .await?;
+    let row: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM (SELECT id, from_agent, to_agent, label, created_at FROM pans_agent_links WHERE id = $1) t",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(row.unwrap_or_else(|| json!({"id": id})))).into_response())
+}
+
+pub async fn delete_link(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Response> {
+    let n = sqlx::query("DELETE FROM pans_agent_links WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "link not found"}))).into_response());
+    }
+    Ok(Json(json!({"deleted": id})).into_response())
+}
+
 pub async fn list_tasks(
     State(state): State<AppState>,
     Query(q): Query<Value>,
@@ -724,12 +802,16 @@ pub async fn stats(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let artifacts: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_artifacts")
         .fetch_one(&state.pool)
         .await?;
+    let agent_links: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_agent_links")
+        .fetch_one(&state.pool)
+        .await?;
     Ok(Json(json!({
         "tasks_by_status": tasks_by_status,
         "pending_approvals": pending_approvals,
         "memories": memories,
         "tool_calls": tool_calls,
         "artifacts": artifacts,
+        "agent_links": agent_links,
     })))
 }
 

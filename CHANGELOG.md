@@ -4,6 +4,25 @@ All notable changes to Pans Agent OS are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Separate Dashboard and Console tabs** in the SvelteKit console; Dashboard shows stats, connected
+  agents, recent tasks and health, Console owns the operational views.
+- **Agent coordination map** in Console: big-icon agent cards with drag positions (persisted in
+  localStorage), SVG directed links stored in `pans_agent_links`; click `连线` then a target agent
+  (or Esc to cancel), `×` chip removes a link; `派任务` jumps to chat with that agent selected.
+- **Links API**: `GET/POST /pans/api/links`, `DELETE /pans/api/links/{id}`, `agent_links` in `/stats`.
+- **Chat dispatch chips**: `分派给` agent selector above the chat composer; downstream link hint;
+  sending a message dispatches the task to the selected agent.
+
+### Research
+
+- Surveyed the local **herdr** agent-fleet mechanism (0.9.5, fleet `pi/codex/claude`, CLI
+  `agent list/prompt/read/send-keys`); not integrated into the kernel yet, documented as a future
+  `herdr` adapter in `docs/ARCHITECTURE.md`.
+
 ## [0.1.0] — 2026-12-23
 
 **Phase 1: single-node Pans Agent OS kernel.** A Rust control plane that owns tasks, tool policy,

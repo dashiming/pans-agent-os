@@ -1,6 +1,11 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte';
 
+  const SESSION_KEY = 'pans_agent_os_session';
+  const AGENT_KEY = 'pans_agent_os_agent';
+  const TAB_KEY = 'pans_agent_os_tab';
+  const MAP_KEY = 'pans_agent_os_map_positions';
+
   let token = $state('pans-dev-api-token');
   let health = $state({ status: '…', db: false, hermes_configured: false });
   let agents = $state([]);
@@ -16,7 +21,7 @@
   let chatInputEl = $state(null);
   let lastChatSig = '';
 
-  // console
+  // console / dashboard
   let allTasks = $state([]);
   let selected = $state(null);
   let taskDetail = $state(null);
@@ -33,7 +38,16 @@
   let newAgentName = $state('');
   let newAgentKind = $state('echo');
 
+  // agent map / links
+  let links = $state([]);
+  let positions = $state({});
+  let mapEl = $state(null);
+  let connectFrom = $state(null);
+
   let timer = null;
+
+  let enabledAgents = $derived(agents.filter((a) => a.enabled));
+  let chatDownstream = $derived(links.filter((l) => l.from_agent === chatAgent).map((l) => l.to_agent));
 
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'sess-' + Date.now() + '-' + Math.random().toString(16).slice(2));
 
@@ -56,15 +70,44 @@
     }
   }
 
+  function defaultPos(index, count) {
+    if (count <= 1) return { x: 450, y: 230 };
+    if (count === 2) return { x: index === 0 ? 260 : 640, y: 230 };
+    const angle = -Math.PI / 2 + (2 * Math.PI * index) / count;
+    return { x: 450 + 310 * Math.cos(angle), y: 235 + 150 * Math.sin(angle) };
+  }
+
+  function ensurePositions(list) {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {}; } catch { saved = {}; }
+    const next = {};
+    list.forEach((a, i) => {
+      next[a.id] = saved[a.id] || defaultPos(i, list.length);
+    });
+    positions = next;
+  }
+
+  function pos(id) {
+    return positions[id] || { x: 450, y: 230 };
+  }
+
+  function agentIcon(kind) {
+    return ({ echo: 'E', native: 'E', hermes: 'H', pi: 'π' })[kind] || 'AI';
+  }
+
   async function loadAgents() {
     try {
       agents = await api('/agents');
-      const enabled = agents.filter((a) => a.enabled);
-      if (!enabled.some((a) => a.id === chatAgent)) {
-        chatAgent = localStorage.getItem('pans_agent_os_agent') || (enabled.some((a) => a.id === 'hermes') ? 'hermes' : (enabled[0]?.id || 'echo'));
+      ensurePositions(agents);
+      if (!enabledAgents.some((a) => a.id === chatAgent)) {
+        chatAgent = localStorage.getItem(AGENT_KEY) || (enabledAgents.some((a) => a.id === 'hermes') ? 'hermes' : (enabledAgents[0]?.id || 'echo'));
       }
-      if (!enabled.some((a) => a.id === consoleAgent)) consoleAgent = enabled[0]?.id || 'echo';
+      if (!enabledAgents.some((a) => a.id === consoleAgent)) consoleAgent = enabledAgents[0]?.id || 'echo';
     } catch { /* token not set yet */ }
+  }
+
+  async function loadLinks() {
+    try { links = await api('/links'); } catch { /* ignore */ }
   }
 
   function fmtTime(iso) {
@@ -163,7 +206,7 @@
 
   function newSession() {
     sessionId = uuid();
-    localStorage.setItem('pans_agent_os_session', sessionId);
+    localStorage.setItem(SESSION_KEY, sessionId);
     lastChatSig = '';
     chatTasks = [];
   }
@@ -178,6 +221,105 @@
     const el = e.target;
     el.style.height = 'auto';
     el.style.height = Math.min(el.scrollHeight, 180) + 'px';
+  }
+
+  function setChatAgent(id) {
+    chatAgent = id;
+    localStorage.setItem(AGENT_KEY, id);
+  }
+
+  async function dispatchTo(a) {
+    if (!a.enabled) {
+      alert('该 Agent 已停用，请先在控制台启用');
+      return;
+    }
+    setChatAgent(a.id);
+    switchTab('chat');
+    await tick();
+    chatInputEl?.focus();
+  }
+
+  function toggleConnect(id) {
+    connectFrom = connectFrom === id ? null : id;
+  }
+
+  async function createLink(from, to, label = '') {
+    if (!from || !to || from === to) return;
+    try {
+      await api('/links', { method: 'POST', body: JSON.stringify({ from_agent: from, to_agent: to, label }) });
+      await loadLinks();
+      await loadStats();
+    } catch (e) { alert(e.message); }
+  }
+
+  async function deleteLink(id) {
+    try {
+      await api('/links/' + id, { method: 'DELETE' });
+      await loadLinks();
+      await loadStats();
+    } catch (e) { alert(e.message); }
+  }
+
+  function toggleConnectAndMaybeFinish(id) {
+    if (connectFrom && connectFrom !== id) {
+      const from = connectFrom;
+      connectFrom = null;
+      createLink(from, id);
+    } else {
+      toggleConnect(id);
+    }
+  }
+
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
+  function startDrag(e, a) {
+    if (e.target.closest('button')) return;
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (!mapEl) return;
+    const rect = mapEl.getBoundingClientRect();
+    const p = pos(a.id);
+    const sx = e.clientX, sy = e.clientY, ox = p.x, oy = p.y;
+    let moved = false;
+    const move = (ev) => {
+      const dx = ((ev.clientX - sx) * 900) / rect.width;
+      const dy = ((ev.clientY - sy) * 460) / rect.height;
+      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+      positions = { ...positions, [a.id]: { x: clamp(ox + dx, 70, 830), y: clamp(oy + dy, 55, 405) } };
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (moved) {
+        try { localStorage.setItem(MAP_KEY, JSON.stringify(positions)); } catch { /* ignore */ }
+      } else if (connectFrom) {
+        toggleConnectAndMaybeFinish(a.id);
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
+
+  function edgePoints(l) {
+    const a = pos(l.from_agent);
+    const b = pos(l.to_agent);
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const pad = Math.min(92, d * 0.32);
+    return {
+      x1: a.x + (dx / d) * pad,
+      y1: a.y + (dy / d) * pad,
+      x2: b.x - (dx / d) * pad,
+      y2: b.y - (dy / d) * pad,
+      mx: (a.x + b.x) / 2,
+      my: (a.y + b.y) / 2,
+    };
+  }
+
+  function onWindowKeydown(e) {
+    if (e.key === 'Escape') connectFrom = null;
   }
 
   async function loadApprovals() {
@@ -223,22 +365,32 @@
   }
 
   async function refreshAll() {
-    await Promise.all([loadHealth(), loadAgents(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
-    if (tab === 'console') { await loadTasks(); if (selected) await openTask(selected); }
+    await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadChat(), loadApprovals(), loadStats(), loadArtifacts()]);
+    if (tab === 'console' || tab === 'dashboard') {
+      await loadTasks();
+      if (tab === 'console' && selected) await openTask(selected);
+    }
   }
 
   function switchTab(next) {
     tab = next;
-    if (next === 'console') { loadTasks(); if (selected) openTask(selected); }
+    try { localStorage.setItem(TAB_KEY, next); } catch { /* ignore */ }
+    if (next === 'console' || next === 'dashboard') {
+      loadTasks();
+      if (next === 'console' && selected) openTask(selected);
+      loadLinks();
+    }
     if (next === 'chat') loadChat();
   }
 
   onMount(() => {
-    const saved = localStorage.getItem('pans_agent_os_session');
+    const saved = localStorage.getItem(SESSION_KEY);
     sessionId = saved || uuid();
-    if (!saved) localStorage.setItem('pans_agent_os_session', sessionId);
-    const savedAgent = localStorage.getItem('pans_agent_os_agent');
+    if (!saved) localStorage.setItem(SESSION_KEY, sessionId);
+    const savedAgent = localStorage.getItem(AGENT_KEY);
     if (savedAgent) chatAgent = savedAgent;
+    const savedTab = localStorage.getItem(TAB_KEY);
+    if (savedTab === 'chat' || savedTab === 'dashboard' || savedTab === 'console') tab = savedTab;
     refreshAll();
     timer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
@@ -246,10 +398,10 @@
       loadApprovals();
       loadChat();
       loadStats();
-      if (tab === 'console') {
+      if (tab === 'console' || tab === 'dashboard') {
         loadTasks();
         loadArtifacts();
-        if (selected) openTask(selected);
+        if (tab === 'console' && selected) openTask(selected);
       }
     }, 1500);
   });
@@ -257,10 +409,13 @@
   onDestroy(() => { if (timer) clearInterval(timer); });
 </script>
 
+<svelte:window onkeydown={onWindowKeydown} />
+
 <header>
   <h1>Pans Agent OS</h1>
   <div class="tabs">
     <button class:active={tab === 'chat'} onclick={() => switchTab('chat')}>对话框</button>
+    <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>Dashboard</button>
     <button class:active={tab === 'console'} onclick={() => switchTab('console')}>
       控制台{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
     </button>
@@ -279,7 +434,7 @@
     <div class="messages" bind:this={messagesEl}>
       <div class="chat-inner">
         {#if chatTasks.length === 0}
-          <div class="empty">开始对话吧。当前 Agent 会通过内核执行任务。</div>
+          <div class="empty">开始对话吧。选择下方 Agent 后即可把任务分派给它，由内核执行并审计。</div>
         {/if}
         {#each chatTasks as t (t.id)}
           <div class="msg user"><div class="bubble">{t.prompt}</div></div>
@@ -312,12 +467,18 @@
       </div>
     </div>
     <div class="composer-wrap">
+      <div class="dispatch-row">
+        <span class="dispatch-label">分派给</span>
+        {#each enabledAgents as a (a.id)}
+          <button class="agent-chip" class:active={chatAgent === a.id} onclick={() => setChatAgent(a.id)} title="选择执行本任务的 Agent">
+            <span class="chip-icon kind-{a.kind}">{agentIcon(a.kind)}</span>{a.id}
+          </button>
+        {/each}
+        {#if chatDownstream.length}
+          <span class="downstream-hint">下游 → {chatDownstream.join(' / ')}</span>
+        {/if}
+      </div>
       <div class="composer">
-        <select bind:value={chatAgent} onchange={() => localStorage.setItem('pans_agent_os_agent', chatAgent)} title="Agent">
-          {#each agents.filter((a) => a.enabled) as a (a.id)}
-            <option value={a.id}>{a.id} — {a.name}</option>
-          {/each}
-        </select>
         <textarea
           class="chat-input"
           rows="1"
@@ -325,37 +486,167 @@
           bind:value={chatInput}
           oninput={grow}
           onkeydown={onChatKeydown}
-          placeholder="给 Agent 发消息…"
+          placeholder={'分派给 ' + chatAgent + '：输入任务…'}
         ></textarea>
         <button onclick={sendChat} disabled={sending}>发送</button>
       </div>
       <div class="hint">
-        <span>会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span> · Enter 发送,Shift+Enter 换行
+        <span>会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span> · Enter 发送, Shift+Enter 换行 · 发送给 <b>{chatAgent}</b>
         <button class="ghost" onclick={newSession}>＋ 新会话</button>
+      </div>
+    </div>
+  </div>
+{:else if tab === 'dashboard'}
+  <div class="console-view">
+    <div class="dash">
+      <section>
+        <h2>Dashboard</h2>
+        {#if stats}
+          <div class="stats dash-stats">
+            {#each Object.entries(stats.tasks_by_status || {}) as [k, v] (k)}
+              <div class="stat"><b>{v}</b><span>任务 · {k}</span></div>
+            {/each}
+            <div class="stat"><b>{stats.pending_approvals}</b><span>待审批</span></div>
+            <div class="stat"><b>{stats.memories}</b><span>记忆</span></div>
+            <div class="stat"><b>{stats.tool_calls}</b><span>工具调用</span></div>
+            <div class="stat"><b>{stats.artifacts}</b><span>产物</span></div>
+            <div class="stat"><b>{stats.agent_links ?? 0}</b><span>Agent 连线</span></div>
+          </div>
+        {:else}
+          <span class="muted">加载中…</span>
+        {/if}
+      </section>
+
+      <div class="grid">
+        <div>
+          <section>
+            <h2>接入 Agent</h2>
+            <div class="dash-agents">
+              {#each agents as a (a.id)}
+                <div class="dash-agent" onclick={() => dispatchTo(a)} title="点击把任务分派给该 Agent">
+                  <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
+                  <div class="dash-agent-info">
+                    <b>{a.id}</b>
+                    <span class="muted">{a.name} · {a.kind}</span>
+                  </div>
+                  <span class="pill" class:ok={a.enabled} class:bad={!a.enabled}>{a.enabled ? '启用' : '停用'}</span>
+                </div>
+              {/each}
+            </div>
+          </section>
+
+          <section>
+            <h2>最近任务</h2>
+            {#if allTasks.length === 0}
+              <span class="muted">暂无任务</span>
+            {:else}
+              <table>
+                <tbody>
+                  {#each allTasks.slice(0, 10) as t (t.id)}
+                    <tr class="task" onclick={() => { switchTab('console'); openTask(t.id); }}>
+                      <td><span class="pill">{t.status}</span></td>
+                      <td>{t.prompt.slice(0, 80)}</td>
+                      <td class="muted">{t.agent_id}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
+          </section>
+        </div>
+
+        <div>
+          <section>
+            <h2>运行健康</h2>
+            <div class="kv"><span class="muted">内核状态</span><span class:ok={health.status === 'ok'} class:bad={health.status !== 'ok'}>{health.status}</span></div>
+            <div class="kv"><span class="muted">PostgreSQL</span><span class:ok={health.db} class:bad={!health.db}>{health.db ? '在线' : '离线'}</span></div>
+            <div class="kv"><span class="muted">Hermes 配置</span><span>{health.hermes_configured ? '已配置' : '未配置'}</span></div>
+            <div class="kv"><span class="muted">待审批</span><span>{pendingApprovals.length}</span></div>
+            <div class="kv"><span class="muted">Agent 连线</span><span>{links.length}</span></div>
+          </section>
+          <section>
+            <h2>提示</h2>
+            <p class="muted" style="line-height:1.6;margin:0;font-size:12px">
+              在「控制台」的 Agent 协调地图里可以给 Agent 连线、调整布局，并从卡片直接派单；
+              对话框里可以用「分派给」选择本次任务的执行 Agent。
+            </p>
+          </section>
+        </div>
       </div>
     </div>
   </div>
 {:else}
   <div class="console-view">
+    <section class="map-card">
+      <h2>Agent 协调地图 <span class="muted map-sub">· 点「连线」再点目标 Agent，方向为上游 → 下游；拖动卡片调整布局</span></h2>
+      {#if connectFrom}
+        <div class="connect-banner">
+          正在连线：<b>{connectFrom}</b> → 点击目标 Agent 完成
+          <button class="ghost mini" onclick={() => (connectFrom = null)}>取消（Esc）</button>
+        </div>
+      {/if}
+      <div class="agent-map" bind:this={mapEl}>
+        <svg class="edges" viewBox="0 0 900 460" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="#4b8fd6" />
+            </marker>
+          </defs>
+          {#each links as l (l.id)}
+            {#if positions[l.from_agent] && positions[l.to_agent]}
+              {@const g = edgePoints(l)}
+              <g>
+                <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke="#3f74ad" stroke-width="2" vector-effect="non-scaling-stroke" marker-end="url(#arrow)" />
+                {#if l.label}
+                  <text x={g.mx} y={g.my - 6} text-anchor="middle" fill="#8fb3d9" font-size="12">{l.label}</text>
+                {/if}
+              </g>
+            {/if}
+          {/each}
+        </svg>
+        {#each agents as a (a.id)}
+          {@const p = pos(a.id)}
+          <div
+            class="agent-node"
+            class:disabled={!a.enabled}
+            class:connecting={connectFrom === a.id}
+            class:targetable={connectFrom && connectFrom !== a.id}
+            style="left:{p.x / 9}%; top:{p.y / 4.6}%"
+            onpointerdown={(e) => startDrag(e, a)}
+            title="拖动调整位置；连线模式下点击此 Agent 完成连线"
+          >
+            <div class="agent-icon kind-{a.kind}">{agentIcon(a.kind)}</div>
+            <div class="agent-meta">
+              <b>{a.id}</b>
+              <div class="muted">{a.name}</div>
+              <div class="node-pills">
+                <span class="pill">{a.kind}</span>
+                <span class="pill" class:ok={a.enabled} class:bad={!a.enabled}>{a.enabled ? '启用' : '停用'}</span>
+              </div>
+              <div class="agent-actions">
+                <button class="mini" onclick={(e) => { e.stopPropagation(); dispatchTo(a); }}>派任务</button>
+                <button class="mini ghost" onclick={(e) => { e.stopPropagation(); toggleConnect(a.id); }}>{connectFrom === a.id ? '取消' : '连线'}</button>
+              </div>
+            </div>
+          </div>
+        {/each}
+      </div>
+      <div class="link-bar">
+        {#if links.length === 0}
+          <span class="muted">还没有连线。点 Agent 卡片上的「连线」，再点目标 Agent 即可建立方向（上游 → 下游），为后续多 Agent 串联派单预留。</span>
+        {:else}
+          {#each links as l (l.id)}
+            <span class="link-chip">
+              <b>{l.from_agent}</b> → <b>{l.to_agent}</b>{#if l.label} <span class="muted">({l.label})</span>{/if}
+              <button class="x" title="删除连线" onclick={() => deleteLink(l.id)}>×</button>
+            </span>
+          {/each}
+        {/if}
+      </div>
+    </section>
+
     <div class="grid">
       <div>
-        <section>
-          <h2>Dashboard</h2>
-          {#if stats}
-            <div class="stats">
-              {#each Object.entries(stats.tasks_by_status || {}) as [k, v] (k)}
-                <div class="stat"><b>{v}</b><span>任务 · {k}</span></div>
-              {/each}
-              <div class="stat"><b>{stats.pending_approvals}</b><span>待审批</span></div>
-              <div class="stat"><b>{stats.memories}</b><span>记忆</span></div>
-              <div class="stat"><b>{stats.tool_calls}</b><span>工具调用</span></div>
-              <div class="stat"><b>{stats.artifacts}</b><span>产物</span></div>
-            </div>
-          {:else}
-            <span class="muted">加载中…</span>
-          {/if}
-        </section>
-
         <section>
           <h2>Agent Manager</h2>
           {#each agents as a (a.id)}
@@ -382,7 +673,7 @@
         <section>
           <h2>新任务</h2>
           <select class="w-full" bind:value={consoleAgent} style="margin-bottom:8px">
-            {#each agents.filter((a) => a.enabled) as a (a.id)}
+            {#each enabledAgents as a (a.id)}
               <option value={a.id}>{a.id} — {a.name}</option>
             {/each}
           </select>

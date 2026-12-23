@@ -14,13 +14,17 @@ embedding): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Screenshots
 
-Chat dialog — one message per task, multi-turn via `session_id`, live tool activity:
+Chat dialog — one message per task, multi-turn via `session_id`, live tool activity, agent dispatch chips:
 
 ![Pans Agent OS chat dialog](docs/assets/console-chat.png)
 
-Control room — Dashboard, Agent Manager, task list, task inspector, artifacts, approvals, memory:
+Dashboard — separate overview tab with stats, connected agents, recent tasks and health:
 
-![Pans Agent OS console](docs/assets/console-dashboard.png)
+![Pans Agent OS dashboard](docs/assets/console-dashboard.png)
+
+Console — Agent coordination map with big icons and links, plus Agent Manager, tasks, approvals, memory:
+
+![Pans Agent OS agent map](docs/assets/console-map.png)
 
 ## Feature overview
 
@@ -35,8 +39,13 @@ Control room — Dashboard, Agent Manager, task list, task inspector, artifacts,
   (`TASK_TIMEOUT_SECS`), tool-call cap (`MAX_TOOL_CALLS_PER_TASK`), `pans_resource_usage` trace.
 - **Memory**: pgvector cosine search with local Qwen3-Embedding-0.6B (ONNX CPU, ~1.46 GB RSS);
   FTS + ILIKE fallback; startup backfill for legacy rows.
-- **Console**: SvelteKit static build served by the kernel — Chat, Dashboard, Agent Manager, Task
-  Inspector (live events), Approvals, Artifacts, Memory.
+- **Console & Dashboard (separate tabs)**: Dashboard (stats / connected agents / recent tasks / health);
+  Console (Agent coordination map, Agent Manager, new task, tasks, artifacts, approvals, memory, task inspector).
+- **Agent coordination map**: big-icon topology of connected agents in the Console; drag nodes, click
+  `连线` then a target agent to draw a persisted directed link (`pans_agent_links`, upstream → downstream),
+  remove links from the chip bar; reserved for future multi-agent chaining/orchestration.
+- **Task dispatch in chat**: `分派给` agent chips in the chat composer select the executing agent for each
+  message; `派任务` on an agent card jumps to chat with that agent selected.
 
 ## Architecture
 
@@ -107,7 +116,10 @@ GET  /pans/healthz
 GET  /pans/api/agents
 POST /pans/api/agents              { "id": "...", "name": "...", "kind": "echo|hermes|pi", "config"?: {}, "enabled"?: true }
 PATCH /pans/api/agents/{id}        { "enabled"?: bool, "name"?: "...", "config"?: {} }
-POST /pans/api/tasks              { "input": "...", "agent": "echo" | "hermes", "idempotency_key"?: "..." }
+GET  /pans/api/links
+POST /pans/api/links              { "from_agent": "pi", "to_agent": "hermes", "label"?: "..." }
+DELETE /pans/api/links/{id}
+POST /pans/api/tasks              { "input": "...", "agent": "echo" | "hermes" | "pi", "session_id"?: "...", "idempotency_key"?: "..." }
 GET  /pans/api/tasks?limit=50
 GET  /pans/api/tasks/{id}
 GET  /pans/api/tasks/{id}/events?after=0
@@ -140,7 +152,7 @@ rsync -az --exclude target --exclude node_modules --exclude .svelte-kit --exclud
 # Spark Pi install: deploy/install-pi-spark.sh (Node tarball + npmmirror); then deploy/setup-pi-host.py
 docker compose --env-file .env -f deploy/docker-compose.yml up -d   # DB on 127.0.0.1:5433
 cargo build --release
-sudo cp deploy/pans-pans-agent-osd.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo cp deploy/pans-agent-osd.service /etc/systemd/system/ && sudo systemctl daemon-reload
 sudo systemctl enable --now pans-agent-osd
 curl http://127.0.0.1:8790/pans/healthz
 ```

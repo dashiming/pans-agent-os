@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use axum::middleware;
-use axum::routing::{any, get, patch, post};
+use axum::routing::{any, delete, get, patch, post};
 use axum::Router;
 use sqlx::postgres::PgPoolOptions;
 use tower_http::cors::CorsLayer;
@@ -62,6 +62,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("run pi migration")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0004_agent_links.sql"))
+        .execute(&pool)
+        .await
+        .context("run agent links migration")?;
 
     // Crash recovery: never blindly replay a task whose side effects are unknown.
     let interrupted = sqlx::query(
@@ -133,6 +137,8 @@ async fn main() -> anyhow::Result<()> {
     let api_routes: Router<AppState> = Router::new()
         .route("/agents", get(api::list_agents).post(api::register_agent))
         .route("/agents/{id}", patch(api::update_agent))
+        .route("/links", get(api::list_links).post(api::create_link))
+        .route("/links/{id}", delete(api::delete_link))
         .route("/tasks", post(api::create_task).get(api::list_tasks))
         .route("/tasks/{id}", get(api::get_task))
         .route("/tasks/{id}/events", get(api::task_events))
