@@ -4,6 +4,7 @@
   import SvelteVirtualChat from '@humanspeak/svelte-virtual-chat';
   import SvelteVirtualList from '@humanspeak/svelte-virtual-list';
   import SvelteMarkdown from '@humanspeak/svelte-markdown';
+  import { motion } from '@humanspeak/svelte-motion';
 
   const SESSION_KEY = 'pans_agent_os_session';
   const AGENT_KEY = 'pans_agent_os_agent';
@@ -735,7 +736,10 @@
         const wasNear = nearBottom();
         lastChatSig = sig;
         chatTasks = tasks;
-        if (forceScroll || wasNear) await scrollToBottom();
+        if (forceScroll || wasNear) {
+          await scrollToBottom();
+          // 在底部时新消息到达的入场动画改由渲染期 class 驱动（vc-enter），见 renderMessage
+        }
         setTimeout(refreshVcEst, 700);
       }
       await loadChatActivity(tasks);
@@ -1236,34 +1240,39 @@
             onDebugInfo={onChatDebug}
           >
             {#snippet renderMessage(t, i)}
-              <div class="vc-item" data-task-index={i}>
-                <div class="msg user" id={"user-msg-" + i}><ChatMessage message={chatMessageFor(t, 'user', t.prompt)} /></div>
-                {#if t.status === 'completed'}
-                  <div class="msg assistant">
-                    <div>
-                      <ChatMessage message={chatMessageFor(t, 'assistant', t.result || '(空回复)')} />
-                      <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
-                    </div>
-                  </div>
-                {:else if t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted'}
-                  <div class="msg assistant">
-                    <div>
-                      <div class="bubble error">{t.error || t.status}</div>
-                      <div class="meta">{t.agent_id} · {t.status}</div>
-                    </div>
-                  </div>
-                {:else}
-                  <div class="msg assistant">
-                    <div>
-                      <div class="running-line">
-                        <span class="muted">{t.status}</span>
-                        <span class="typing"><i></i><i></i><i></i></span>
-                      </div>
-                      <div class="meta">{t.agent_id} · 运行中{chatActivity ? ' · ' + chatActivity : ''}</div>
-                    </div>
-                  </div>
-                {/if}
+              {@const vcEl = document.querySelector('.chat-viewport')}
+              {@const vcAtBot = vcEl && vcEl.scrollHeight - vcEl.scrollTop - vcEl.clientHeight < 48}
+              <div class={`vc-item ${vcAtBot && i === chatTasks.length - 1 ? 'vc-enter' : ''}`} data-task-index={i}>
+                {@render itemBody(t, i)}
               </div>
+            {/snippet}
+            {#snippet itemBody(t, i)}
+              <div class="msg user" id={"user-msg-" + i}><ChatMessage message={chatMessageFor(t, 'user', t.prompt)} /></div>
+              {#if t.status === 'completed'}
+                <div class="msg assistant">
+                  <div>
+                    <ChatMessage message={chatMessageFor(t, 'assistant', t.result || '(空回复)')} />
+                    <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
+                  </div>
+                </div>
+              {:else if t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted'}
+                <div class="msg assistant">
+                  <div>
+                    <div class="bubble error">{t.error || t.status}</div>
+                    <div class="meta">{t.agent_id} · {t.status}</div>
+                  </div>
+                </div>
+              {:else}
+                <div class="msg assistant">
+                  <div>
+                    <div class="running-line">
+                      <span class="muted">{t.status}</span>
+                      <span class="typing"><i></i><i></i><i></i></span>
+                    </div>
+                    <div class="meta">{t.agent_id} · 运行中{chatActivity ? ' · ' + chatActivity : ''}</div>
+                  </div>
+                </div>
+              {/if}
             {/snippet}
           </SvelteVirtualChat>
         {/if}
@@ -1271,7 +1280,7 @@
       {#if chatTasks.length > 0}
         <div class="msg-rail" title="每个灰点代表一次提问，点击跳转">
           {#each chatTasks as t, i (t.id)}
-            <button class="rail-dot" class:active={i === activeUserMsg} onclick={() => scrollToUserMsg(i)} title={t.prompt.slice(0, 40)}></button>
+            <motion.button class={`rail-dot ${i === activeUserMsg ? 'active' : ''}`} onclick={() => scrollToUserMsg(i)} title={t.prompt.slice(0, 40)} animate={{ scale: i === activeUserMsg ? 1.3 : 1 }} whileHover={{ scale: 1.25 }} whileTap={{ scale: 0.9 }} transition={{ type: 'spring', stiffness: 600, damping: 24 }}></motion.button>
           {/each}
         </div>
       {/if}
