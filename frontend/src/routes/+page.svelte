@@ -976,6 +976,7 @@
       loadLinks();
     }
     if (next === 'models') { loadModels(); loadAgents(); }
+    if (next === 'dashboard') loadAgentContext();
     if (next === 'plugins') loadPlugins();
     if (next === 'chat') loadChat();
   }
@@ -1001,7 +1002,7 @@
       loadSessions();
       loadModels();
       if (tab === 'plugins') loadPlugins();
-      if (tab === 'memory') loadAgentContext();
+      if (tab === 'dashboard') loadAgentContext();
       if (tab === 'dashboard') loadHostMemory();
       if (tab === 'console' || tab === 'dashboard') {
         loadTasks();
@@ -1310,6 +1311,40 @@
           </div>
         </section>
 
+          <section class="chart-card">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <h2>上下文极限 &amp; 压缩节奏</h2>
+              <button class="ghost mini" onclick={loadAgentContext}>刷新</button>
+            </div>
+            {#if !agentContext || (agentContext.agents || []).length === 0}
+              <span class="muted">暂无 Agent 上下文数据</span>
+            {:else}
+              {@const ctxWarnings = (agentContext.agents || []).filter((a) => a.status !== 'ok')}
+              {#if ctxWarnings.length}
+                <div class="ctx-warn">
+                  {#each ctxWarnings as w (w.agent_id)}
+                    <div class="ctx-warn-item {w.status}">{w.name}：上下文已用 {w.usage_pct}%，约剩 {w.turns_left} 轮，建议压缩或新开会话</div>
+                  {/each}
+                </div>
+              {/if}
+              <div class="bars">
+                {#each agentContext.agents as a, i (a.agent_id)}
+                  <div class="bar-row">
+                    <span class="bar-label" title={a.model || '默认模型'}>{a.name}</span>
+                    <div class="hbar-track">
+                      <div class="hbar-fill" style="width:{Math.min(100, a.usage_pct)}%;background:{a.status === 'critical' ? '#f85149' : a.status === 'warn' ? '#d29922' : CHART_COLORS[i % CHART_COLORS.length]}"></div>
+                    </div>
+                    <b class="bar-val" title={"上限 " + fmtCtx(a.context_limit)}>{a.usage_pct}%</b>
+                  </div>
+                {/each}
+              </div>
+              <div class="chart-legend" style="margin-top:8px">
+                {#each agentContext.agents as a (a.agent_id)}
+                  <div class="legend-row"><span class="legend-dot" style="background:{a.status === 'critical' ? '#f85149' : a.status === 'warn' ? '#d29922' : '#3fb950'}"></span><span class="legend-label" title={a.model || '默认模型'}>{a.name}</span><span class="legend-val">{fmtCtx(a.used_tokens)} / {fmtCtx(a.context_limit)} · {a.messages} 条 · 约剩 {a.turns_left} 轮</span></div>
+                {/each}
+              </div>
+            {/if}
+          </section>
         <section class="chart-card">
           <h2>模型服务</h2>
           <div class="chart-row">
@@ -1718,40 +1753,6 @@
           </div>
         </div>
         <div class="chart-grid" style="margin-top:10px">
-          <section class="chart-card">
-            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-              <h2>上下文极限 &amp; 压缩节奏</h2>
-              <button class="ghost mini" onclick={loadAgentContext}>刷新</button>
-            </div>
-            {#if !agentContext || (agentContext.agents || []).length === 0}
-              <span class="muted">暂无 Agent 上下文数据</span>
-            {:else}
-              {@const ctxWarnings = (agentContext.agents || []).filter((a) => a.status !== 'ok')}
-              {#if ctxWarnings.length}
-                <div class="ctx-warn">
-                  {#each ctxWarnings as w (w.agent_id)}
-                    <div class="ctx-warn-item {w.status}">{w.name}：上下文已用 {w.usage_pct}%，约剩 {w.turns_left} 轮，建议压缩或新开会话</div>
-                  {/each}
-                </div>
-              {/if}
-              <div class="bars">
-                {#each agentContext.agents as a, i (a.agent_id)}
-                  <div class="bar-row">
-                    <span class="bar-label" title={a.model || '默认模型'}>{a.name}</span>
-                    <div class="hbar-track">
-                      <div class="hbar-fill" style="width:{Math.min(100, a.usage_pct)}%;background:{a.status === 'critical' ? '#f85149' : a.status === 'warn' ? '#d29922' : CHART_COLORS[i % CHART_COLORS.length]}"></div>
-                    </div>
-                    <b class="bar-val" title={"上限 " + fmtCtx(a.context_limit)}>{a.usage_pct}%</b>
-                  </div>
-                {/each}
-              </div>
-              <div class="chart-legend" style="margin-top:8px">
-                {#each agentContext.agents as a (a.agent_id)}
-                  <div class="legend-row"><span class="legend-dot" style="background:{a.status === 'critical' ? '#f85149' : a.status === 'warn' ? '#d29922' : '#3fb950'}"></span><span class="legend-label" title={a.model || '默认模型'}>{a.name}</span><span class="legend-val">{fmtCtx(a.used_tokens)} / {fmtCtx(a.context_limit)} · {a.messages} 条 · 约剩 {a.turns_left} 轮</span></div>
-                {/each}
-              </div>
-            {/if}
-          </section>
           <section class="chart-card mem-types-card">
             <h2>记忆类型分布</h2>
             {#if Object.keys(stats?.memory_types || {}).length === 0}
