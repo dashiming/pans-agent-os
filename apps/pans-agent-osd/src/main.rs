@@ -220,6 +220,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/approvals/{id}/decide", post(api::decide_approval))
         .route("/memories", post(api::create_memory))
         .route("/memories/mine", post(api::memories_mine))
+        .route("/memories/mined", get(api::list_mined_memories))
         .route("/memories/recall", get(api::memories_recall))
         .route("/memories/search", get(api::search_memories))
         .route("/artifacts", get(api::list_artifacts))

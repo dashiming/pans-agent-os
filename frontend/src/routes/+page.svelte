@@ -43,6 +43,7 @@
   let pendingApprovals = $state([]);
   let memQuery = $state('');
   let memResults = $state([]);
+  let minedInsights = $state([]);
   let mineBusy = $state(false);
   let agentContext = $state(null);
   let activeUserMsg = $state(0);
@@ -1081,9 +1082,14 @@
     try {
       await api('/memories/mine', { method: 'POST' });
       await loadStats();
+      await loadMined();
       if (memQuery.trim()) await searchMemories();
     } catch (e) { alert(e.message); }
     finally { mineBusy = false; }
+  }
+
+  async function loadMined() {
+    try { minedInsights = await api('/memories/mined'); } catch { minedInsights = []; }
   }
 
   async function refreshAll() {
@@ -1105,6 +1111,7 @@
       loadLinks();
     }
     if (next === 'models') { loadModels(); loadAgents(); }
+    if (next === 'memory') loadMined();
     if (next === 'dashboard') loadAgentContext();
     if (next === 'plugins') loadPlugins();
     if (next === 'chat') loadChat().finally(() => restoreChatScroll());
@@ -1987,6 +1994,28 @@
               <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#d29922"></span><div><b>最近挖掘</b><span>{stats?.last_mine_at ? fmtTime(stats.last_mine_at) : '—'}</span></div></div>
             </div>
             <div class="muted" style="font-size:11px;margin-top:8px">所有 Agent 对话自动倒入向量库并挖掘偏好 / 习惯 / 关键信息；上下文超限时自动从记忆库回捞恢复。</div>
+          </section>
+          <section class="chart-card mem-analysis-card">
+            <div class="row" style="justify-content:space-between;align-items:center">
+              <h2>对话挖掘分析</h2>
+              <span class="muted" style="font-size:11px">{minedInsights.length} 条洞察</span>
+            </div>
+            {#if minedInsights.length === 0}
+              <span class="muted">暂无挖掘洞察。对话摄取后每 5 分钟自动提取偏好 / 习惯 / 关键信息。</span>
+            {:else}
+              <div class="mem-analysis-list">
+                {#each minedInsights as m (m.id)}
+                  <div class="mem-item">
+                    <div class="mem-item-head">
+                      <span class="pill mem-type-{m.memory_type}">{m.memory_type}</span>
+                      {#if m.source_agent_id}<span class="muted" style="font-size:11px">{m.source_agent_id}</span>{/if}
+                      {#if m.created_at}<span class="muted mem-time">{fmtTime(m.created_at)}</span>{/if}
+                    </div>
+                    <div class="mem-content"><SvelteMarkdown source={m.content} /></div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
           </section>
           <section class="chart-card mem-limits-card">
             <h2>对话极限反推</h2>

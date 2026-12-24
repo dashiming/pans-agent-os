@@ -1293,6 +1293,19 @@ pub async fn memories_mine(State(state): State<AppState>) -> ApiResult<Json<Valu
     Ok(Json(json!({"mined": n})))
 }
 
+/// GET /pans/api/memories/mined — mined insights (preference/habit/key_info) for the 对话分析 card.
+pub async fn list_mined_memories(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object( \
+           'id', id, 'content', content, 'memory_type', memory_type, \
+           'created_at', created_at, 'source_agent_id', source_agent_id) \
+         FROM pans_memories WHERE mined = true ORDER BY created_at DESC LIMIT 200",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(json!(rows)))
+}
+
 /// GET /pans/api/memories/recall?session_id=&q=&limit= — recovery digest for agents.
 pub async fn memories_recall(
     State(state): State<AppState>,
