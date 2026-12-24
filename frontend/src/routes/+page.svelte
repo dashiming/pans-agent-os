@@ -16,14 +16,26 @@
   import Gauge from '$lib/components/charts/Gauge.svelte';
   import Spark from '$lib/components/charts/Spark.svelte';
   import AgentMapChart from '$lib/components/charts/AgentMapChart.svelte';
-  import SearchIcon from '@lucide/svelte/icons/search';
-  import MenuIcon from '@lucide/svelte/icons/menu';
-  import CopyIcon from '@lucide/svelte/icons/copy';
-  import CheckIcon from '@lucide/svelte/icons/check';
-  import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
-  import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
-  import PencilIcon from '@lucide/svelte/icons/pencil';
-  import TrashIcon from '@lucide/svelte/icons/trash';
+  import {
+    IconSearch,
+    IconMenu2,
+    IconCopy,
+    IconCheck,
+    IconRefresh,
+    IconDots,
+    IconPencil,
+    IconTrash,
+    IconArrowDown,
+    IconArrowUp,
+    IconPlayerStopFilled,
+    IconPlus,
+    IconChevronRight,
+    IconChevronDown,
+    IconX,
+    IconDeviceDesktop,
+    IconClock,
+    IconMessageCircle,
+  } from '@tabler/icons-svelte';
 
   const SESSION_KEY = 'pans_agent_os_session';
   const AGENT_KEY = 'pans_agent_os_agent';
@@ -1389,9 +1401,9 @@
 
 {#snippet chatSidebar()}
     <div class="sidebar-head">
-      <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建对话</button>
+      <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话"><IconPlus class="size-3.5" /> 新建对话</button>
       <div class="sidebar-search">
-        <SearchIcon class="sidebar-search-icon" />
+        <IconSearch class="sidebar-search-icon" />
         <Input class="sidebar-search-input" placeholder="搜索对话…" bind:value={convSearch} />
       </div>
     </div>
@@ -1399,14 +1411,14 @@
       {#each filteredConversations as g (g.agent.id)}
         <div class="conv-group" style="--accent: {agentColor(g.agent.id)}">
           <div class="conv-agent" role="button" tabindex="0" aria-expanded={!collapsedAgents[g.agent.id]} onclick={() => toggleAgentCollapse(g.agent.id)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAgentCollapse(g.agent.id); } }} title="点击展开/收起对话">
-            <span class="conv-chevron">{collapsedAgents[g.agent.id] ? '▸' : '▾'}</span>
+            <span class="conv-chevron">{#if collapsedAgents[g.agent.id]}<IconChevronRight class="size-3" />{:else}<IconChevronDown class="size-3" />{/if}</span>
             <span class="agent-icon sm kind-{g.agent.kind}">{agentIcon(g.agent.kind)}</span>
             <div class="conv-agent-info">
               <b>{g.agent.id} <span class="conv-count">({g.items.length})</span></b>
-              <span class="muted">{kindLabel(g.agent.kind)}{#if g.agent.host} · 🖥 {g.agent.host}{/if}</span>
+              <span class="muted">{kindLabel(g.agent.kind)}{#if g.agent.host} · <IconDeviceDesktop class="host-icon" /> {g.agent.host}{/if}</span>
             </div>
             <span class="status-dot" class:working={g.agent.status === 'working'} class:blocked={g.agent.status === 'blocked'} class:error={g.agent.status === 'error'} title={statusLabel(g.agent)}></span>
-            <button class="ghost mini" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title={'给 ' + g.agent.id + ' 新建对话'}>＋</button>
+            <button class="ghost mini" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title={'给 ' + g.agent.id + ' 新建对话'}><IconPlus class="size-3.5" /></button>
           </div>
           {#if !collapsedAgents[g.agent.id]}
             <div class="conv-list">
@@ -1417,7 +1429,7 @@
                     <span class="conv-meta"><span class="muted">待开始</span></span>
                   </button>
                   <span class="conv-dot active" title="当前新对话"></span>
-                  <button class="conv-del" onclick={(e) => { e.stopPropagation(); dismissNewConversation(g.agent.id); }} title="删除新对话">×</button>
+                  <button class="conv-del" onclick={(e) => { e.stopPropagation(); dismissNewConversation(g.agent.id); }} title="删除新对话"><IconX class="size-3.5" /></button>
                 </div>
               {/if}
               {#each g.items as s (s.session_id)}
@@ -1437,12 +1449,12 @@
                     <DropdownMenu.Root>
                       <DropdownMenu.Trigger>
                         {#snippet child({ props })}
-                          <button {...props} class="conv-more" title="更多操作" aria-label="更多操作"><EllipsisIcon class="size-3.5" /></button>
+                          <button {...props} class="conv-more" title="更多操作" aria-label="更多操作"><IconDots class="size-3.5" /></button>
                         {/snippet}
                       </DropdownMenu.Trigger>
                       <DropdownMenu.Content align="end" class="w-32">
-                        <DropdownMenu.Item onSelect={() => startRename(s)}><PencilIcon class="size-3.5" /> 重命名</DropdownMenu.Item>
-                        <DropdownMenu.Item variant="destructive" onSelect={() => deleteConversation(s)}><TrashIcon class="size-3.5" /> 删除对话</DropdownMenu.Item>
+                        <DropdownMenu.Item onSelect={() => startRename(s)}><IconPencil class="size-3.5" /> 重命名</DropdownMenu.Item>
+                        <DropdownMenu.Item variant="destructive" onSelect={() => deleteConversation(s)}><IconTrash class="size-3.5" /> 删除对话</DropdownMenu.Item>
                       </DropdownMenu.Content>
                     </DropdownMenu.Root>
                   {/if}
@@ -1475,7 +1487,7 @@
     <div class="chat-view">
       <div class="chat-head">
         <Button variant="ghost" size="icon-sm" class="chat-menu-btn" onclick={() => (mobileSidebarOpen = true)} title="对话列表" aria-label="打开对话列表">
-          <MenuIcon class="size-4" />
+          <IconMenu2 class="size-4" />
         </Button>
         <span class="dispatch-label">分派给</span>
         <select class="chat-agent-select" value={chatAgent} onchange={(e) => assignChatAgent(e.currentTarget.value)} title="选择执行对话的 Agent；切换 Agent 会为它新建对话">
@@ -1489,7 +1501,7 @@
         {#if chatAgentObj}
           <span class="agent-icon sm kind-{chatAgentObj.kind}">{agentIcon(chatAgentObj.kind)}</span>
           <span class="pill {statusClass(chatAgentObj)}">{statusLabel(chatAgentObj)}</span>
-          {#if chatAgentObj.host}<span class="muted" style="font-size:11px">🖥 {chatAgentObj.host}</span>{/if}
+          {#if chatAgentObj.host}<span class="muted host-muted" style="font-size:11px"><IconDeviceDesktop class="host-icon" /> {chatAgentObj.host}</span>{/if}
         {/if}
         {#if chatDownstream.length}
           <span class="downstream-hint">下游 → {chatDownstream.join(' / ')}</span>
@@ -1523,7 +1535,7 @@
                     <Tooltip.Trigger>
                       {#snippet child({ props })}
                         <Button {...props} variant="ghost" size="icon-xs" class="msg-action-btn" onclick={() => copyTaskText(t, 'prompt')} aria-label="复制提问">
-                          {#if copiedKey === 'prompt:' + t.id}<CheckIcon class="size-3.5" />{:else}<CopyIcon class="size-3.5" />{/if}
+                          {#if copiedKey === 'prompt:' + t.id}<IconCheck class="size-3.5" />{:else}<IconCopy class="size-3.5" />{/if}
                         </Button>
                       {/snippet}
                     </Tooltip.Trigger>
@@ -1535,7 +1547,7 @@
               {#if t.status === 'completed'}
                 <div class="msg assistant">
                   <div>
-                    <div class="work-dur">⏱ 工作 {fmtWork(t.created_at, t.finished_at)}</div>
+                    <div class="work-dur"><IconClock class="size-3.5" /> 工作 {fmtWork(t.created_at, t.finished_at)}</div>
                     <div class="md-body min-w-0 max-w-full wrap-break-word rounded-2xl border border-gray-100 bg-transparent bg-linear-to-br from-gray-50 px-5 py-3.5 text-gray-600 prose-pre:my-2 dark:border-gray-800 dark:from-gray-800/80 dark:text-gray-300" onclick={handleCodeCopy}>{@html renderChatMarkdown(t.result || '(空回复)')}</div>
                     <div class="msg-foot">
                       <span class="meta">{t.agent_id} · {fmtTime(t.created_at)}</span>
@@ -1544,7 +1556,7 @@
                           <Tooltip.Trigger>
                             {#snippet child({ props })}
                               <Button {...props} variant="ghost" size="icon-xs" class="msg-action-btn" onclick={() => copyTaskText(t, 'result')} aria-label="复制回答">
-                                {#if copiedKey === 'result:' + t.id}<CheckIcon class="size-3.5" />{:else}<CopyIcon class="size-3.5" />{/if}
+                                {#if copiedKey === 'result:' + t.id}<IconCheck class="size-3.5" />{:else}<IconCopy class="size-3.5" />{/if}
                               </Button>
                             {/snippet}
                           </Tooltip.Trigger>
@@ -1554,7 +1566,7 @@
                           <Tooltip.Trigger>
                             {#snippet child({ props })}
                               <Button {...props} variant="ghost" size="icon-xs" class="msg-action-btn" onclick={() => retryTask(t)} disabled={retrying} aria-label="重试">
-                                <RotateCcwIcon class="size-3.5" />
+                                <IconRefresh class="size-3.5" />
                               </Button>
                             {/snippet}
                           </Tooltip.Trigger>
@@ -1575,7 +1587,7 @@
                           <Tooltip.Trigger>
                             {#snippet child({ props })}
                               <Button {...props} variant="ghost" size="icon-xs" class="msg-action-btn" onclick={() => retryTask(t)} disabled={retrying} aria-label="重试">
-                                <RotateCcwIcon class="size-3.5" />
+                                <IconRefresh class="size-3.5" />
                               </Button>
                             {/snippet}
                           </Tooltip.Trigger>
@@ -1604,7 +1616,7 @@
       </div>
       {#if chatTasks.length > 0 && !chatAtBottom}
         <button type="button" class="scroll-bottom-btn" onclick={scrollToBottomSmooth} title="回到底部" aria-label="回到底部">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="size-4"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+          <IconArrowDown class="size-4" />
         </button>
       {/if}
       {#if chatTasks.length > 0}
@@ -1641,7 +1653,7 @@
                 {#if stopping}
                   <span class="pans-spin" aria-hidden="true"></span>
                 {:else}
-                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="size-3.5"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                  <IconPlayerStopFilled class="size-3.5" />
                 {/if}
               </button>
             {:else}
@@ -1655,7 +1667,7 @@
                 {#if sending}
                   <span class="pans-spin" aria-hidden="true"></span>
                 {:else}
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="size-4"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+                  <IconArrowUp class="size-4" />
                 {/if}
               </button>
             {/if}
@@ -1681,7 +1693,7 @@
             <div class="mem-card">
               <div class="mem-head">
                 <div class="row" style="gap:7px">
-                  <b>🖥 {host.name}</b>
+                  <b><IconDeviceDesktop class="host-icon" /> {host.name}</b>
                   <span class="pill {host.online ? 'status-idle' : 'status-error'}">{host.online ? 'online' : 'offline'}</span>
                   {#if host.target}<span class="muted" style="font-size:11px">{host.target}</span>{/if}
                 </div>
@@ -1936,7 +1948,7 @@
               <b>{c.ep.machine || c.ep.name || '未标注机器'}</b>
               <span class="muted">{c.ep.base_url}</span>
               <span>模型 <b>{c.model_name || c.ep.models?.[0]?.id || '?'}</b></span>
-              <span>Agent <b>{c.agent_id}</b>{#if c.agent_host} <span class="muted">🖥 {c.agent_host}</span>{/if}</span>
+              <span>Agent <b>{c.agent_id}</b>{#if c.agent_host} <span class="muted"><IconDeviceDesktop class="host-icon" /> {c.agent_host}</span>{/if}</span>
               <span class="muted">{c.status} · {(c.prompt || '').replace(/\s+/g, ' ').slice(0, 50)}</span>
             </div>
           {/each}
@@ -1981,7 +1993,7 @@
                     <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
                     <div>
                       <b>{a.id}</b>
-                      <div class="muted" style="font-size:11px">{a.name} · {kindLabel(a.kind)}{#if a.host} · 🖥 {a.host}{/if}{#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'} · 记录用{/if}</div>
+                      <div class="muted" style="font-size:11px">{a.name} · {kindLabel(a.kind)}{#if a.host} · <IconDeviceDesktop class="host-icon" /> {a.host}{/if}{#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'} · 记录用{/if}</div>
                     </div>
                   </div>
                 </Table.Cell>
@@ -2021,7 +2033,7 @@
               <div class="mem-card" class:offline={ep.status !== 'online'}>
                 <div class="mem-head">
                   <div class="row" style="gap:6px;flex-wrap:wrap">
-                    {#if ep.machine}<span class="pill machine-pill">🖥 {ep.machine}</span>{/if}
+                    {#if ep.machine}<span class="pill machine-pill"><IconDeviceDesktop class="host-icon" /> {ep.machine}</span>{/if}
                     <b>{ep.name || ep.base_url}</b>
                     <span class="pill {ep.status === 'online' ? 'status-idle' : 'status-error'}">{ep.status}</span>
                     {#if ep.latency_ms}<span class="muted" style="font-size:11px">{ep.latency_ms} ms</span>{/if}
@@ -2162,7 +2174,7 @@
           <section class="chart-card mem-search-card">
             <h2>检索记忆</h2>
             <div class="mem-search-row">
-              <span class="mem-search-icon">⌕</span>
+              <span class="mem-search-icon"><IconSearch class="size-4" /></span>
               <input bind:value={memQuery} placeholder="输入关键词或语义问题…" onkeydown={(e) => e.key === 'Enter' && searchMemories()} />
               <button onclick={searchMemories}>搜索</button>
             </div>
@@ -2259,7 +2271,7 @@
     <section class="map-card">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
         <h2>Agent 协调地图 <span class="muted map-sub">· 点击节点选中并开始连线，再点目标 Agent 完成；或把节点拖到目标 Agent 上连线；点击连线删除；拖到空白处调整布局</span></h2>
-        <button class="ghost mini" onclick={openMapAdd} title="在地图中新增 Agent">＋ 新增 Agent</button>
+        <button class="ghost mini" onclick={openMapAdd} title="在地图中新增 Agent"><IconPlus class="size-3.5" /> 新增 Agent</button>
       </div>
       {#if mapPanelOpen}
         <div class="map-agent-panel">
@@ -2344,8 +2356,8 @@
           <span class="muted" style="font-size:11px">{selectedAgentObj.name}</span>
           <span class="pill">{kindLabel(selectedAgentObj.kind)}</span>
           <span class="pill {statusClass(selectedAgentObj)}">{statusLabel(selectedAgentObj)}</span>
-          {#if selectedAgentObj.host}<span class="muted" style="font-size:11px">🖥 {selectedAgentObj.host}</span>{/if}
-          <span class="pill">💬 {conversationCounts[selectedAgentObj.id] || 0}</span>
+          {#if selectedAgentObj.host}<span class="muted host-muted" style="font-size:11px"><IconDeviceDesktop class="host-icon" /> {selectedAgentObj.host}</span>{/if}
+          <span class="pill conv-count-pill"><IconMessageCircle class="size-3.5" /> {conversationCounts[selectedAgentObj.id] || 0}</span>
           {#if selectedAgentObj.model_name}<span class="pill">模型 {selectedAgentObj.model_name}</span>{/if}
           <span class="selected-spacer"></span>
           <button class="mini" onclick={() => dispatchTo(selectedAgentObj)} title="在对话中派任务">派任务</button>
@@ -2362,7 +2374,7 @@
           {#each links as l (l.id)}
             <span class="link-chip">
               <b>{l.from_agent}</b> → <b>{l.to_agent}</b>{#if l.label} <span class="muted">({l.label})</span>{/if}
-              <button class="x" title="删除连线" onclick={() => deleteLink(l.id)}>×</button>
+              <button class="x" title="删除连线" onclick={() => deleteLink(l.id)}><IconX class="size-3.5" /></button>
             </span>
           {/each}
         {/if}
