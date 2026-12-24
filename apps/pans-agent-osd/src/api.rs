@@ -1266,10 +1266,10 @@ pub async fn stats(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     )
     .fetch_one(&state.pool)
     .await?;
-    let last_mine_at: Option<String> = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT updated_at::text FROM pans_mine_state WHERE key = 'conversation'",
+    let last_mine_at: Option<String> = sqlx::query_scalar::<_, String>(
+        "SELECT updated_at::text FROM pans_mine_state WHERE key = 'conversation' LIMIT 1",
     )
-    .fetch_one(&state.pool)
+    .fetch_optional(&state.pool)
     .await?;
     Ok(Json(json!({
         "tasks_by_status": tasks_by_status,
