@@ -682,3 +682,74 @@ pub async fn mark_tool_denied(state: &AppState, tool_call_id: Uuid) -> anyhow::R
         .await?;
     Ok(())
 }
+
+// =============================================================================
+// rmcp ServerHandler adapter
+// =============================================================================
+
+use rmcp::ErrorData as McpError;
+use rmcp::RoleServer;
+use rmcp::ServerHandler;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::service::RequestContext;
+
+#[derive(Clone)]
+pub struct PansMcp {
+    state: AppState,
+}
+
+impl PansMcp {
+    pub fn new(state: AppState) -> Self {
+        Self { state }
+    }
+}
+
+impl ServerHandler for PansMcp {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                "pans-agent-os",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(
+                "Kernel-managed tools. workspace_write requires human approval; shell_exec is denied.",
+            )
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        let tools: Vec<Tool> =
+            serde_json::from_value(tools_spec()).map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let name = request.name.to_string();
+        let args = request
+            .arguments
+            .map(Value::Object)
+            .unwrap_or_else(|| json!({}));
+        let task_id = args
+            .get("task_id")
+            .and_then(|v| v.as_str())
+            .and_then(|s| Uuid::parse_str(s).ok());
+        match call_tool(&self.state, &name, &args, task_id).await {
+            Ok((text, false)) => Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into()),
+            Ok((text, true)) => Ok(CallToolResult::error(vec![ContentBlock::text(text)]).into()),
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "kernel error: {e}"
+            ))])
+            .into()),
+        }
+    }
+}

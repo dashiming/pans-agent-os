@@ -251,13 +251,25 @@ async fn main() -> anyhow::Result<()> {
     let index = PathBuf::from(&cfg.frontend_dir).join("index.html");
     let static_service = ServeDir::new(&cfg.frontend_dir).fallback(ServeFile::new(index));
 
+    let mcp_service = rmcp::transport::streamable_http_server::StreamableHttpService::new(
+        {
+            let st = state.clone();
+            move || Ok(crate::mcp::PansMcp::new(st.clone()))
+        },
+        rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default().into(),
+        rmcp::transport::streamable_http_server::StreamableHttpServerConfig::default(),
+    );
+    let mcp_routes: Router<AppState> = Router::new()
+        .route_service("/pans/mcp", mcp_service)
+        .layer(middleware::from_fn_with_state(state.clone(), api::mcp_auth));
+
     let app = Router::new()
         .route("/healthz", any(legacy_moved))
         .route("/mcp", any(legacy_moved))
         .route("/api/{*rest}", any(legacy_moved))
         .route("/pans/healthz", get(api::health))
         .nest("/pans/api", api_routes)
-        .route("/pans/mcp", post(api::mcp_handler))
+        .merge(mcp_routes)
         .fallback_service(static_service)
         .layer(CorsLayer::permissive())
         .with_state(state);

@@ -1372,14 +1372,15 @@ pub async fn memories_recall(
     Ok(Json(json!({"digest": digest, "memories": memories})))
 }
 
-/// Minimal MCP server over Streamable HTTP (JSON responses), used by Hermes' MCP client.
-pub async fn mcp_handler(
+/// Bearer-token gate for the rmcp streamable-HTTP MCP endpoint.
+pub async fn mcp_auth(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
+    req: Request,
+    next: Next,
 ) -> Response {
     if !state.cfg.mcp_token.is_empty() {
-        let ok = headers
+        let ok = req
+            .headers()
             .get("authorization")
             .and_then(|v| v.to_str().ok())
             .map(|h| h == format!("Bearer {}", state.cfg.mcp_token))
@@ -1392,59 +1393,7 @@ pub async fn mcp_handler(
                 .into_response();
         }
     }
-    let id = body.get("id").cloned().unwrap_or(Value::Null);
-    let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
-
-    if id.is_null() || method.starts_with("notifications/") {
-        // JSON-RPC notification: acknowledge without a body.
-        return StatusCode::ACCEPTED.into_response();
-    }
-
-    let result: Value = match method {
-        "initialize" => {
-            let protocol = params
-                .get("protocolVersion")
-                .and_then(|v| v.as_str())
-                .unwrap_or("2025-03-26");
-            json!({
-                "protocolVersion": protocol,
-                "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "pans-agent-os", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Kernel-managed tools. workspace_write requires human approval; shell_exec is denied."
-            })
-        }
-        "ping" => json!({}),
-        "tools/list" => json!({"tools": mcp::tools_spec()}),
-        "tools/call" => {
-            let tool = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let task_id = args
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .and_then(|s| Uuid::parse_str(s).ok());
-            match mcp::call_tool(&state, tool, &args, task_id).await {
-                Ok((text, is_error)) => json!({
-                    "content": [{"type": "text", "text": text}],
-                    "isError": is_error
-                }),
-                Err(e) => json!({
-                    "content": [{"type": "text", "text": format!("kernel error: {e}")}],
-                    "isError": true
-                }),
-            }
-        }
-        other => {
-            return Json(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {"code": -32601, "message": format!("method not found: {other}")}
-            }))
-            .into_response();
-        }
-    };
-
-    Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
+    next.run(req).await
 }
 
 pub fn internal_error(e: impl std::fmt::Display) -> ApiError {
