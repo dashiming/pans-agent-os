@@ -2182,9 +2182,11 @@
           <section class="chart-card mem-search-card">
             <h2>检索记忆</h2>
             <div class="mem-search-row">
-              <span class="mem-search-icon"><IconSearch class="size-4" /></span>
-              <input bind:value={memQuery} placeholder="输入关键词或语义问题…" onkeydown={(e) => e.key === 'Enter' && searchMemories()} />
-              <button onclick={searchMemories}>搜索</button>
+              <div class="mem-search-field">
+                <span class="mem-search-icon"><IconSearch class="size-4" /></span>
+                <Input class="mem-search-input" bind:value={memQuery} placeholder="输入关键词或语义问题…" onkeydown={(e) => e.key === 'Enter' && searchMemories()} />
+              </div>
+              <Button type="button" size="lg" class="mem-search-btn" onclick={searchMemories}>搜索</Button>
             </div>
             <div class="mem-results">
               {#if !memQuery.trim()}

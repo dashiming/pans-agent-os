@@ -467,10 +467,13 @@ button.ghost.mini:has(> .tabler-icon:only-child) { display: inline-flex; align-i
 .ctx-warn-item { font-size: 12px; padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(240,192,115,.4); background: rgba(174,115,29,.12); color: #f0c073; }
 .ctx-warn-item.critical { border-color: rgba(212,3,56,.4); background: rgba(168,15,52,.2); color: #d40338; }
 
-.mem-search-row { display: flex; align-items: center; gap: 8px; background: #1e1e2e; border: 1px solid #606275; border-radius: 10px; padding: 6px 10px; }
-.mem-search-row:focus-within { border-color: #8a9efd; box-shadow: 0 0 0 2px rgba(138,158,253,.13); }
-.mem-search-row input { flex: 1; background: transparent; border: 0; outline: 0; color: #dde0e7; }
-.mem-search-icon { color: #bbc0ce; display: inline-flex; align-items: center; }
+.mem-search-row { display: flex; align-items: center; gap: 8px; }
+.mem-search-field { position: relative; flex: 1 1 auto; min-width: 0; display: flex; align-items: center; }
+.mem-search-icon { position: absolute; left: 11px; display: inline-flex; align-items: center; color: #acafbd; pointer-events: none; z-index: 1; }
+.mem-search-input { height: 36px !important; padding-left: 34px !important; font-size: 13px !important; background: #1e1e2e !important; border-color: #606275 !important; color: #dde0e7 !important; }
+.mem-search-input::placeholder { color: #acafbd; }
+.mem-search-input:focus-visible { border-color: #8a9efd !important; box-shadow: 0 0 0 2px rgba(138,158,253,.18); outline: none; }
+.mem-search-btn { height: 36px !important; min-width: 72px; padding: 0 16px; font-size: 13px; }
 .mem-results { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; }
 .mem-vlist { height: 420px; margin-top: 10px; }
 .mem-analysis-list { max-height: 340px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
