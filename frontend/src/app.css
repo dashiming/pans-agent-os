@@ -22,7 +22,8 @@ input, select, textarea { background: #222222; color: #fcfcfc; border: 1px solid
 
 /* chat */
 .chat-view { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; position: relative; }
-.messages { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.messages { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.messages::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; pointer-events: none; z-index: 3; background: linear-gradient(to bottom, rgba(18, 18, 18, 0) 0%, rgba(18, 18, 18, .78) 58%, #121212 100%); }
 .chat-inner { max-width: 69rem; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
 .msg { display: flex; gap: 10px; min-width: 0; width: 100%; }
 .msg > div { min-width: 0; max-width: 100%; }
