@@ -838,8 +838,10 @@ async fn start_pi(
         }
     }
 
-    let mut child = cmd
-        .spawn()
+    let group = processkit::ProcessGroup::new()
+        .map_err(|e| anyhow!("create process group for pi: {e}"))?;
+    let mut child = group
+        .spawn(cmd)
         .map_err(|e| anyhow!("failed to spawn pi ({}): {e}", state.cfg.pi_bin))?;
     let pid = child.id().unwrap_or(0);
     let stdin = child.stdin.take().ok_or_else(|| anyhow!("pi stdin unavailable"))?;
@@ -864,6 +866,7 @@ async fn start_pi(
     let prompt_owned = prompt.to_string();
     use tracing::Instrument as _;
     tokio::spawn(async move {
+        let _proc_group = group; // keep process-tree containment alive; drop kills all descendants
         if let Err(e) = pi_watch(st, task_id, prompt_owned, stdin, stdout, stderr, child, pid).await {
             tracing::error!("pi adapter failed for task {task_id}: {e:#}");
         }
