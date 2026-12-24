@@ -11,7 +11,7 @@
     grid: { left: labelWidth, right: 52, top: 4, bottom: 4, containLabel: false },
     tooltip: {
       trigger: 'axis',
-      axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(167,159,142,0.10)' } },
+      axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(164,164,164,0.10)' } },
       formatter: (ps) => {
         const p = ps[0];
         const b = bars[p.dataIndex] || {};
@@ -25,19 +25,19 @@
       data: bars.map((b) => b.label),
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { color: cssToken('--chart-axis', '#a79f8e'), fontSize: 11, width: labelWidth - 12, overflow: 'truncate' },
+      axisLabel: { color: cssToken('--chart-axis', '#a4a4a4'), fontSize: 11, width: labelWidth - 12, overflow: 'truncate' },
     },
     series: [
       {
         type: 'bar',
         barWidth: 10,
         showBackground: true,
-        backgroundStyle: { color: cssToken('--chart-surface', '#182c2a'), borderRadius: 5 },
+        backgroundStyle: { color: cssToken('--chart-surface', '#333333'), borderRadius: 5 },
         data: bars.map((b) => ({ value: b.value, itemStyle: { color: b.color || chartPalette()[0], borderRadius: [0, 5, 5, 0] } })),
         label: {
           show: true,
           position: 'right',
-          color: cssToken('--foreground', '#ffe6cb'),
+          color: cssToken('--foreground', '#fcfcfc'),
           fontSize: 11,
           fontWeight: 600,
           formatter: (p) => format(bars[p.dataIndex]?.value ?? p.value),

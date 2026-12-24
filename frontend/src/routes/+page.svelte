@@ -1484,7 +1484,7 @@
       {@render chatSidebar()}
     </aside>
     <Sheet.Root bind:open={mobileSidebarOpen}>
-      <Sheet.Content side="left" class="chat-drawer gap-0 border-r border-[#182c2a] bg-[#0e2423] p-0">
+      <Sheet.Content side="left" class="chat-drawer gap-0 border-r border-[#333333] bg-[#222222] p-0">
         <Sheet.Title class="sr-only">对话列表</Sheet.Title>
         {@render chatSidebar()}
       </Sheet.Content>
@@ -1716,7 +1716,7 @@
                       <span class="muted">可用 {fmtBytes(host.available_bytes)}</span>
                     </div>
                     <Spark points={host.history || []} color={memColor(host.used_percent)} height={92} />
-                    <div class="row" style="justify-content:space-between;font-size:10px;color:#c9b39e">
+                    <div class="row" style="justify-content:space-between;font-size:10px;color:#c1c1c1">
                       <span>{(host.history || []).length > 0 ? fmtClock(host.history[0].t) : ''}</span>
                       <span>峰值 {(host.history || []).reduce((m, p) => Math.max(m, Number(p.used_percent || 0)), 0).toFixed(1)}%</span>
                       <span>现在 {fmtClock(host.updated_at)}</span>
@@ -1733,7 +1733,7 @@
               {:else}
                 <div class="mem-offline">
                   <svg viewBox="0 0 100 100" width="90" height="90">
-                    <circle cx="50" cy="50" r="40" fill="none" stroke="#182c2a" stroke-width="9" />
+                    <circle cx="50" cy="50" r="40" fill="none" stroke="#333333" stroke-width="9" />
                     <text x="50" y="56" text-anchor="middle" fill={chartStatusColors().danger} font-size="22">!</text>
                   </svg>
                   <div class="muted" style="font-size:11px">离线：{host.error || '无法采样'}</div>
@@ -2079,7 +2079,7 @@
                 {:else}
                   <span class="muted" style="font-size:11px">该端点未返回模型列表</span>
                 {/if}
-                {#if ep.last_error}<div class="muted" style="font-size:11px;color:#f87171">{ep.last_error}</div>{/if}
+                {#if ep.last_error}<div class="muted" style="font-size:11px;color:#f45a52">{ep.last_error}</div>{/if}
               </div>
             {/each}
           </div>
@@ -2113,8 +2113,8 @@
                   <div class="legend-row"><span class="legend-dot" style="background:{herdrColor}"></span><span class="legend-label">状态</span><span class="legend-val">{herdr?.update_available ? '可更新' : herdr?.core_installed ? '正常' : '未安装'}</span></div>
                 </div>
                 <div class="muted" style="font-size:11px;margin-top:6px;word-break:break-all">核心路径：{herdr?.core_bin || '—'}{#if herdr?.checked_at} · 检查于 {fmtClock(Date.parse(herdr.checked_at))}{/if}</div>
-                {#if herdr?.last_error}<div class="muted" style="font-size:11px;color:#f87171">· {herdr.last_error}</div>{/if}
-                {#if pluginMsg.herdr}<div class="muted" style="font-size:11px;color:#34d399">· {pluginMsg.herdr}</div>{/if}
+                {#if herdr?.last_error}<div class="muted" style="font-size:11px;color:#f45a52">· {herdr.last_error}</div>{/if}
+                {#if pluginMsg.herdr}<div class="muted" style="font-size:11px;color:#56e3c2">· {pluginMsg.herdr}</div>{/if}
               </div>
             </div>
             <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
@@ -2138,8 +2138,8 @@
                   <div class="legend-row"><span class="legend-dot" style="background:{magpieColor}"></span><span class="legend-label">状态</span><span class="legend-val">{magpie?.update_available ? '可更新' : magpie?.online ? '正常' : '离线'}</span></div>
                 </div>
                 <div class="muted" style="font-size:11px;margin-top:6px;word-break:break-all">CLI：{magpie?.cli_bin || 'magpie'}{#if magpie?.checked_at} · 检查于 {fmtClock(Date.parse(magpie.checked_at))}{/if}</div>
-                {#if magpie?.last_error}<div class="muted" style="font-size:11px;color:#f87171">· {magpie.last_error}</div>{/if}
-                {#if pluginMsg.magpie}<div class="muted" style="font-size:11px;color:#34d399">· {pluginMsg.magpie}</div>{/if}
+                {#if magpie?.last_error}<div class="muted" style="font-size:11px;color:#f45a52">· {magpie.last_error}</div>{/if}
+                {#if pluginMsg.magpie}<div class="muted" style="font-size:11px;color:#56e3c2">· {pluginMsg.magpie}</div>{/if}
               </div>
             </div>
             <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">

@@ -7,43 +7,43 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* shadcn-svelte theme tokens (Hermes Teal theme tokens) */
+/* shadcn-svelte theme tokens (cerberus palette — Skeleton preset) */
 :root {
   color-scheme: dark;
   --radius: 0.5rem;
-  --background: #041c1c;
-  --foreground: #ffe6cb;
-  --card: #0e2423;
-  --card-foreground: #ffe6cb;
-  --popover: #0e2423;
-  --popover-foreground: #ffe6cb;
-  --primary: #ffe6cb;
-  --primary-foreground: #041c1c;
-  --secondary: #182c2a;
-  --secondary-foreground: #ffe6cb;
-  --muted: #182c2a;
-  --muted-foreground: #c9b39e;
-  --accent: #1d302e;
-  --accent-foreground: #ffe6cb;
-  --destructive: #fb2c36;
-  --border: #2a3a36;
-  --input: #1d302e;
-  --ring: #ffe6cb;
-  --chart-1: #ffbd38; /* Hermes gold */
-  --chart-2: #34d399; /* emerald */
-  --chart-3: #38bdf8; /* sky */
-  --chart-4: #c084fc; /* purple */
-  --chart-5: #fb2c36; /* red */
-  --chart-6: #2dd4bf; /* teal */
-  --chart-7: #f97316; /* orange */
-  --chart-8: #ffe6cb; /* cream */
-  --chart-success: #4ade80;
-  --chart-warning: #ffbd38;
-  --chart-danger: #fb2c36;
-  --chart-info: #38bdf8;
-  --chart-grid: #2a3a36;
-  --chart-axis: #a79f8e;
-  --chart-surface: #182c2a;
+  --background: #121212;
+  --foreground: #fcfcfc;
+  --card: #222222;
+  --card-foreground: #fcfcfc;
+  --popover: #222222;
+  --popover-foreground: #fcfcfc;
+  --primary: #0770ef;
+  --primary-foreground: #ffffff;
+  --secondary: #333333;
+  --secondary-foreground: #fcfcfc;
+  --muted: #333333;
+  --muted-foreground: #c1c1c1;
+  --accent: #454545;
+  --accent-foreground: #fcfcfc;
+  --destructive: #f53f33;
+  --border: #333333;
+  --input: #454545;
+  --ring: #2787f8;
+  --chart-1: #2787f8; /* blue */
+  --chart-2: #8a48cf; /* purple */
+  --chart-3: #fc2a97; /* magenta */
+  --chart-4: #f7b74e; /* amber */
+  --chart-5: #56e3c2; /* teal */
+  --chart-6: #f53f33; /* red */
+  --chart-7: #57a1f9; /* light blue */
+  --chart-8: #a4a4a4; /* gray */
+  --chart-success: #56e3c2;
+  --chart-warning: #f7b74e;
+  --chart-danger: #f53f33;
+  --chart-info: #2787f8;
+  --chart-grid: #333333;
+  --chart-axis: #a4a4a4;
+  --chart-surface: #333333;
 }
 
 @theme inline {
@@ -84,18 +84,18 @@
 }
 
 @theme {
-  /* Hermes Teal surface tones */
-  --color-gray-50: #ffe6cb;
-  --color-gray-100: #e6cdb3;
-  --color-gray-200: #c9b39e;
-  --color-gray-300: #a79f8e;
-  --color-gray-400: #857f73;
-  --color-gray-500: #5f6a64;
-  --color-gray-600: #3d524c;
-  --color-gray-700: #2a3a36;
-  --color-gray-800: #1d302e;
-  --color-gray-900: #0e2423;
-  --color-gray-950: #041c1c;
+  /* cerberus surface tones */
+  --color-gray-50: #fcfcfc;
+  --color-gray-100: #e1e1e1;
+  --color-gray-200: #c1c1c1;
+  --color-gray-300: #a4a4a4;
+  --color-gray-400: #868686;
+  --color-gray-500: #666666;
+  --color-gray-600: #555555;
+  --color-gray-700: #454545;
+  --color-gray-800: #333333;
+  --color-gray-900: #222222;
+  --color-gray-950: #121212;
 
   --text-xxs: 0.625rem;
   --text-smd: 0.94rem;
