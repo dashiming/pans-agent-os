@@ -1524,7 +1524,7 @@
         {#if chatAgentObj}
           <span class="agent-icon sm kind-{chatAgentObj.kind}">{agentIcon(chatAgentObj.kind)}</span>
           <span class="pill {statusClass(chatAgentObj)}">{statusLabel(chatAgentObj)}</span>
-          {#if chatAgentObj.host}<span class="muted host-muted" style="font-size:11px"><IconDeviceDesktop class="host-icon" /> {chatAgentObj.host}</span>{/if}
+          {#if chatAgentObj.host}<span class="muted host-muted" style="font-size:12px"><IconDeviceDesktop class="host-icon" /> {chatAgentObj.host}</span>{/if}
         {/if}
         {#if chatDownstream.length}
           <span class="downstream-hint">下游 → {chatDownstream.join(' / ')}</span>
@@ -1705,7 +1705,7 @@
       <section>
         <div class="row" style="justify-content:space-between;flex-wrap:wrap">
           <h2>纵览 <span class="muted map-sub">· 主机内存实时监控 · 全指标可视化</span></h2>
-          <span class="muted" style="font-size:11px">每 3 秒采样 · 保留最近 15 分钟 · 刷新 {hostMem?.sampled_at ? fmtClock(hostMem.sampled_at) : '…'}</span>
+          <span class="muted" style="font-size:12px">每 3 秒采样 · 保留最近 15 分钟 · 刷新 {hostMem?.sampled_at ? fmtClock(hostMem.sampled_at) : '…'}</span>
         </div>
         <div class="mem-grid">
           {#each hostMem.hosts || [] as host (host.name)}
@@ -1714,9 +1714,9 @@
                 <div class="row" style="gap:7px">
                   <b><IconDeviceDesktop class="host-icon" /> {host.name}</b>
                   <span class="pill {host.online ? 'status-idle' : 'status-error'}">{host.online ? 'online' : 'offline'}</span>
-                  {#if host.target}<span class="muted" style="font-size:11px">{host.target}</span>{/if}
+                  {#if host.target}<span class="muted" style="font-size:12px">{host.target}</span>{/if}
                 </div>
-                <span class="muted" style="font-size:11px">{host.updated_at ? fmtClock(host.updated_at) : '—'}</span>
+                <span class="muted" style="font-size:12px">{host.updated_at ? fmtClock(host.updated_at) : '—'}</span>
               </div>
               {#if host.online}
                 <div class="mem-body">
@@ -1724,18 +1724,18 @@
                     <Gauge percent={host.used_percent || 0} color={memColor(host.used_percent)} size={112} text={(host.used_percent || 0).toFixed(1) + '%'} sub="内存占用" />
                   </div>
                   <div class="mem-spark">
-                    <div class="row" style="justify-content:space-between;font-size:11px">
+                    <div class="row" style="justify-content:space-between;font-size:12px">
                       <span><b style="color:{memColor(host.used_percent)}">{fmtBytes(host.used_bytes)}</b> <span class="muted">/ {fmtBytes(host.total_bytes)}</span></span>
                       <span class="muted">可用 {fmtBytes(host.available_bytes)}</span>
                     </div>
                     <Spark points={host.history || []} color={memColor(host.used_percent)} height={92} />
-                    <div class="row" style="justify-content:space-between;font-size:10px;color:#c1c1c1">
+                    <div class="row" style="justify-content:space-between;font-size:12px;color:#c1c1c1">
                       <span>{(host.history || []).length > 0 ? fmtClock(host.history[0].t) : ''}</span>
                       <span>峰值 {(host.history || []).reduce((m, p) => Math.max(m, Number(p.used_percent || 0)), 0).toFixed(1)}%</span>
                       <span>现在 {fmtClock(host.updated_at)}</span>
                     </div>
                     {#if host.swap_total_bytes > 0}
-                      <div class="row" style="margin-top:4px;font-size:10px;gap:6px">
+                      <div class="row" style="margin-top:4px;font-size:12px;gap:6px">
                         <span class="muted">Swap</span>
                         <div class="hbar-track" style="flex:1"><div class="hbar-fill" style="width:{Math.min(100, host.swap_total_bytes ? host.swap_used_bytes / host.swap_total_bytes * 100 : 0)}%;background:{CHART_COLORS[3]}"></div></div>
                         <span class="muted">{fmtBytes(host.swap_used_bytes)} / {fmtBytes(host.swap_total_bytes)}</span>
@@ -1749,7 +1749,7 @@
                     <circle cx="50" cy="50" r="40" fill="none" stroke="#333333" stroke-width="9" />
                     <text x="50" y="56" text-anchor="middle" fill={chartStatusColors().danger} font-size="22">!</text>
                   </svg>
-                  <div class="muted" style="font-size:11px">离线：{host.error || '无法采样'}</div>
+                  <div class="muted" style="font-size:12px">离线：{host.error || '无法采样'}</div>
                 </div>
               {/if}
             </div>
@@ -1885,14 +1885,14 @@
                 <Gauge percent={r.ok ? 100 : 18} color={r.ok ? r.okColor : r.badColor} size={86} textColor={r.ok ? r.okColor : r.badColor}>
                   {#if r.ok}<IconCheck size={28} stroke={2.2} />{:else}<IconX size={28} stroke={2.2} />{/if}
                 </Gauge>
-                <span class="muted" style="font-size:11px">{r.label}</span>
-                <b style="font-size:11px;color:{r.ok ? r.okColor : r.badColor}">{r.ok ? '正常' : '异常'}</b>
+                <span class="muted" style="font-size:12px">{r.label}</span>
+                <b style="font-size:12px;color:{r.ok ? r.okColor : r.badColor}">{r.ok ? '正常' : '异常'}</b>
               </div>
             {/each}
             <div class="health-ring-card">
               <Gauge percent={pendingApprovals.length / Math.max(1, pendingApprovals.length + 1) * 100} color={chartStatusColors().warning} size={86} text={pendingApprovals.length} />
-              <span class="muted" style="font-size:11px">待审批</span>
-              <b style="font-size:11px">{pendingApprovals.length ? '需处理' : '无'}</b>
+              <span class="muted" style="font-size:12px">待审批</span>
+              <b style="font-size:12px">{pendingApprovals.length ? '需处理' : '无'}</b>
             </div>
           </div>
         </section>
@@ -1992,7 +1992,7 @@
           <input bind:value={newModelKey} type="password" placeholder="API Key（可选）" style="width:150px" />
           <button class="ghost" onclick={addModelEndpoint}>添加端点</button>
         </div>
-        <div class="muted" style="font-size:11px;margin-top:6px">扫描范围：本机局域网 /24 + 环境变量 MODEL_SCAN_HOSTS（Tailscale/指定主机）；端口列表来自 MODEL_SCAN_PORTS。</div>
+        <div class="muted" style="font-size:12px;margin-top:6px">扫描范围：本机局域网 /24 + 环境变量 MODEL_SCAN_HOSTS（Tailscale/指定主机）；端口列表来自 MODEL_SCAN_PORTS。</div>
       </section>
 
       <section class="chart-card">
@@ -2014,7 +2014,7 @@
                     <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
                     <div>
                       <b>{a.id}</b>
-                      <div class="muted" style="font-size:11px">{a.name} · {kindLabel(a.kind)}{#if a.host} · <IconDeviceDesktop class="host-icon" /> {a.host}{/if}{#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'} · 记录用{/if}</div>
+                      <div class="muted" style="font-size:12px">{a.name} · {kindLabel(a.kind)}{#if a.host} · <IconDeviceDesktop class="host-icon" /> {a.host}{/if}{#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'} · 记录用{/if}</div>
                     </div>
                   </div>
                 </Table.Cell>
@@ -2040,7 +2040,7 @@
             {/each}
           </Table.Body>
         </Table.Root>
-        <div class="muted" style="font-size:11px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；echo 无模型；hermes / Herdr 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
+        <div class="muted" style="font-size:12px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；echo 无模型；hermes / Herdr 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
       </section>
 
       <section class="chart-card">
@@ -2057,7 +2057,7 @@
                     {#if ep.machine}<span class="pill machine-pill"><IconDeviceDesktop class="host-icon" /> {ep.machine}</span>{/if}
                     <b>{ep.name || ep.base_url}</b>
                     <span class="pill {ep.status === 'online' ? 'status-idle' : 'status-error'}">{ep.status}</span>
-                    {#if ep.latency_ms}<span class="muted" style="font-size:11px">{ep.latency_ms} ms</span>{/if}
+                    {#if ep.latency_ms}<span class="muted" style="font-size:12px">{ep.latency_ms} ms</span>{/if}
                     <span class="pill">{ep.source}</span>
                   </div>
                   <div class="row" style="gap:5px">
@@ -2068,10 +2068,10 @@
                 <div class="row" style="gap:10px;align-items:center">
                   <Gauge percent={totalActive > 0 ? 100 : 30} color={totalActive > 0 ? chartStatusColors().info : chartStatusColors().success} size={86} text={totalActive} sub="正在调用" />
                   <div style="flex:1;min-width:150px">
-                    <div class="muted" style="font-size:11px;word-break:break-all">{ep.base_url}</div>
-                    <div class="muted" style="font-size:11px;margin-top:3px">内核任务 {ep.active_tasks || 0} · 服务端活跃 {ep.active_requests || 0}</div>
+                    <div class="muted" style="font-size:12px;word-break:break-all">{ep.base_url}</div>
+                    <div class="muted" style="font-size:12px;margin-top:3px">内核任务 {ep.active_tasks || 0} · 服务端活跃 {ep.active_requests || 0}</div>
                     {#if (ep.assigned_agents || []).length}
-                      <div class="muted" style="font-size:11px;margin-top:3px">已分配: {ep.assigned_agents.map((x) => x.id + (x.host ? '@' + x.host : '') + (x.status === 'working' ? ' (运行中)' : '')).join('、')}</div>
+                      <div class="muted" style="font-size:12px;margin-top:3px">已分配: {ep.assigned_agents.map((x) => x.id + (x.host ? '@' + x.host : '') + (x.status === 'working' ? ' (运行中)' : '')).join('、')}</div>
                     {/if}
                   </div>
                 </div>
@@ -2090,9 +2090,9 @@
                     {/each}
                   </div>
                 {:else}
-                  <span class="muted" style="font-size:11px">该端点未返回模型列表</span>
+                  <span class="muted" style="font-size:12px">该端点未返回模型列表</span>
                 {/if}
-                {#if ep.last_error}<div class="muted" style="font-size:11px;color:#f45a52">{ep.last_error}</div>{/if}
+                {#if ep.last_error}<div class="muted" style="font-size:12px;color:#f45a52">{ep.last_error}</div>{/if}
               </div>
             {/each}
           </div>
@@ -2125,9 +2125,9 @@
                   <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[2]}"></span><span class="legend-label">最新版本</span><span class="legend-val">{herdr?.latest_version || '—'}</span></div>
                   <div class="legend-row"><span class="legend-dot" style="background:{herdrColor}"></span><span class="legend-label">状态</span><span class="legend-val">{herdr?.update_available ? '可更新' : herdr?.core_installed ? '正常' : '未安装'}</span></div>
                 </div>
-                <div class="muted" style="font-size:11px;margin-top:6px;word-break:break-all">核心路径：{herdr?.core_bin || '—'}{#if herdr?.checked_at} · 检查于 {fmtClock(Date.parse(herdr.checked_at))}{/if}</div>
-                {#if herdr?.last_error}<div class="muted" style="font-size:11px;color:#f45a52">· {herdr.last_error}</div>{/if}
-                {#if pluginMsg.herdr}<div class="muted" style="font-size:11px;color:#56e3c2">· {pluginMsg.herdr}</div>{/if}
+                <div class="muted" style="font-size:12px;margin-top:6px;word-break:break-all">核心路径：{herdr?.core_bin || '—'}{#if herdr?.checked_at} · 检查于 {fmtClock(Date.parse(herdr.checked_at))}{/if}</div>
+                {#if herdr?.last_error}<div class="muted" style="font-size:12px;color:#f45a52">· {herdr.last_error}</div>{/if}
+                {#if pluginMsg.herdr}<div class="muted" style="font-size:12px;color:#56e3c2">· {pluginMsg.herdr}</div>{/if}
               </div>
             </div>
             <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
@@ -2150,9 +2150,9 @@
                   <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[2]}"></span><span class="legend-label">最新版本</span><span class="legend-val">{magpie?.latest_version || '—'}</span></div>
                   <div class="legend-row"><span class="legend-dot" style="background:{magpieColor}"></span><span class="legend-label">状态</span><span class="legend-val">{magpie?.update_available ? '可更新' : magpie?.online ? '正常' : '离线'}</span></div>
                 </div>
-                <div class="muted" style="font-size:11px;margin-top:6px;word-break:break-all">CLI：{magpie?.cli_bin || 'magpie'}{#if magpie?.checked_at} · 检查于 {fmtClock(Date.parse(magpie.checked_at))}{/if}</div>
-                {#if magpie?.last_error}<div class="muted" style="font-size:11px;color:#f45a52">· {magpie.last_error}</div>{/if}
-                {#if pluginMsg.magpie}<div class="muted" style="font-size:11px;color:#56e3c2">· {pluginMsg.magpie}</div>{/if}
+                <div class="muted" style="font-size:12px;margin-top:6px;word-break:break-all">CLI：{magpie?.cli_bin || 'magpie'}{#if magpie?.checked_at} · 检查于 {fmtClock(Date.parse(magpie.checked_at))}{/if}</div>
+                {#if magpie?.last_error}<div class="muted" style="font-size:12px;color:#f45a52">· {magpie.last_error}</div>{/if}
+                {#if pluginMsg.magpie}<div class="muted" style="font-size:12px;color:#56e3c2">· {pluginMsg.magpie}</div>{/if}
               </div>
             </div>
             <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
@@ -2220,7 +2220,7 @@
                         <span class="pill mem-type-{m.memory_type || 'note'}">{m.memory_type || 'note'}</span>
                         {#if m.similarity}
                           <div class="mem-sim"><div class="mem-sim-fill" style="width:{Number(m.similarity) * 100}%"></div></div>
-                          <span class="muted" style="font-size:11px">{(Number(m.similarity) * 100).toFixed(1)}%</span>
+                          <span class="muted" style="font-size:12px">{(Number(m.similarity) * 100).toFixed(1)}%</span>
                         {/if}
                         {#if m.created_at}<span class="muted mem-time">{fmtTime(m.created_at)}</span>{/if}
                       </div>
@@ -2239,7 +2239,7 @@
               <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[1]}"></span><div><b>Embedding</b><span>qwen3-embedding-0.6b</span></div></div>
               <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[2]}"></span><div><b>接口</b><span>/pans/api/memories</span></div></div>
             </div>
-            <div class="muted" style="font-size:11px;margin-top:8px">MCP 侧也提供 memory_write / memory_search / memory_recall，Agent 任务里可读写同一份记忆。</div>
+            <div class="muted" style="font-size:12px;margin-top:8px">MCP 侧也提供 memory_write / memory_search / memory_recall，Agent 任务里可读写同一份记忆。</div>
           </section>
           <section class="chart-card mem-ingest-card">
             <div class="row" style="justify-content:space-between;align-items:center">
@@ -2252,12 +2252,12 @@
               <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[1]}"></span><div><b>最近摄取</b><span>{stats?.ingest_last_at ? fmtTime(stats.ingest_last_at) : '—'}</span></div></div>
               <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[2]}"></span><div><b>最近挖掘</b><span>{stats?.last_mine_at ? fmtTime(stats.last_mine_at) : '—'}</span></div></div>
             </div>
-            <div class="muted" style="font-size:11px;margin-top:8px">所有 Agent 对话自动倒入向量库并挖掘偏好 / 习惯 / 关键信息；上下文超限时自动从记忆库回捞恢复。</div>
+            <div class="muted" style="font-size:12px;margin-top:8px">所有 Agent 对话自动倒入向量库并挖掘偏好 / 习惯 / 关键信息；上下文超限时自动从记忆库回捞恢复。</div>
           </section>
           <section class="chart-card mem-analysis-card">
             <div class="row" style="justify-content:space-between;align-items:center">
               <h2>对话挖掘分析</h2>
-              <span class="muted" style="font-size:11px">{minedInsights.length} 条洞察</span>
+              <span class="muted" style="font-size:12px">{minedInsights.length} 条洞察</span>
             </div>
             {#if minedInsights.length === 0}
               <span class="muted">暂无挖掘洞察。对话摄取后每 5 分钟自动提取偏好 / 习惯 / 关键信息。</span>
@@ -2267,7 +2267,7 @@
                   <div class="mem-item">
                     <div class="mem-item-head">
                       <span class="pill mem-type-{m.memory_type}">{m.memory_type}</span>
-                      {#if m.source_agent_id}<span class="muted" style="font-size:11px">{m.source_agent_id}</span>{/if}
+                      {#if m.source_agent_id}<span class="muted" style="font-size:12px">{m.source_agent_id}</span>{/if}
                       {#if m.created_at}<span class="muted mem-time">{fmtTime(m.created_at)}</span>{/if}
                     </div>
                     <div class="mem-content"><SvelteMarkdown source={m.content} /></div>
@@ -2282,7 +2282,7 @@
               <span class="muted">暂无 Agent 上下文数据</span>
             {:else}
               <Bars bars={agentContext.agents.map((a) => ({ label: a.name || a.agent_id, value: Number(a.usage_pct) || 0, sub: (a.turns_to_limit ?? '—') + ' 轮' + (a.overflow_observed ? ' · 曾超限' : ''), color: a.overflow_observed ? chartStatusColors().danger : chartStatusColors().info }))} max={100} format={(v) => Math.round(v) + '%'} labelWidth={96} />
-              <div class="muted" style="font-size:11px;margin-top:8px">turns_to_limit = 80% 上下文极限 ÷ 平均每轮 tokens；观测到超限时 effective_limit 收紧为峰值会话 × 1.25。</div>
+              <div class="muted" style="font-size:12px;margin-top:8px">turns_to_limit = 80% 上下文极限 ÷ 平均每轮 tokens；观测到超限时 effective_limit 收紧为峰值会话 × 1.25。</div>
             {/if}
           </section>
         </div>
@@ -2438,13 +2438,13 @@
       </div>
       {#if selectedAgentObj}
         <div class="map-selected-bar">
-          <span class="muted" style="font-size:11px">已选 Agent</span>
+          <span class="muted" style="font-size:12px">已选 Agent</span>
           <span class="agent-icon sm kind-{selectedAgentObj.kind}">{agentIcon(selectedAgentObj.kind)}</span>
           <b>{selectedAgentObj.id}</b>
-          <span class="muted" style="font-size:11px">{selectedAgentObj.name}</span>
+          <span class="muted" style="font-size:12px">{selectedAgentObj.name}</span>
           <span class="pill">{kindLabel(selectedAgentObj.kind)}</span>
           <span class="pill {statusClass(selectedAgentObj)}">{statusLabel(selectedAgentObj)}</span>
-          {#if selectedAgentObj.host}<span class="muted host-muted" style="font-size:11px"><IconDeviceDesktop class="host-icon" /> {selectedAgentObj.host}</span>{/if}
+          {#if selectedAgentObj.host}<span class="muted host-muted" style="font-size:12px"><IconDeviceDesktop class="host-icon" /> {selectedAgentObj.host}</span>{/if}
           <span class="pill conv-count-pill"><IconMessageCircle class="size-3.5" /> {conversationCounts[selectedAgentObj.id] || 0}</span>
           {#if selectedAgentObj.model_name}<span class="pill">模型 {selectedAgentObj.model_name}</span>{/if}
           <span class="selected-spacer"></span>
@@ -2472,7 +2472,7 @@
     <section class="chart-card" style="max-width:1200px;margin:0 auto 14px">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
         <h2>最近任务</h2>
-        <span class="muted" style="font-size:11px">{allTasks.length} 条 · 点击行查看详情</span>
+        <span class="muted" style="font-size:12px">{allTasks.length} 条 · 点击行查看详情</span>
       </div>
       {#if allTasks.length === 0}
         <span class="muted">暂无任务</span>
@@ -2490,12 +2490,12 @@
           <Table.Body>
             {#each allTasks.slice(0, 12) as tk (tk.id)}
               <Table.Row class={selected === tk.id ? 'bg-muted' : ''} style="cursor:pointer" onclick={() => openTask(tk.id)}>
-                <Table.Cell class="muted" style="font-size:11px;font-variant-numeric:tabular-nums">{fmtTime(tk.created_at)}</Table.Cell>
+                <Table.Cell class="muted" style="font-size:12px;font-variant-numeric:tabular-nums">{fmtTime(tk.created_at)}</Table.Cell>
                 <Table.Cell><b>{tk.agent_id}</b></Table.Cell>
                 <Table.Cell>
                   <span class="pill {tk.status === 'completed' ? 'status-idle' : tk.status === 'failed' ? 'status-error' : tk.status === 'cancelled' || tk.status === 'interrupted' ? 'status-blocked' : 'status-working'}">{tk.status}</span>
                 </Table.Cell>
-                <Table.Cell class="muted" style="font-size:11px">{tk.finished_at ? fmtWork(tk.created_at, tk.finished_at) : '—'}</Table.Cell>
+                <Table.Cell class="muted" style="font-size:12px">{tk.finished_at ? fmtWork(tk.created_at, tk.finished_at) : '—'}</Table.Cell>
                 <Table.Cell style="max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title={tk.prompt}>{tk.prompt}</Table.Cell>
               </Table.Row>
             {/each}
