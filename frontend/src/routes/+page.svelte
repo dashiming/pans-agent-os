@@ -23,15 +23,12 @@
     IconCopy,
     IconCheck,
     IconRefresh,
-    IconDots,
     IconPencil,
     IconTrash,
     IconArrowDown,
     IconArrowUp,
     IconPlayerStopFilled,
     IconPlus,
-    IconChevronRight,
-    IconChevronDown,
     IconX,
     IconDeviceDesktop,
     IconClock,
@@ -1413,9 +1410,9 @@
         <b>对话</b>
         <span class="sidebar-caption">AGENT CHATS</span>
       </div>
-      <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话"><IconPlus class="size-4" /> 新建对话</button>
+      <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话"><i class="codicon codicon-plus" aria-hidden="true"></i> 新建对话</button>
       <div class="sidebar-search">
-        <IconSearch class="sidebar-search-icon" />
+        <span class="sidebar-search-icon"><i class="codicon codicon-search" aria-hidden="true"></i></span>
         <Input class="sidebar-search-input" placeholder="搜索对话…" bind:value={convSearch} />
       </div>
     </div>
@@ -1424,25 +1421,25 @@
       {#each filteredConversations as g (g.agent.id)}
         <div class="conv-group">
           <div class="conv-agent" role="button" tabindex="0" aria-expanded={!collapsedAgents[g.agent.id]} onclick={() => toggleAgentCollapse(g.agent.id)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAgentCollapse(g.agent.id); } }} title="点击展开/收起对话">
-            <span class="conv-chevron">{#if collapsedAgents[g.agent.id]}<IconChevronRight class="size-3" />{:else}<IconChevronDown class="size-3" />{/if}</span>
             <span class="agent-icon sm kind-{g.agent.kind}">{agentIcon(g.agent.kind)}</span>
             <div class="conv-agent-info">
-              <b>{g.agent.id} <span class="conv-count">({g.items.length})</span></b>
-              <span class="muted">{kindLabel(g.agent.kind)}{#if g.agent.host} · <IconDeviceDesktop class="host-icon" /> {g.agent.host}{/if}</span>
+              <b>{g.agent.id}</b>
+              <span class="muted">{g.items.length} 对话 · {kindLabel(g.agent.kind)}{#if g.agent.host} · <i class="codicon codicon-device-desktop host-icon"></i> {g.agent.host}{/if}</span>
             </div>
             <span class="status-dot" class:working={g.agent.status === 'working'} class:blocked={g.agent.status === 'blocked'} class:error={g.agent.status === 'error'} title={statusLabel(g.agent)}></span>
-            <button class="ghost mini conv-add" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title={'给 ' + g.agent.id + ' 新建对话'}><IconPlus class="size-3.5" /></button>
+            <button class="ghost mini conv-add" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title={'给 ' + g.agent.id + ' 新建对话'}><i class="codicon codicon-plus" aria-hidden="true"></i></button>
+            <span class="conv-chevron">{#if collapsedAgents[g.agent.id]}<i class="codicon codicon-chevron-right" aria-hidden="true"></i>{:else}<i class="codicon codicon-chevron-down" aria-hidden="true"></i>{/if}</span>
           </div>
           {#if !collapsedAgents[g.agent.id]}
             <div class="conv-list">
               {#if !convSearch.trim() && chatAgent === g.agent.id && !hiddenNew[g.agent.id] && !sessions.some((s) => s.session_id === sessionId)}
-                <div class="conv-row active">
+                <div class="conv-row active provisional">
                   <span class="conv-dot active" title="当前新对话"></span>
                   <button class="conv-open" onclick={() => {}}>
                     <span class="conv-title">新对话</span>
                     <span class="conv-meta"><span class="muted">待开始</span></span>
                   </button>
-                  <button class="conv-del" onclick={(e) => { e.stopPropagation(); dismissNewConversation(g.agent.id); }} title="删除新对话"><IconX class="size-3.5" /></button>
+                  <button class="conv-del" onclick={(e) => { e.stopPropagation(); dismissNewConversation(g.agent.id); }} title="删除新对话"><i class="codicon codicon-close" aria-hidden="true"></i></button>
                 </div>
               {/if}
               {#each g.items as s (s.session_id)}
@@ -1462,7 +1459,7 @@
                     <DropdownMenu.Root>
                       <DropdownMenu.Trigger>
                         {#snippet child({ props })}
-                          <button {...props} class="conv-more" title="更多操作" aria-label="更多操作"><IconDots class="size-3.5" /></button>
+                          <button {...props} class="conv-more" title="更多操作" aria-label="更多操作"><i class="codicon codicon-ellipsis" aria-hidden="true"></i></button>
                         {/snippet}
                       </DropdownMenu.Trigger>
                       <DropdownMenu.Content align="end" class="w-32">
