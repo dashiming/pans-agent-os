@@ -521,11 +521,13 @@ button.ghost.mini:has(> .tabler-icon:only-child) { display: inline-flex; align-i
 .conv-row.active .conv-title { color: #ffffff; font-weight: 600; }
 .conv-row.active .conv-meta, .conv-row.active .conv-meta .muted { color: #8a8a8a; }
 
-.msg-rail { position: absolute; right: 4px; top: 70px; bottom: 90px; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: safe center; overflow-y: auto; padding: 8px 6px; scrollbar-width: none; z-index: 3; opacity: 0; pointer-events: none; transition: opacity .18s ease; }
+.msg-rail { position: absolute; right: 4px; top: 70px; bottom: 90px; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: safe center; overflow-y: auto; padding: 8px 6px; scrollbar-width: none; z-index: 3; opacity: 0; pointer-events: auto; transition: opacity .18s ease; }
+.msg-rail::before { content: ""; position: absolute; inset: 0 -10px; }
 .msg-rail::-webkit-scrollbar { display: none; }
-.chat-view:hover .msg-rail, .msg-rail:hover, .msg-rail:focus-within, .msg-rail.visible { opacity: 1; pointer-events: auto; }
-.rail-dot { position: relative; width: 5px; height: 5px; border-radius: 50%; background: #a4a4a4; border: 0; padding: 0; cursor: pointer; flex: 0 0 auto; transition: transform .16s ease, background-color .16s ease, box-shadow .16s ease; }
+.msg-rail:hover, .msg-rail:focus-within, .msg-rail.visible { opacity: 1; pointer-events: auto; }
+.rail-dot { position: relative; width: 5px; height: 5px; border-radius: 50%; background: #a4a4a4; border: 0; padding: 0; cursor: pointer; flex: 0 0 auto; transition: transform .16s ease, background-color .16s ease, box-shadow .16s ease; pointer-events: none; }
 .rail-dot::after { content: ""; position: absolute; inset: -8px -10px; }
+.msg-rail:hover .rail-dot, .msg-rail:focus-within .rail-dot, .msg-rail.visible .rail-dot { pointer-events: auto; }
 .rail-dot:hover { background: #e1e1e1; transform: scale(1.25); }
 .rail-dot:active { transform: scale(.9); }
 .rail-dot.active { background: #0770ef; box-shadow: 0 0 6px rgba(7,112,239,0.53); transform: scale(1.25); }
