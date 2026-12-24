@@ -286,7 +286,7 @@ button.ghost.mini:has(> .tabler-icon:only-child) { display: inline-flex; align-i
 .conv-meta { display: flex; align-items: center; gap: 5px; font-size: 10.5px; }
 .mini-pill { padding: 0 5px; font-size: 9px; background: rgba(255,255,255,.06); color: #a4a4a4; }
 .conv-empty { font-size: 11px; color: #7d7d7d; padding: 6px 8px; }
-.chat-head { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 14px; border-bottom: 1px solid #333333; background: #222222; }
+.chat-head { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 14px; border-bottom: 1px solid #333333; background: transparent; }
 .chat-head-info { display: flex; flex-direction: column; line-height: 1.25; }
 .chat-head-info b { font-size: 13px; }
 .chat-head-info .muted { font-size: 11px; }
