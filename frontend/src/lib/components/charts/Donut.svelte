@@ -19,7 +19,7 @@
         label: { show: false },
         labelLine: { show: false },
         emphasis: { scale: true, scaleSize: 4 },
-        itemStyle: { borderColor: cssToken('--card', '#101720'), borderWidth: 2, borderRadius: 4 },
+        itemStyle: { borderColor: cssToken('--card', '#184f5c'), borderWidth: 2, borderRadius: 4 },
         data: segments.map((s) => ({ name: s.label, value: s.value, itemStyle: { color: s.color } })),
       },
     ],

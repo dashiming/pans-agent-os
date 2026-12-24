@@ -25,19 +25,19 @@
       data: bars.map((b) => b.label),
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { color: cssToken('--chart-axis', '#8fa1b3'), fontSize: 11, width: labelWidth - 12, overflow: 'truncate' },
+      axisLabel: { color: cssToken('--chart-axis', '#60b1ac'), fontSize: 11, width: labelWidth - 12, overflow: 'truncate' },
     },
     series: [
       {
         type: 'bar',
         barWidth: 10,
         showBackground: true,
-        backgroundStyle: { color: cssToken('--chart-surface', '#16212c'), borderRadius: 5 },
+        backgroundStyle: { color: cssToken('--chart-surface', '#115d65'), borderRadius: 5 },
         data: bars.map((b) => ({ value: b.value, itemStyle: { color: b.color || chartPalette()[0], borderRadius: [0, 5, 5, 0] } })),
         label: {
           show: true,
           position: 'right',
-          color: cssToken('--foreground', '#d7e0ea'),
+          color: cssToken('--foreground', '#cbf1f7'),
           fontSize: 11,
           fontWeight: 600,
           formatter: (p) => format(bars[p.dataIndex]?.value ?? p.value),

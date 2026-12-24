@@ -7,42 +7,43 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* shadcn-svelte theme tokens (dark console palette) */
+/* shadcn-svelte theme tokens (seafoam palette — Skeleton preset) */
 :root {
+  color-scheme: dark;
   --radius: 0.5rem;
-  --background: #0b0f14;
-  --foreground: #d7e0ea;
-  --card: #101720;
-  --card-foreground: #d7e0ea;
-  --popover: #0e161f;
-  --popover-foreground: #d7e0ea;
-  --primary: #1d6ef2;
-  --primary-foreground: #ffffff;
-  --secondary: #1a2532;
-  --secondary-foreground: #e6edf3;
-  --muted: #16212c;
-  --muted-foreground: #8fa1b3;
-  --accent: #1a2836;
-  --accent-foreground: #e6edf3;
-  --destructive: #f85149;
-  --border: #1c2733;
-  --input: #243244;
-  --ring: #58a6ff;
-  --chart-1: #4f46e5;
-  --chart-2: #10b981;
-  --chart-3: #f59e0b;
-  --chart-4: #a855f7;
-  --chart-5: #f43f5e;
-  --chart-6: #0ea5e9;
-  --chart-7: #14b8a6;
-  --chart-8: #f97316;
-  --chart-success: #10b981;
-  --chart-warning: #f59e0b;
-  --chart-danger: #f43f5e;
-  --chart-info: #0ea5e9;
-  --chart-grid: #1c2733;
-  --chart-axis: #8fa1b3;
-  --chart-surface: #16212c;
+  --background: #1f4052;
+  --foreground: #cbf1f7;
+  --card: #184f5c;
+  --card-foreground: #cbf1f7;
+  --popover: #184f5c;
+  --popover-foreground: #cbf1f7;
+  --primary: #8acfca;
+  --primary-foreground: #041839;
+  --secondary: #115d65;
+  --secondary-foreground: #cbf1f7;
+  --muted: #115d65;
+  --muted-foreground: #81c7c6;
+  --accent: #0a6c6e;
+  --accent-foreground: #cbf1f7;
+  --destructive: #d34445;
+  --border: #115d65;
+  --input: #0a6c6e;
+  --ring: #8dd2ce;
+  --chart-1: #8dd2ce;
+  --chart-2: #00e6a1;
+  --chart-3: #eae557;
+  --chart-4: #ff5a25;
+  --chart-5: #d34445;
+  --chart-6: #6c7991;
+  --chart-7: #5ea3a3;
+  --chart-8: #81c7c6;
+  --chart-success: #00e6a1;
+  --chart-warning: #eae557;
+  --chart-danger: #d34445;
+  --chart-info: #8dd2ce;
+  --chart-grid: #0a6c6e;
+  --chart-axis: #60b1ac;
+  --chart-surface: #115d65;
 }
 
 @theme inline {
@@ -83,17 +84,18 @@
 }
 
 @theme {
-  --color-gray-50: #fafafa;
-  --color-gray-100: #f5f5f5;
-  --color-gray-200: #e5e5e5;
-  --color-gray-300: #d4d4d4;
-  --color-gray-400: #a3a3a3;
-  --color-gray-500: #737373;
-  --color-gray-600: #454545;
-  --color-gray-700: #2e2e2e;
-  --color-gray-800: #1a1a1a;
-  --color-gray-900: #0a0a0a;
-  --color-gray-950: #000000;
+  /* seafoam surface tones (was neutral gray) */
+  --color-gray-50: #cbf1f7;
+  --color-gray-100: #aadadd;
+  --color-gray-200: #81c7c6;
+  --color-gray-300: #60b1ac;
+  --color-gray-400: #3e9d95;
+  --color-gray-500: #03897d;
+  --color-gray-600: #047b75;
+  --color-gray-700: #0a6c6e;
+  --color-gray-800: #115d65;
+  --color-gray-900: #184f5c;
+  --color-gray-950: #1f4052;
 
   --text-xxs: 0.625rem;
   --text-smd: 0.94rem;

@@ -1,6 +1,6 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
-  import { registerChartTheme, chartPalette, cssToken } from '$lib/chartTheme.js';
+  import { registerChartTheme, cssToken } from '$lib/chartTheme.js';
 
   let {
     agents = [],
@@ -20,11 +20,17 @@
   // ECharts 内置 roundRect 的圆角是 min(w,h)/4 再按 symbol 非等比缩放（宽节点会拉成胶囊形），
   // 这里用 200x56、圆角 12 的自定义 path，缩放后仍是正常圆角矩形。
   const NODE_PATH = 'path://M 12 0 H 188 Q 200 0 200 12 V 44 Q 200 56 188 56 H 12 Q 0 56 0 44 V 12 Q 0 0 12 0 Z';
-  // Token-derived kind colors: chart-2=echo/native, chart-1=hermes, chart-3=pi, chart-4=session/herdr
+  // Seafoam kind colors — darker tones keep white node labels readable
   function kindColor(k) {
-    const p = chartPalette();
-    const map = { echo: p[1], native: p[1], hermes: p[0], pi: p[2], session: p[3], herdr: p[3] };
-    return map[k] || p[0];
+    const map = {
+      echo: cssToken('--kind-echo', '#03897d'),
+      native: cssToken('--kind-echo', '#03897d'),
+      hermes: cssToken('--kind-hermes', '#478d90'),
+      pi: cssToken('--kind-pi', '#fd410c'),
+      session: cssToken('--kind-session', '#485672'),
+      herdr: cssToken('--kind-session', '#485672'),
+    };
+    return map[k] || cssToken('--kind-hermes', '#047b75');
   }
   const kindLabel = (k) => ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: 'Herdr（终端 Agent）', herdr: 'Herdr（终端 Agent）' })[k] || k;
   const statusLabel = (a) => {
@@ -81,7 +87,7 @@
         itemStyle: {
           color: a.enabled ? kindColor(a.kind) : '#334155',
           opacity: a.enabled ? 0.94 : 0.55,
-          borderColor: isTarget ? cssToken('--chart-success', '#10b981') : isPending ? cssToken('--chart-warning', '#f59e0b') : isSel ? cssToken('--chart-info', '#0ea5e9') : 'rgba(255,255,255,.22)',
+          borderColor: isTarget ? cssToken('--chart-success', '#00e6a1') : isPending ? cssToken('--chart-warning', '#eae557') : isSel ? cssToken('--chart-info', '#8dd2ce') : 'rgba(255,255,255,.22)',
           borderWidth: isTarget ? 3 : isPending || isSel ? 2 : 1,
           shadowBlur: 14,
           shadowColor: 'rgba(0,0,0,.45)',
@@ -109,7 +115,7 @@
         target: l.to_agent,
         rawId: l.id,
         rawLabel: l.label || '',
-        label: l.label ? { show: true, formatter: l.label, fontSize: 11, color: cssToken('--chart-info', '#0ea5e9'), backgroundColor: 'rgba(11,16,22,.7)', padding: [1, 4], borderRadius: 3 } : { show: false },
+        label: l.label ? { show: true, formatter: l.label, fontSize: 11, color: cssToken('--chart-info', '#8dd2ce'), backgroundColor: 'rgba(31,64,82,.7)', padding: [1, 4], borderRadius: 3 } : { show: false },
       }));
     return {
       animationDuration: 200,
@@ -117,12 +123,12 @@
         trigger: 'item',
         formatter: (p) => {
           if (p.dataType === 'edge') {
-            return `${p.data.source} → ${p.data.target}${p.data.rawLabel ? '（' + p.data.rawLabel + '）' : ''}<br/><span style="color:#8b949e">点击删除连线</span>`;
+            return `${p.data.source} → ${p.data.target}${p.data.rawLabel ? '（' + p.data.rawLabel + '）' : ''}<br/><span style="color:#81c7c6">点击删除连线</span>`;
           }
           const a = agents.find((x) => x.id === p.data.name);
           if (!a) return p.data.name;
-          const hostIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#8b949e" stroke-width="2" style="vertical-align:-2px"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M7 20h10M12 16v4"/></svg> ';
-          return `<b>${a.id}</b> ${a.name ? '· ' + a.name : ''}<br/>${kindLabel(a.kind)} · ${statusLabel(a)}${a.host ? ' · ' + hostIcon + a.host : ''}<br/><span style="color:#8b949e">点击选择/连线 · 拖动调整位置</span>`;
+          const hostIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#81c7c6" stroke-width="2" style="vertical-align:-2px"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M7 20h10M12 16v4"/></svg> ';
+          return `<b>${a.id}</b> ${a.name ? '· ' + a.name : ''}<br/>${kindLabel(a.kind)} · ${statusLabel(a)}${a.host ? ' · ' + hostIcon + a.host : ''}<br/><span style="color:#81c7c6">点击选择/连线 · 拖动调整位置</span>`;
         },
       },
       series: [
@@ -133,8 +139,8 @@
           left: 30, right: 30, top: 30, bottom: 30,
           edgeSymbol: ['none', 'arrow'],
           edgeSymbolSize: [4, 8],
-          lineStyle: { color: cssToken('--chart-info', '#0ea5e9'), width: 2.2, opacity: 0.9, curveness: 0.1 },
-          emphasis: { focus: 'none', lineStyle: { color: cssToken('--chart-info', '#0ea5e9'), width: 3 } },
+          lineStyle: { color: cssToken('--chart-info', '#8dd2ce'), width: 2.2, opacity: 0.9, curveness: 0.1 },
+          emphasis: { focus: 'none', lineStyle: { color: cssToken('--chart-info', '#8dd2ce'), width: 3 } },
           blur: { itemStyle: { opacity: 0.45 }, lineStyle: { opacity: 0.22 } },
           data: nodes,
           links: edgeLinks,
