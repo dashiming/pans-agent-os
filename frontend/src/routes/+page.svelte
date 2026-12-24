@@ -1,6 +1,6 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte';
-  import { ChatMessage, markdownPart } from '@ljoukov/chat';
+  import { renderChatMarkdown } from '$lib/chatMarkdown.js';
   import SvelteVirtualChat from '@humanspeak/svelte-virtual-chat';
   import SvelteVirtualList from '@humanspeak/svelte-virtual-list';
   import SvelteMarkdown from '@humanspeak/svelte-markdown';
@@ -543,8 +543,17 @@
     const h = Math.floor(m / 60);
     return `${h} 小时 ${m % 60} 分`;
   }
-  function chatMessageFor(t, role, text) {
-    return { id: t.id + '-' + role, role, parts: [markdownPart(text)] };
+  function handleCodeCopy(e) {
+    const btn = e.target.closest && e.target.closest('.pans-code-copy');
+    if (!btn) return;
+    const block = btn.closest('.pans-code-block');
+    const code = block ? block.querySelector('code') : null;
+    const text = code ? code.textContent : '';
+    if (!text || !navigator.clipboard) return;
+    navigator.clipboard.writeText(text).then(() => {
+      btn.textContent = '✓';
+      setTimeout(() => { btn.textContent = '复制'; }, 1200);
+    }).catch(() => {});
   }
   function sessionTitle(s) {
     const t = (s.title || '').replace(/\s+/g, ' ').trim();
@@ -1272,12 +1281,14 @@
               </div>
             {/snippet}
             {#snippet itemBody(t, i)}
-              <div class="msg user" id={"user-msg-" + i}><ChatMessage message={chatMessageFor(t, 'user', t.prompt)} /></div>
+              <div class="msg user" id={"user-msg-" + i}>
+                <div class="md-body w-full max-w-none bg-transparent px-5 py-3.5 text-gray-500 dark:text-gray-400" onclick={handleCodeCopy}>{@html renderChatMarkdown(t.prompt)}</div>
+              </div>
               {#if t.status === 'completed'}
                 <div class="msg assistant">
                   <div>
                     <div class="work-dur">⏱ 工作 {fmtWork(t.created_at, t.finished_at)}</div>
-                    <ChatMessage message={chatMessageFor(t, 'assistant', t.result || '(空回复)')} />
+                    <div class="md-body max-w-none rounded-2xl border border-gray-100 bg-transparent bg-linear-to-br from-gray-50 px-5 py-3.5 text-gray-600 prose-pre:my-2 dark:border-gray-800 dark:from-gray-800/80 dark:text-gray-300" onclick={handleCodeCopy}>{@html renderChatMarkdown(t.result || '(空回复)')}</div>
                     <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
                   </div>
                 </div>
@@ -1311,37 +1322,52 @@
         </div>
       {/if}
       <div class="composer-wrap">
-        <div class="composer">
-          <textarea
-            class="chat-input"
-            rows="1"
-            bind:this={chatInputEl}
-            bind:value={chatInput}
-            oninput={grow}
-            onkeydown={onChatKeydown}
-            placeholder={'发送给 ' + chatAgent + '：输入消息…'}
-          ></textarea>
-          <button
-            class="send-toggle"
-            class:stop={!!chatActive}
-            onclick={chatActive ? stopChatTask : sendChat}
-            disabled={chatActive ? stopping : (sending || !chatInput.trim())}
-            title={chatActive ? (stopping ? '停止中…' : '停止当前任务') : (sending ? '发送中…' : '发送')}
-            aria-label={chatActive ? '停止任务' : '发送消息'}
-          >
+        <form
+          class="relative mx-auto flex w-full max-w-[48rem] flex-col rounded-xl border bg-gray-100 dark:border-gray-700 dark:bg-gray-800"
+          onsubmit={(e) => { e.preventDefault(); if (!chatActive) sendChat(); }}
+        >
+          <div class="flex w-full items-center">
+            <textarea
+              class="chat-input relative max-h-[8lh] w-full resize-none overflow-x-hidden overflow-y-auto rounded-none border-0 bg-transparent px-3 py-2.5 pr-12 text-smd leading-normal text-gray-900 outline-hidden placeholder:text-gray-400 focus:ring-0 focus-visible:ring-0 dark:text-gray-100"
+              rows="1"
+              bind:this={chatInputEl}
+              bind:value={chatInput}
+              oninput={grow}
+              onkeydown={onChatKeydown}
+              placeholder={'发送给 ' + chatAgent + '：输入消息…'}
+            ></textarea>
             {#if chatActive}
-              {#if stopping}
-                <span class="spin" aria-hidden="true"></span>
-              {:else}
-                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2.5"/></svg>
-              {/if}
-            {:else if sending}
-              <span class="spin" aria-hidden="true"></span>
+              <button
+                type="button"
+                class="btn absolute bottom-2 right-2 size-8 self-end rounded-full border border-gray-200 bg-white p-0 text-black shadow-sm transition-none sm:size-7 dark:border-transparent dark:bg-gray-600 dark:text-white"
+                onclick={stopChatTask}
+                disabled={stopping}
+                title={stopping ? '停止中…' : '停止当前任务'}
+                aria-label="停止任务"
+              >
+                {#if stopping}
+                  <span class="pans-spin" aria-hidden="true"></span>
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="size-3.5"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                {/if}
+              </button>
             {:else}
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a.993.993 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z"/></svg>
+              <button
+                type="submit"
+                class="btn absolute bottom-2 right-2 size-8 self-end rounded-full border p-0 shadow transition-none sm:size-7 {chatInput.trim() && !sending ? 'border-transparent bg-black! text-white! dark:bg-white! dark:text-black!' : 'border-gray-200 bg-white text-black dark:border-transparent dark:bg-gray-600 dark:text-white'}"
+                disabled={sending || !chatInput.trim()}
+                title={sending ? '发送中…' : '发送'}
+                aria-label="发送消息"
+              >
+                {#if sending}
+                  <span class="pans-spin" aria-hidden="true"></span>
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="size-4"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+                {/if}
+              </button>
             {/if}
-          </button>
-        </div>
+          </div>
+        </form>
         <div class="hint session-row">
           <span class="hint-tail">Enter 发送, Shift+Enter 换行 · 发送给 <b>{chatAgent}</b></span>
         </div>
