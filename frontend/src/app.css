@@ -287,8 +287,7 @@ button.ghost.mini:has(> .tabler-icon:only-child) { display: inline-flex; align-i
 .chat-head-info b { font-size: 13px; }
 .chat-head-info .muted { font-size: 11px; }
 .chat-head-session { margin-left: auto; font-size: 11px; font-family: ui-monospace, "SF Mono", Menlo, monospace; color: #a4a4a4; background: #222222; border: 1px solid #333333; border-radius: 6px; padding: 2px 7px; }
-.chat-shell .chat-view { background: #121212; border: 1px solid #333333; border-radius: 12px; overflow: hidden; }
-.chat-shell .composer-wrap { border-radius: 0 0 12px 12px; }
+.chat-shell .chat-view { background: transparent; border: none; border-radius: 0; overflow: hidden; }
 @media (max-width: 860px) {
   .chat-shell { flex-direction: column; padding: 8px 8px 0; }
   .chat-sidebar { flex: 0 0 auto; max-height: 200px; }
