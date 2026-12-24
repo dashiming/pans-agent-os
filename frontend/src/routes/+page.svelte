@@ -15,6 +15,7 @@
   import Donut from '$lib/components/charts/Donut.svelte';
   import Gauge from '$lib/components/charts/Gauge.svelte';
   import Spark from '$lib/components/charts/Spark.svelte';
+  import AgentMapChart from '$lib/components/charts/AgentMapChart.svelte';
   import SearchIcon from '@lucide/svelte/icons/search';
   import MenuIcon from '@lucide/svelte/icons/menu';
   import CopyIcon from '@lucide/svelte/icons/copy';
@@ -120,6 +121,8 @@
   const APPROVAL_C = 2 * Math.PI * 38;
   let positions = $state({});
   let mapEl = $state(null);
+  let selectedAgent = $state(null);
+  let selectedAgentObj = $derived((agents || []).find((a) => a.id === selectedAgent) || null);
   let connectTarget = $state(null);
   let dragFrom = $state(null);
   let pendingFrom = $state(null);
@@ -397,6 +400,37 @@
     pendingFrom = null;
     pendingCursor = null;
     connectTarget = null;
+  }
+  function onMapNodeSelect(id) {
+    selectedAgent = id;
+    if (pendingFrom) {
+      if (pendingFrom === id) { cancelPending(); return; }
+      const from = pendingFrom;
+      cancelPending();
+      createLink(from, id);
+    } else {
+      startPending(id);
+    }
+  }
+  function onMapEdgeDelete(id) {
+    deleteLink(id);
+  }
+  function onMapNodeMove(id, p) {
+    positions = { ...positions, [id]: p };
+    try {
+      const cur = JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {};
+      cur[id] = p;
+      localStorage.setItem(MAP_KEY, JSON.stringify(cur));
+    } catch { /* ignore */ }
+  }
+  function onMapConnect(from, to) {
+    if (!from || !to || from === to) return;
+    const src = pendingFrom && pendingFrom !== to ? pendingFrom : from;
+    cancelPending();
+    createLink(src, to);
+  }
+  function onMapBackground() {
+    cancelPending();
   }
 
   function onWindowPointerMove(ev) {
@@ -2291,78 +2325,39 @@
           松开建立连线：<b>{dragFrom}</b> → <b>{connectTarget}</b>
         </div>
       {/if}
-      <div class="agent-map" class:wiring={!!pendingFrom} bind:this={mapEl}
-        onpointerdown={(e) => { if (pendingFrom && !e.target.closest('.agent-node') && !e.target.closest('.edge-hit')) cancelPending(); }}>
-        <svg class="edges" viewBox="0 0 900 460" preserveAspectRatio="none" aria-hidden="true">
-          <defs>
-            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-              <path d="M 0 0 L 10 5 L 0 10 z" fill="#4b8fd6" />
-            </marker>
-          </defs>
-          {#if pendingFrom && pendingCursor}
-            {@const sp = portPos(pendingFrom, 'out')}
-            <line class="edge-preview" x1={sp.x} y1={sp.y} x2={pendingCursor.x} y2={pendingCursor.y} marker-end="url(#arrow)" vector-effect="non-scaling-stroke" />
-          {/if}
-          {#each links as l (l.id)}
-            {#if positions[l.from_agent] && positions[l.to_agent]}
-              {@const g = edgePoints(l)}
-              <g class="edge-group">
-                <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke="#3f74ad" stroke-width="2" vector-effect="non-scaling-stroke" marker-end="url(#arrow)"
-                  class={statusOf(l.from_agent) === 'working' ? 'edge flowing' : (statusOf(l.from_agent) === 'blocked' ? 'edge blocked' : 'edge')} />
-                <line class="edge-hit" x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2}
-                  onclick={(e) => { e.stopPropagation(); deleteLink(l.id); }}
-                  onpointerdown={(e) => e.stopPropagation()}>
-                  <title>点击取消连线 {l.from_agent} → {l.to_agent}</title>
-                </line>
-                {#if l.label}
-                  <text x={g.mx} y={g.my - 6} text-anchor="middle" fill="#8fb3d9" font-size="12">{l.label}</text>
-                {/if}
-              </g>
-            {/if}
-          {/each}
-        </svg>
-        {#each agents as a (a.id)}
-          {@const p = pos(a.id)}
-          <div
-            class="agent-node"
-            class:disabled={!a.enabled}
-            class:dragging={dragFrom === a.id}
-            class:connecting={pendingFrom === a.id}
-            class:connect-target={connectTarget === a.id}
-            class:working={a.enabled && a.status === 'working'}
-            class:blocked={a.enabled && a.status === 'blocked'}
-            data-agent={a.id}
-            style="left:{p.x / 9}%; top:{p.y / 4.6}%"
-            onpointerdown={(e) => startDrag(e, a)}
-            title="拖动节点调整位置；拖到另一个 Agent 上即可连线"
-          >
-            <span class="port port-in" title="输入端口"></span>
-            <div class="agent-icon kind-{a.kind}">{agentIcon(a.kind)}</div>
-            <span class="port port-out" title="输出端口（点击或拖动连线）"></span>
-            <div class="agent-meta">
-              <b>{a.id}</b>
-              <div class="muted node-sub">{a.name}</div>
-              <div class="node-pills">
-                <span class="pill">{kindLabel(a.kind)}</span>
-                <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
-              </div>
-              {#if a.host}<div class="node-ws muted" title={'所在机器: ' + a.host}>🖥 {a.host}</div>{/if}
-              <div class="node-ws muted" title="该 Agent 的对话数（对应对话左侧）">💬 对话 {conversationCounts[a.id] || 0}</div>
-              {#if a.workspace}<div class="node-ws muted" title={a.workspace}>{a.workspace.split('/').pop() || a.workspace}</div>{/if}
-              {#if a.model_name}<div class="node-ws muted" title={'已分配模型: ' + a.model_name}>模型 {a.model_name}</div>{/if}
-              <div class="agent-actions">
-                <button class="mini" onclick={(e) => { e.stopPropagation(); dispatchTo(a); }} title="在对话中派任务">派任务</button>
-                <button class="ghost mini" onclick={(e) => { e.stopPropagation(); openMapEdit(a); }} title="编辑 Agent">编辑</button>
-                <button class="ghost mini" onclick={(e) => { e.stopPropagation(); toggleAgent(a.id, !a.enabled); }} title={a.enabled ? '停用' : '启用'}>{a.enabled ? '停' : '启'}</button>
-                <button class="ghost mini" onclick={(e) => { e.stopPropagation(); deleteAgent(a.id); }} title="删除 Agent">删</button>
-              </div>
-            </div>
-          </div>
-        {/each}
+      <div class="agent-map" class:wiring={!!pendingFrom}>
+        <AgentMapChart
+          {agents} {links} {positions} {pendingFrom} {connectTarget}
+          selectedAgent={selectedAgent}
+          onselect={onMapNodeSelect}
+          onedge={onMapEdgeDelete}
+          onmove={onMapNodeMove}
+          onconnect={onMapConnect}
+          onbackground={onMapBackground}
+        />
       </div>
+      {#if selectedAgentObj}
+        <div class="map-selected-bar">
+          <span class="muted" style="font-size:11px">已选 Agent</span>
+          <span class="agent-icon sm kind-{selectedAgentObj.kind}">{agentIcon(selectedAgentObj.kind)}</span>
+          <b>{selectedAgentObj.id}</b>
+          <span class="muted" style="font-size:11px">{selectedAgentObj.name}</span>
+          <span class="pill">{kindLabel(selectedAgentObj.kind)}</span>
+          <span class="pill {statusClass(selectedAgentObj)}">{statusLabel(selectedAgentObj)}</span>
+          {#if selectedAgentObj.host}<span class="muted" style="font-size:11px">🖥 {selectedAgentObj.host}</span>{/if}
+          <span class="pill">💬 {conversationCounts[selectedAgentObj.id] || 0}</span>
+          {#if selectedAgentObj.model_name}<span class="pill">模型 {selectedAgentObj.model_name}</span>{/if}
+          <span class="selected-spacer"></span>
+          <button class="mini" onclick={() => dispatchTo(selectedAgentObj)} title="在对话中派任务">派任务</button>
+          <button class="ghost mini" onclick={() => openMapEdit(selectedAgentObj)}>编辑</button>
+          <button class="ghost mini" onclick={() => toggleAgent(selectedAgentObj.id, !selectedAgentObj.enabled)}>{selectedAgentObj.enabled ? '停用' : '启用'}</button>
+          <button class="ghost mini" onclick={() => deleteAgent(selectedAgentObj.id)}>删除</button>
+          <button class="ghost mini" onclick={() => (selectedAgent = null)}>取消</button>
+        </div>
+      {/if}
       <div class="link-bar">
         {#if links.length === 0}
-          <span class="muted">还没有连线。点击 Agent 节点（或左右小圆点）拉出虚线，再点目标 Agent 完成连线；也可把节点直接拖到目标 Agent 上连线（方向：上游 → 下游）；点击连线可取消；拖到空白处调整位置。</span>
+          <span class="muted">还没有连线。点击 Agent 节点开始连线，再点目标 Agent 完成（方向：上游 → 下游）；也可把节点拖到目标 Agent 上连线；点击连线可删除；拖到空白处调整位置。</span>
         {:else}
           {#each links as l (l.id)}
             <span class="link-chip">

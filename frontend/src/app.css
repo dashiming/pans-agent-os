@@ -159,6 +159,10 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .agent-node.connecting { border-color: #4bb7ff; box-shadow: 0 0 0 2px rgba(75, 183, 255, .4), 0 10px 26px rgba(0,0,0,.45); }
 .edge-preview { stroke: #4bb7ff; stroke-width: 2; stroke-dasharray: 7 5; fill: none; pointer-events: none; animation: edgeflow .9s linear infinite; opacity: .95; }
 .agent-map.wiring { cursor: crosshair; }
+.agent-map-canvas { position: absolute; inset: 0; z-index: 2; }
+.map-selected-bar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 10px; padding: 7px 10px; border: 1px solid #2b4d6c; border-radius: 9px; background: #0d1925; font-size: 12px; }
+.map-selected-bar .agent-icon.sm { width: 24px; height: 24px; border-radius: 7px; font-size: 12px; }
+.selected-spacer { flex: 1 1 auto; }
 
 /* model adapter tab */
 .model-assign-list { display: flex; flex-direction: column; gap: 6px; }
