@@ -7,43 +7,43 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* shadcn-svelte theme tokens (seafoam palette — Skeleton preset) */
+/* shadcn-svelte theme tokens (catppuccin palette — Skeleton preset) */
 :root {
   color-scheme: dark;
   --radius: 0.5rem;
-  --background: #1f4052;
-  --foreground: #cbf1f7;
-  --card: #184f5c;
-  --card-foreground: #cbf1f7;
-  --popover: #184f5c;
-  --popover-foreground: #cbf1f7;
-  --primary: #8acfca;
-  --primary-foreground: #041839;
-  --secondary: #115d65;
-  --secondary-foreground: #cbf1f7;
-  --muted: #115d65;
-  --muted-foreground: #81c7c6;
-  --accent: #0a6c6e;
-  --accent-foreground: #cbf1f7;
-  --destructive: #d34445;
-  --border: #115d65;
-  --input: #0a6c6e;
-  --ring: #8dd2ce;
-  --chart-1: #8dd2ce;
-  --chart-2: #00e6a1;
-  --chart-3: #eae557;
-  --chart-4: #ff5a25;
-  --chart-5: #d34445;
-  --chart-6: #6c7991;
-  --chart-7: #5ea3a3;
-  --chart-8: #81c7c6;
-  --chart-success: #00e6a1;
-  --chart-warning: #eae557;
-  --chart-danger: #d34445;
-  --chart-info: #8dd2ce;
-  --chart-grid: #0a6c6e;
-  --chart-axis: #60b1ac;
-  --chart-surface: #115d65;
+  --background: #1e1e2e;
+  --foreground: #dde0e7;
+  --card: #343546;
+  --card-foreground: #dde0e7;
+  --popover: #343546;
+  --popover-foreground: #dde0e7;
+  --primary: #7186ff;
+  --primary-foreground: #ffffff;
+  --secondary: #4a4b5d;
+  --secondary-foreground: #dde0e7;
+  --muted: #4a4b5d;
+  --muted-foreground: #bbc0ce;
+  --accent: #606275;
+  --accent-foreground: #dde0e7;
+  --destructive: #d40338;
+  --border: #4a4b5d;
+  --input: #606275;
+  --ring: #8a9efd;
+  --chart-1: #8a9efd; /* periwinkle */
+  --chart-2: #ee83d2; /* pink */
+  --chart-3: #2ca2a5; /* teal */
+  --chart-4: #e49f39; /* amber */
+  --chart-5: #dd4466; /* rose */
+  --chart-6: #52ad41; /* green */
+  --chart-7: #a1b5ff; /* light periwinkle */
+  --chart-8: #9d9fad; /* gray-violet */
+  --chart-success: #52ad41;
+  --chart-warning: #f0c073;
+  --chart-danger: #dd4466;
+  --chart-info: #8a9efd;
+  --chart-grid: #4a4b5d;
+  --chart-axis: #acafbd;
+  --chart-surface: #4a4b5d;
 }
 
 @theme inline {
@@ -84,18 +84,18 @@
 }
 
 @theme {
-  /* seafoam surface tones (was neutral gray) */
-  --color-gray-50: #cbf1f7;
-  --color-gray-100: #aadadd;
-  --color-gray-200: #81c7c6;
-  --color-gray-300: #60b1ac;
-  --color-gray-400: #3e9d95;
-  --color-gray-500: #03897d;
-  --color-gray-600: #047b75;
-  --color-gray-700: #0a6c6e;
-  --color-gray-800: #115d65;
-  --color-gray-900: #184f5c;
-  --color-gray-950: #1f4052;
+  /* catppuccin surface tones */
+  --color-gray-50: #dde0e7;
+  --color-gray-100: #cdd0d7;
+  --color-gray-200: #bbc0ce;
+  --color-gray-300: #acafbd;
+  --color-gray-400: #9d9fad;
+  --color-gray-500: #8c8fa3;
+  --color-gray-600: #76788b;
+  --color-gray-700: #606275;
+  --color-gray-800: #4a4b5d;
+  --color-gray-900: #343546;
+  --color-gray-950: #1e1e2e;
 
   --text-xxs: 0.625rem;
   --text-smd: 0.94rem;
