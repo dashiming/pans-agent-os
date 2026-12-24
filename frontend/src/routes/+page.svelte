@@ -37,6 +37,8 @@
     IconClock,
     IconMessageCircle,
     IconBolt,
+    IconRobot,
+    IconUserPlus,
   } from '@tabler/icons-svelte';
 
   const SESSION_KEY = 'pans_agent_os_session';
@@ -2279,59 +2281,124 @@
 {:else if tab === 'console'}
   <div class="console-view">
     <section class="map-card">
-      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-        <h2>Agent 协调地图 <span class="muted map-sub">· 点击节点选中并开始连线，再点目标 Agent 完成；或把节点拖到目标 Agent 上连线；点击连线删除；拖到空白处调整布局</span></h2>
-        <button class="ghost mini" onclick={openMapAdd} title="在地图中新增 Agent"><IconPlus class="size-3.5" /> 新增 Agent</button>
+      <div class="map-head">
+        <div class="map-head-text">
+          <h2>Agent 协调地图 <span class="muted map-sub">· 点击节点选中并开始连线，再点目标 Agent 完成；或把节点拖到目标 Agent 上连线；点击连线删除；拖到空白处调整布局</span></h2>
+        </div>
+        <button class="map-add-btn" onclick={openMapAdd} title="在地图中新增 Agent"><IconPlus size={14} /> 新增 Agent</button>
       </div>
       {#if mapPanelOpen}
-        <div class="map-agent-panel">
+        <div class="map-agent-panel" role="group">
           {#if mapPanelOpen === 'add'}
-            <div class="muted" style="font-size:11px;margin-bottom:6px">新增 Agent</div>
-            <div class="row" style="flex-wrap:wrap;gap:6px">
-              <input bind:value={newAgentId} placeholder="id（小写）" style="width:90px" />
-              <input bind:value={newAgentName} placeholder="名称" style="flex:1;min-width:110px" />
-              <select bind:value={newAgentKind}>
-                <option value="echo">测试回声 (echo)</option>
-                <option value="hermes">Hermes Agent</option>
-                <option value="pi">Pi（直接任务）</option>
-                <option value="session">Herdr（终端 Agent）</option>
-              </select>
-              <button onclick={submitNewAgent}>添加</button>
-              <button class="ghost" onclick={closeMapPanel}>取消</button>
-            </div>
-            {#if newAgentKind === 'session' || newAgentKind === 'herdr'}
-              <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">
-                <input bind:value={newHerdrAgent} list="harness-list" placeholder="终端 Agent（pi/codex/claude）" style="width:200px" />
-                <input bind:value={newHerdrSession} placeholder="session（可选）" style="width:110px" />
-                <input bind:value={newHerdrCwd} placeholder="工作目录 cwd（可选）" style="flex:1;min-width:130px" />
+            <div class="maf-head">
+              <span class="maf-head-icon"><IconRobot size={16} /></span>
+              <div class="maf-head-text">
+                <div class="maf-title">新增 Agent</div>
+                <div class="maf-subtitle">注册一个可被调度的 Agent，id 创建后不可修改</div>
               </div>
-            {/if}
-            <datalist id="harness-list"><option value="pi"></option><option value="codex"></option><option value="claude"></option></datalist>
-          {:else if mapPanelOpen === 'edit'}
-            {@const ea = (agents || []).find((a) => a.id === editingAgent)}
-            {#if ea}
-              <div class="muted" style="font-size:11px;margin-bottom:6px">编辑 Agent <b>{ea.id}</b></div>
-              <div class="row" style="flex-wrap:wrap;gap:6px">
-                <input value={ea.id} disabled style="width:90px" title="id 不可改" />
-                <input bind:value={editName} placeholder="名称" style="flex:1;min-width:110px" />
-                <select bind:value={editKind}>
+              <button class="maf-close" onclick={closeMapPanel} title="关闭" aria-label="关闭"><IconX size={16} /></button>
+            </div>
+            <div class="maf-grid">
+              <label class="maf-field">
+                <span class="maf-label">Agent ID <span class="maf-hint">小写，如 coder</span></span>
+                <Input class="maf-input maf-input-mono" bind:value={newAgentId} placeholder="coder" />
+              </label>
+              <label class="maf-field">
+                <span class="maf-label">名称</span>
+                <Input class="maf-input" bind:value={newAgentName} placeholder="显示名称" />
+              </label>
+              <label class="maf-field">
+                <span class="maf-label">类型</span>
+                <select class="maf-select" bind:value={newAgentKind}>
                   <option value="echo">测试回声 (echo)</option>
                   <option value="hermes">Hermes Agent</option>
                   <option value="pi">Pi（直接任务）</option>
                   <option value="session">Herdr（终端 Agent）</option>
                 </select>
-                <label class="muted" style="font-size:11px"><input type="checkbox" bind:checked={editEnabled} /> 启用</label>
+              </label>
+            </div>
+            {#if newAgentKind === 'session' || newAgentKind === 'herdr'}
+              <div class="maf-subcard">
+                <div class="maf-subcard-title">Herdr 终端配置</div>
+                <div class="maf-subgrid">
+                  <label class="maf-field">
+                    <span class="maf-label">终端 Agent</span>
+                    <Input class="maf-input maf-input-mono" bind:value={newHerdrAgent} list="harness-list" placeholder="pi / codex / claude" />
+                  </label>
+                  <label class="maf-field">
+                    <span class="maf-label">Session <span class="maf-hint">可选</span></span>
+                    <Input class="maf-input maf-input-mono" bind:value={newHerdrSession} placeholder="session id" />
+                  </label>
+                  <label class="maf-field">
+                    <span class="maf-label">工作目录 cwd <span class="maf-hint">可选</span></span>
+                    <Input class="maf-input maf-input-mono" bind:value={newHerdrCwd} placeholder="/path/to/project" />
+                  </label>
+                </div>
+              </div>
+            {/if}
+            <div class="maf-actions">
+              <Button type="button" size="lg" class="maf-submit" onclick={submitNewAgent}><IconPlus size={15} /> 添加 Agent</Button>
+              <Button type="button" variant="ghost" size="lg" class="maf-cancel" onclick={closeMapPanel}><IconX size={15} /> 取消</Button>
+              <span class="maf-foot-hint">id 创建后不可修改</span>
+            </div>
+            <datalist id="harness-list"><option value="pi"></option><option value="codex"></option><option value="claude"></option></datalist>
+          {:else if mapPanelOpen === 'edit'}
+            {@const ea = (agents || []).find((a) => a.id === editingAgent)}
+            {#if ea}
+              <div class="maf-head">
+                <span class="maf-head-icon"><IconUserPlus size={16} /></span>
+                <div class="maf-head-text">
+                  <div class="maf-title">编辑 Agent <b class="maf-title-id">{ea.id}</b></div>
+                  <div class="maf-subtitle">更新名称、类型与运行配置</div>
+                </div>
+                <label class="maf-switch-wrap">
+                  <span class="maf-switch-text">{editEnabled ? '启用' : '停用'}</span>
+                  <input type="checkbox" class="maf-switch" bind:checked={editEnabled} />
+                </label>
+                <button class="maf-close" onclick={closeMapPanel} title="关闭" aria-label="关闭"><IconX size={16} /></button>
+              </div>
+              <div class="maf-grid">
+                <label class="maf-field">
+                  <span class="maf-label">Agent ID</span>
+                  <Input class="maf-input maf-input-mono" value={ea.id} disabled title="id 不可改" />
+                </label>
+                <label class="maf-field">
+                  <span class="maf-label">名称</span>
+                  <Input class="maf-input" bind:value={editName} placeholder="显示名称" />
+                </label>
+                <label class="maf-field">
+                  <span class="maf-label">类型</span>
+                  <select class="maf-select" bind:value={editKind}>
+                    <option value="echo">测试回声 (echo)</option>
+                    <option value="hermes">Hermes Agent</option>
+                    <option value="pi">Pi（直接任务）</option>
+                    <option value="session">Herdr（终端 Agent）</option>
+                  </select>
+                </label>
               </div>
               {#if editKind === 'session' || editKind === 'herdr'}
-                <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px">
-                  <input bind:value={editSessionAgent} list="harness-list" placeholder="终端 Agent（pi/codex/claude）" style="width:200px" />
-                  <input bind:value={editSession} placeholder="session（可选）" style="width:110px" />
-                  <input bind:value={editCwd} placeholder="工作目录 cwd（可选）" style="flex:1;min-width:130px" />
+                <div class="maf-subcard">
+                  <div class="maf-subcard-title">Herdr 终端配置</div>
+                  <div class="maf-subgrid">
+                    <label class="maf-field">
+                      <span class="maf-label">终端 Agent</span>
+                      <Input class="maf-input maf-input-mono" bind:value={editSessionAgent} list="harness-list" placeholder="pi / codex / claude" />
+                    </label>
+                    <label class="maf-field">
+                      <span class="maf-label">Session <span class="maf-hint">可选</span></span>
+                      <Input class="maf-input maf-input-mono" bind:value={editSession} placeholder="session id" />
+                    </label>
+                    <label class="maf-field">
+                      <span class="maf-label">工作目录 cwd <span class="maf-hint">可选</span></span>
+                      <Input class="maf-input maf-input-mono" bind:value={editCwd} placeholder="/path/to/project" />
+                    </label>
+                  </div>
                 </div>
               {/if}
-              <div class="row" style="margin-top:8px;gap:6px">
-                <button onclick={() => saveAgentEdit(ea.id)}>保存</button>
-                <button class="ghost" onclick={closeMapPanel}>取消</button>
+              <div class="maf-actions">
+                <Button type="button" size="lg" class="maf-submit" onclick={() => saveAgentEdit(ea.id)}><IconCheck size={15} /> 保存修改</Button>
+                <Button type="button" variant="ghost" size="lg" class="maf-cancel" onclick={closeMapPanel}><IconX size={15} /> 取消</Button>
+                <span class="maf-foot-hint">修改立即生效</span>
               </div>
               <datalist id="harness-list"><option value="pi"></option><option value="codex"></option><option value="claude"></option></datalist>
             {/if}
