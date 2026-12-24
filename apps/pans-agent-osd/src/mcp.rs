@@ -1,6 +1,8 @@
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{anyhow, bail};
+use cap_std::fs::Dir;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -140,37 +142,44 @@ pub fn tools_spec() -> Value {
     ])
 }
 
-fn workspace_root(state: &AppState) -> anyhow::Result<PathBuf> {
+/// Open the kernel workspace as a capability root. Ambient authority is used here and
+/// only here; all tool path access goes through the returned `Dir`.
+fn workspace_dir(state: &AppState) -> anyhow::Result<Dir> {
     let p = PathBuf::from(&state.cfg.workspace_dir);
     std::fs::create_dir_all(&p)?;
-    Ok(std::fs::canonicalize(&p)?)
+    let canon = std::fs::canonicalize(&p)?;
+    Ok(Dir::open_ambient_dir(canon, cap_std::ambient_authority())?)
 }
 
-pub fn safe_join(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
-    let rel_path = Path::new(rel);
-    for comp in rel_path.components() {
+/// Open the read-only source repo as a capability root (absolute, or relative to cwd).
+fn code_dir(state: &AppState) -> anyhow::Result<Dir> {
+    let p = PathBuf::from(&state.cfg.code_dir);
+    let abs = if p.is_absolute() { p } else { std::env::current_dir()?.join(p) };
+    let canon = std::fs::canonicalize(abs)?;
+    Ok(Dir::open_ambient_dir(canon, cap_std::ambient_authority())?)
+}
+
+/// Validate a client-supplied path and return it as a relative path usable with
+/// [`Dir`] methods. Absolute paths and traversal components are rejected.
+pub fn safe_rel(rel: &str) -> anyhow::Result<PathBuf> {
+    let path = Path::new(rel);
+    let mut out = PathBuf::new();
+    for comp in path.components() {
         match comp {
-            Component::Normal(_) => {}
+            Component::Normal(c) => out.push(c),
             Component::CurDir => {}
             _ => bail!("path escapes workspace: {rel}"),
         }
     }
-    let joined = root.join(rel_path);
-    if !joined.starts_with(root) {
+    if out.as_os_str().is_empty() {
         bail!("path escapes workspace: {rel}");
     }
-    Ok(joined)
+    Ok(out)
 }
 
 const CODE_ALLOW_TOP: &[&str] = &[
     "apps", "migrations", "deploy", "scripts", "frontend", "docs", "README.md", "Cargo.toml", "Cargo.lock",
 ];
-
-fn code_root(state: &AppState) -> anyhow::Result<PathBuf> {
-    let p = PathBuf::from(&state.cfg.code_dir);
-    let abs = if p.is_absolute() { p } else { std::env::current_dir()?.join(p) };
-    Ok(std::fs::canonicalize(abs)?)
-}
 
 fn code_blocked_component(name: &str) -> bool {
     name.starts_with('.')
@@ -193,23 +202,26 @@ fn code_blocked_component(name: &str) -> bool {
 
 /// Validate a repo-relative path for the read-only code tools: no traversal, no hidden
 /// files, no runtime/secret directories, and only the allow-listed top-level areas.
-fn safe_code_join(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
+/// Empty or "." maps to the repo root (empty relative path).
+pub fn safe_code_rel(rel: &str) -> anyhow::Result<PathBuf> {
     let rel = rel.trim();
     if rel.is_empty() || rel == "." {
-        return Ok(root.to_path_buf());
+        return Ok(PathBuf::new());
     }
-    let rel_path = Path::new(rel);
+    let path = Path::new(rel);
+    let mut out = PathBuf::new();
     let mut first: Option<String> = None;
-    for comp in rel_path.components() {
+    for comp in path.components() {
         match comp {
-            Component::Normal(os) => {
-                let name = os.to_string_lossy().to_string();
+            Component::Normal(c) => {
+                let name = c.to_string_lossy().to_string();
                 if code_blocked_component(&name) {
                     bail!("path is blocked: {rel}");
                 }
                 if first.is_none() {
                     first = Some(name);
                 }
+                out.push(c);
             }
             Component::CurDir => {}
             _ => bail!("path escapes repo: {rel}"),
@@ -219,57 +231,96 @@ fn safe_code_join(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
     if !CODE_ALLOW_TOP.contains(&first_name.as_str()) {
         bail!("path is outside the allowed repo area: {rel}");
     }
-    let joined = root.join(rel_path);
-    if !joined.starts_with(root) {
-        bail!("path escapes repo: {rel}");
-    }
-    if joined.exists() {
-        let canon = std::fs::canonicalize(&joined)?;
-        if !canon.starts_with(root) {
-            bail!("path escapes repo: {rel}");
-        }
-    }
-    Ok(joined)
+    Ok(out)
 }
 
-fn walk_code(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
-    if depth == 0 || out.len() >= 800 {
+/// Empty relative paths mean the capability root for `Dir` operations.
+fn root_rel(rel: &Path) -> &Path {
+    if rel.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        rel
+    }
+}
+
+/// Recursive listing relative to a `Dir` capability root. `filter` (when set) skips
+/// matching entries and their subtrees. Symlinks and other non-regular entries are
+/// skipped entirely.
+fn list_cap(dir: &Dir, rel: &Path, depth: usize, out: &mut Vec<String>, filter: Option<&dyn Fn(&str) -> bool>) {
+    if depth == 0 || out.len() >= 500 {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = dir.read_dir(root_rel(rel)) else { return };
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if code_blocked_component(&name) {
-            continue;
+        if let Some(f) = filter {
+            if f(&name) {
+                continue;
+            }
         }
-        let path = entry.path();
-        if let Ok(rel) = path.strip_prefix(root) {
-            if path.is_dir() {
-                out.push(format!("{}/", rel.display()));
-                walk_code(root, &path, depth - 1, out);
-            } else if let Some(s) = rel.to_str() {
+        let child = if rel.as_os_str().is_empty() {
+            PathBuf::from(&name)
+        } else {
+            rel.join(&name)
+        };
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            out.push(format!("{}/", child.display()));
+            list_cap(dir, &child, depth - 1, out, filter);
+        } else if ft.is_file() {
+            if let Some(s) = child.to_str() {
                 out.push(s.to_string());
             }
         }
     }
 }
 
-fn list_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
-    if depth == 0 || out.len() >= 500 {
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if let Ok(rel) = path.strip_prefix(root) {
-            if path.is_dir() {
-                out.push(format!("{}/", rel.display()));
-                list_files(root, &path, depth - 1, out);
-            } else if let Some(name) = rel.to_str() {
-                out.push(name.to_string());
+/// Read a file through a `Dir` capability with a hard byte cap; reads at most
+/// `max_bytes + 1` bytes so oversized files are truncated without full loading.
+fn read_capped(dir: &Dir, rel: &Path, max_bytes: usize) -> anyhow::Result<Value> {
+    let mut file = dir.open(rel)?;
+    let mut buf: Vec<u8> = Vec::new();
+    file.by_ref().take(max_bytes as u64 + 1).read_to_end(&mut buf)?;
+    let truncated = buf.len() > max_bytes;
+    let text = String::from_utf8_lossy(&buf[..buf.len().min(max_bytes)]).to_string();
+    Ok(json!({"truncated": truncated, "text": text}))
+}
+
+/// Literal-substring search over the files produced by `collect_files`, capped at
+/// 100 matches and 1 MB per file, with a 300-char preview per line.
+fn search_files(dir: &Dir, files: &[String], query: &str) -> anyhow::Result<Value> {
+    let mut matches = Vec::new();
+    for f in files {
+        let Ok(md) = dir.metadata(f) else { continue };
+        if !md.is_file() || md.len() > 1_048_576 {
+            continue;
+        }
+        let Ok(bytes) = dir.read(f) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        for (i, line) in text.lines().enumerate() {
+            if line.contains(query) {
+                matches.push(json!({"path": f, "line": i + 1, "text": line.chars().take(300).collect::<String>()}));
+                if matches.len() >= 100 {
+                    break;
+                }
             }
         }
+        if matches.len() >= 100 {
+            break;
+        }
     }
+    Ok(json!({"matches": matches}))
+}
+
+/// Files under `rel` for the code tools: a single file stays a single file,
+/// otherwise walk the subtree skipping blocked components.
+fn collect_code_files(dir: &Dir, rel: &Path) -> anyhow::Result<Vec<String>> {
+    if !rel.as_os_str().is_empty() && rel.metadata().map(|m| m.is_file())? {
+        return Ok(vec![rel.to_string_lossy().to_string()]);
+    }
+    let mut files = Vec::new();
+    list_cap(dir, rel, 6, &mut files, Some(&code_blocked_component));
+    Ok(files)
 }
 
 async fn record_tool_call(
@@ -412,21 +463,22 @@ pub async fn call_tool(
 }
 
 async fn run_allowed(state: &AppState, tool: &str, args: &Value) -> anyhow::Result<Value> {
-    let root = workspace_root(state)?;
     match tool {
         "workspace_list" => {
+            let ws = workspace_dir(state)?;
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let dir = safe_join(&root, rel)?;
-            let canonical = std::fs::canonicalize(&dir)?;
-            if !canonical.starts_with(&root) {
-                bail!("path escapes workspace");
-            }
+            let base = if rel.trim().is_empty() {
+                PathBuf::new()
+            } else {
+                safe_rel(rel)?
+            };
             let mut out = Vec::new();
-            list_files(&root, &canonical, 5, &mut out);
+            list_cap(&ws, &base, 5, &mut out, None);
             out.sort();
             Ok(json!({"files": out}))
         }
         "workspace_read" => {
+            let ws = workspace_dir(state)?;
             let rel = args
                 .get("path")
                 .and_then(|v| v.as_str())
@@ -435,69 +487,41 @@ async fn run_allowed(state: &AppState, tool: &str, args: &Value) -> anyhow::Resu
                 .get("max_bytes")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(262_144) as usize;
-            let path = safe_join(&root, rel)?;
-            let canonical = std::fs::canonicalize(&path)?;
-            if !canonical.starts_with(&root) {
-                bail!("path escapes workspace");
-            }
-            let bytes = std::fs::read(&canonical)?;
-            let truncated = bytes.len() > max_bytes;
-            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(max_bytes)]).to_string();
-            Ok(json!({"path": rel, "content": text, "truncated": truncated}))
+            let path = safe_rel(rel)?;
+            let r = read_capped(&ws, &path, max_bytes)?;
+            Ok(json!({"path": rel, "content": r["text"], "truncated": r["truncated"]}))
         }
         "workspace_search" => {
+            let ws = workspace_dir(state)?;
             let query = args
                 .get("query")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow!("query is required"))?;
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let dir = safe_join(&root, rel)?;
-            let canonical = std::fs::canonicalize(&dir)?;
-            if !canonical.starts_with(&root) {
-                bail!("path escapes workspace");
-            }
+            let base = if rel.trim().is_empty() {
+                PathBuf::new()
+            } else {
+                safe_rel(rel)?
+            };
             let mut files = Vec::new();
-            list_files(&root, &canonical, 5, &mut files);
-            let mut matches = Vec::new();
-            for f in files {
-                if f.ends_with('/') {
-                    continue;
-                }
-                let p = root.join(&f);
-                let Ok(bytes) = std::fs::read(&p) else { continue };
-                if bytes.len() > 1_048_576 {
-                    continue;
-                }
-                let text = String::from_utf8_lossy(&bytes);
-                for (i, line) in text.lines().enumerate() {
-                    if line.contains(query) {
-                        matches.push(json!({"path": f, "line": i + 1, "text": line.chars().take(300).collect::<String>()}));
-                        if matches.len() >= 100 {
-                            break;
-                        }
-                    }
-                }
-                if matches.len() >= 100 {
-                    break;
-                }
-            }
-            Ok(json!({"matches": matches}))
+            list_cap(&ws, &base, 5, &mut files, None);
+            search_files(&ws, &files, query)
         }
         "code_list" => {
-            let root = code_root(state)?;
+            let code = code_dir(state)?;
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let base = safe_code_join(&root, rel)?;
+            let base = safe_code_rel(rel)?;
             let mut out = Vec::new();
-            if base.is_file() {
+            if !base.as_os_str().is_empty() && base.metadata().map(|m| m.is_file())? {
                 out.push(rel.to_string());
             } else {
-                walk_code(&root, &base, 6, &mut out);
+                list_cap(&code, &base, 6, &mut out, Some(&code_blocked_component));
             }
             out.sort();
             Ok(json!({"files": out}))
         }
         "code_read" => {
-            let root = code_root(state)?;
+            let code = code_dir(state)?;
             let rel = args
                 .get("path")
                 .and_then(|v| v.as_str())
@@ -506,63 +530,26 @@ async fn run_allowed(state: &AppState, tool: &str, args: &Value) -> anyhow::Resu
                 .get("max_bytes")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(262_144) as usize;
-            let path = safe_code_join(&root, rel)?;
-            if !path.is_file() {
+            let path = safe_code_rel(rel)?;
+            if path.as_os_str().is_empty() {
+                bail!("path is required");
+            }
+            if !path.metadata()?.is_file() {
                 bail!("not a file: {rel}");
             }
-            let canonical = std::fs::canonicalize(&path)?;
-            if !canonical.starts_with(&root) {
-                bail!("path escapes repo");
-            }
-            let bytes = std::fs::read(&canonical)?;
-            let truncated = bytes.len() > max_bytes;
-            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(max_bytes)]).to_string();
-            Ok(json!({"path": rel, "content": text, "truncated": truncated}))
+            let r = read_capped(&code, &path, max_bytes)?;
+            Ok(json!({"path": rel, "content": r["text"], "truncated": r["truncated"]}))
         }
         "code_search" => {
-            let root = code_root(state)?;
+            let code = code_dir(state)?;
             let query = args
                 .get("query")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow!("query is required"))?;
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let base = safe_code_join(&root, rel)?;
-            let mut files = Vec::new();
-            if base.is_file() {
-                if let Some(rel) = base.strip_prefix(&root).ok().and_then(|p| p.to_str()) {
-                    files.push(rel.to_string());
-                }
-            } else {
-                walk_code(&root, &base, 6, &mut files);
-            }
-            let mut matches = Vec::new();
-            for f in files {
-                if f.ends_with('/') {
-                    continue;
-                }
-                let p = root.join(&f);
-                let Ok(bytes) = std::fs::read(&p) else { continue };
-                if bytes.len() > 1_048_576 {
-                    continue;
-                }
-                let text = String::from_utf8_lossy(&bytes);
-                for (i, line) in text.lines().enumerate() {
-                    if line.contains(query) {
-                        matches.push(json!({
-                            "path": f,
-                            "line": i + 1,
-                            "text": line.chars().take(300).collect::<String>()
-                        }));
-                        if matches.len() >= 100 {
-                            break;
-                        }
-                    }
-                }
-                if matches.len() >= 100 {
-                    break;
-                }
-            }
-            Ok(json!({"matches": matches}))
+            let base = safe_code_rel(rel)?;
+            let files = collect_code_files(&code, &base)?;
+            search_files(&code, &files, query)
         }
         "memory_search" => {
             let query = args
@@ -637,12 +624,14 @@ pub async fn execute_approved_write(state: &AppState, tool_call_id: Uuid) -> any
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("path is required"))?;
     let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-    let root = workspace_root(state)?;
-    let path = safe_join(&root, rel)?;
+    let ws = workspace_dir(state)?;
+    let path = safe_rel(rel)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        if !parent.as_os_str().is_empty() {
+            ws.create_dir_all(parent)?;
+        }
     }
-    std::fs::write(&path, content.as_bytes())?;
+    ws.write(&path, content.as_bytes())?;
     let hash = hex::encode(Sha256::digest(content.as_bytes()));
     let result = json!({"path": rel, "bytes": content.len(), "sha256": hash});
     sqlx::query("UPDATE pans_tool_calls SET status='done', result=$2, finished_at=now() WHERE id=$1")
@@ -681,6 +670,60 @@ pub async fn mark_tool_denied(state: &AppState, tool_call_id: Uuid) -> anyhow::R
         .execute(&state.pool)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_rel_rejects_traversal() {
+        assert!(safe_rel("../etc/passwd").is_err());
+        assert!(safe_rel("a/../../etc/passwd").is_err());
+        assert!(safe_rel("..").is_err());
+        assert!(safe_rel("a/..").is_err());
+        assert!(safe_rel("/etc/passwd").is_err());
+        assert!(safe_rel("").is_err());
+    }
+
+    #[test]
+    fn safe_rel_accepts_relative_paths() {
+        assert_eq!(safe_rel("notes/todo.md").unwrap(), PathBuf::from("notes/todo.md"));
+        assert_eq!(safe_rel("./a/b").unwrap(), PathBuf::from("a/b"));
+    }
+
+    #[test]
+    fn safe_code_rel_rejects_traversal_and_blocked() {
+        assert!(safe_code_rel("../../etc/passwd").is_err());
+        assert!(safe_code_rel("/etc/passwd").is_err());
+        assert!(safe_code_rel("target/debug/x").is_err());
+        assert!(safe_code_rel("apps/.env").is_err());
+        assert!(safe_code_rel("auth.json").is_err());
+        assert!(safe_code_rel("secrets/thing").is_err());
+    }
+
+    #[test]
+    fn root_rel_maps_empty_path_to_dot() {
+        assert_eq!(root_rel(Path::new("")), Path::new("."));
+        assert_eq!(root_rel(Path::new("notes")), Path::new("notes"));
+    }
+
+    #[test]
+    fn code_root_and_whitespace_paths_treated_as_root() {
+        // code tools: empty/"."/whitespace path selects the root for listing
+        let rel = "  ";
+        let base = safe_code_rel(rel).unwrap();
+        assert!(base.as_os_str().is_empty());
+        assert_eq!(safe_code_rel("").unwrap(), safe_code_rel(".").unwrap());
+    }
+
+    #[test]
+    fn safe_code_rel_enforces_allow_top_and_root() {
+        assert_eq!(safe_code_rel("").unwrap(), PathBuf::new());
+        assert_eq!(safe_code_rel(".").unwrap(), PathBuf::new());
+        assert_eq!(safe_code_rel("apps/pans-agent-osd/src").unwrap(), PathBuf::from("apps/pans-agent-osd/src"));
+        assert_eq!(safe_code_rel("Cargo.toml").unwrap(), PathBuf::from("Cargo.toml"));
+    }
 }
 
 // =============================================================================
