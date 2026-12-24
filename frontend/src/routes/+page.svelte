@@ -535,6 +535,15 @@
   function fmtTime(iso) {
     try { return new Date(iso).toLocaleTimeString(); } catch { return ''; }
   }
+  function fmtWork(startIso, endIso) {
+    if (!startIso || !endIso) return '';
+    const s = Math.max(0, Math.round((new Date(endIso) - new Date(startIso)) / 1000));
+    if (s < 60) return s + ' 秒';
+    const m = Math.floor(s / 60), r = s % 60;
+    if (m < 60) return r ? `${m} 分 ${r} 秒` : `${m} 分钟`;
+    const h = Math.floor(m / 60);
+    return `${h} 小时 ${m % 60} 分`;
+  }
   function chatMessageFor(t, role, text) {
     return { id: t.id + '-' + role, role, parts: [markdownPart(text)] };
   }
@@ -1263,6 +1272,7 @@
               {#if t.status === 'completed'}
                 <div class="msg assistant">
                   <div>
+                    <div class="work-dur">⏱ 工作 {fmtWork(t.created_at, t.finished_at)}</div>
                     <ChatMessage message={chatMessageFor(t, 'assistant', t.result || '(空回复)')} />
                     <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
                   </div>
