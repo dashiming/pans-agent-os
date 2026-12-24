@@ -19,12 +19,60 @@ use anyhow::Context;
 use axum::middleware;
 use axum::routing::{any, delete, get, patch, post};
 use axum::Router;
+use opentelemetry::trace::TracerProvider as _;
 use sqlx::postgres::PgPoolOptions;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use tracing::Level;
 
 use crate::config::Config;
 use crate::state::AppState;
+
+/// Install console logging always; add an OTLP trace exporter when an endpoint is configured.
+fn init_tracing() -> anyhow::Result<Option<opentelemetry_sdk::trace::SdkTracerProvider>> {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "pans_agent_osd=info,tower_http=warn".into());
+    let endpoint = ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .map(|v| v.trim().to_string())
+        .find(|v| !v.is_empty());
+    match endpoint {
+        Some(endpoint) => {
+            use opentelemetry_otlp::WithExportConfig as _;
+            let exporter = opentelemetry_otlp::SpanExporter::builder()
+                .with_http()
+                .with_endpoint(&endpoint)
+                .build()
+                .context("build OTLP span exporter")?;
+            let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+                .with_resource(
+                    opentelemetry_sdk::Resource::builder()
+                        .with_service_name("pans-agent-os")
+                        .build(),
+                )
+                .with_batch_exporter(exporter)
+                .build();
+            let tracer = provider.tracer("pans-agent-os");
+            tracing_subscriber::registry()
+                .with(filter)
+                .with(tracing_subscriber::fmt::layer())
+                .with(tracing_opentelemetry::layer().with_tracer(tracer))
+                .init();
+            Ok(Some(provider))
+        }
+        None => {
+            tracing_subscriber::registry()
+                .with(filter)
+                .with(tracing_subscriber::fmt::layer())
+                .init();
+            Ok(None)
+        }
+    }
+}
 
 async fn legacy_moved() -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
     (
@@ -35,12 +83,7 @@ async fn legacy_moved() -> (axum::http::StatusCode, axum::Json<serde_json::Value
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "pans_agent_osd=info,tower_http=warn".into()),
-        )
-        .init();
+    let otel_provider = init_tracing()?;
 
     let cfg = Config::from_env();
     let workspace = PathBuf::from(&cfg.workspace_dir);
@@ -271,6 +314,11 @@ async fn main() -> anyhow::Result<()> {
         .nest("/pans/api", api_routes)
         .merge(mcp_routes)
         .fallback_service(static_service)
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
         .layer(CorsLayer::permissive())
         .with_state(state);
 
@@ -286,5 +334,8 @@ async fn main() -> anyhow::Result<()> {
     );
 
     axum::serve(listener, app).await?;
+    if let Some(p) = otel_provider {
+        let _ = p.shutdown();
+    }
     Ok(())
 }

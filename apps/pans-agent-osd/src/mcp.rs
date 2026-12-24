@@ -350,6 +350,7 @@ async fn record_tool_call(
 }
 
 /// Execute an MCP tool call. Returns (text, is_error).
+#[tracing::instrument(name = "mcp.tool_call", skip(state, args), fields(tool = %tool, task_id = ?task_id))]
 pub async fn call_tool(
     state: &AppState,
     tool: &str,

@@ -16,6 +16,7 @@ use crate::scheduler;
 use crate::state::AppState;
 
 /// Start a task on the requested agent. Returns the adapter run id when one exists.
+#[tracing::instrument(name = "agent.start_task", skip_all, fields(task_id = %task_id, agent = %agent_id))]
 pub async fn start_task(
     state: &AppState,
     task_id: Uuid,
@@ -861,11 +862,12 @@ async fn start_pi(
 
     let st = state.clone();
     let prompt_owned = prompt.to_string();
+    use tracing::Instrument as _;
     tokio::spawn(async move {
         if let Err(e) = pi_watch(st, task_id, prompt_owned, stdin, stdout, stderr, child, pid).await {
             tracing::error!("pi adapter failed for task {task_id}: {e:#}");
         }
-    });
+    }.instrument(tracing::info_span!("agent.pi.run", task_id = %task_id)));
     Ok(())
 }
 

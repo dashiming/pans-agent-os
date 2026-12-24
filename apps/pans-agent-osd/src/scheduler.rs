@@ -132,6 +132,7 @@ pub async fn enqueue_downstream(
 }
 
 /// Claim at most one queued chain task and dispatch it when capacity allows.
+#[tracing::instrument(name = "scheduler.dispatch", skip_all)]
 pub async fn dispatch_queued_chains(state: &AppState) -> anyhow::Result<()> {
     let active: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pans_tasks WHERE finished_at IS NULL \
