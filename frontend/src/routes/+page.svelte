@@ -1321,12 +1321,26 @@
             onkeydown={onChatKeydown}
             placeholder={'发送给 ' + chatAgent + '：输入消息…'}
           ></textarea>
-          <button onclick={sendChat} disabled={sending}>发送</button>
-          {#if chatActive}
-            <button class="warn stop-btn" onclick={stopChatTask} disabled={stopping} title="停止当前任务">
-              {stopping ? '停止中…' : '■ 停止'}
-            </button>
-          {/if}
+          <button
+            class="send-toggle"
+            class:stop={!!chatActive}
+            onclick={chatActive ? stopChatTask : sendChat}
+            disabled={chatActive ? stopping : (sending || !chatInput.trim())}
+            title={chatActive ? (stopping ? '停止中…' : '停止当前任务') : (sending ? '发送中…' : '发送')}
+            aria-label={chatActive ? '停止任务' : '发送消息'}
+          >
+            {#if chatActive}
+              {#if stopping}
+                <span class="spin" aria-hidden="true"></span>
+              {:else}
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2.5"/></svg>
+              {/if}
+            {:else if sending}
+              <span class="spin" aria-hidden="true"></span>
+            {:else}
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a.993.993 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z"/></svg>
+            {/if}
+          </button>
         </div>
         <div class="hint session-row">
           <span class="hint-tail">Enter 发送, Shift+Enter 换行 · 发送给 <b>{chatAgent}</b></span>
