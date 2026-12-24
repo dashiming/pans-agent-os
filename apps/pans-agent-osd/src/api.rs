@@ -107,6 +107,13 @@ pub async fn agent_context(State(state): State<AppState>) -> ApiResult<Json<Valu
                 .collect()
         })
         .unwrap_or_default();
+    let overflow_rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT agent_id, bool_or(recover_retry_count > 0 OR COALESCE(error, '') ~* $1) FROM pans_tasks GROUP BY agent_id",
+    )
+    .bind(crate::ingest::OVERFLOW_RE)
+    .fetch_all(&state.pool)
+    .await?;
+    let overflow_map: std::collections::HashMap<String, bool> = overflow_rows.into_iter().collect();
     let mut out = Vec::new();
     if let Some(arr) = agents.as_array() {
         for a in arr {
@@ -126,6 +133,18 @@ pub async fn agent_context(State(state): State<AppState>) -> ApiResult<Json<Valu
             let avg_per_msg = if messages > 0 { total_tokens / messages } else { 0 };
             let turns_left = if avg_per_msg > 0 { ((limit - used).max(0) / avg_per_msg).max(0) } else { 0 };
             let status = if pct >= 95 { "critical" } else if pct >= 80 { "warn" } else { "ok" };
+            let peak_session = used;
+            let turns_to_limit = if avg_per_msg > 0 {
+                ((limit as f64 * 0.8) / avg_per_msg as f64).floor() as i64
+            } else {
+                0
+            };
+            let overflow_observed = overflow_map.get(&id).copied().unwrap_or(false);
+            let effective_limit = if overflow_observed {
+                ((limit as f64).min((peak_session as f64 * 1.25).ceil())) as i64
+            } else {
+                limit
+            };
             out.push(json!({
                 "agent_id": id,
                 "name": a.get("name").and_then(|v| v.as_str()).unwrap_or(""),
@@ -140,6 +159,10 @@ pub async fn agent_context(State(state): State<AppState>) -> ApiResult<Json<Valu
                 "turns_left": turns_left,
                 "usage_pct": pct,
                 "status": status,
+                "turns_to_limit": turns_to_limit,
+                "peak_session_tokens": peak_session,
+                "overflow_observed": overflow_observed,
+                "effective_limit": effective_limit,
             }));
         }
     }
@@ -1230,6 +1253,24 @@ pub async fn stats(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let agent_links: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_agent_links")
         .fetch_one(&state.pool)
         .await?;
+    let conversation_chunks: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pans_memories WHERE source_task_id IS NOT NULL")
+            .fetch_one(&state.pool)
+            .await?;
+    let mined_memories: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pans_memories WHERE mined = true")
+            .fetch_one(&state.pool)
+            .await?;
+    let ingest_last_at: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT MAX(created_at)::text FROM pans_memories WHERE source_task_id IS NOT NULL",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let last_mine_at: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT updated_at::text FROM pans_mine_state WHERE key = 'conversation'",
+    )
+    .fetch_one(&state.pool)
+    .await?;
     Ok(Json(json!({
         "tasks_by_status": tasks_by_status,
         "pending_approvals": pending_approvals,
@@ -1239,7 +1280,36 @@ pub async fn stats(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         "tool_calls": tool_calls,
         "artifacts": artifacts,
         "agent_links": agent_links,
+        "conversation_chunks": conversation_chunks,
+        "mined_memories": mined_memories,
+        "ingest_last_at": ingest_last_at,
+        "last_mine_at": last_mine_at,
     })))
+}
+
+/// POST /pans/api/memories/mine — trigger a mining pass on demand.
+pub async fn memories_mine(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let n = crate::mine::mine_once(&state).await?;
+    Ok(Json(json!({"mined": n})))
+}
+
+/// GET /pans/api/memories/recall?session_id=&q=&limit= — recovery digest for agents.
+pub async fn memories_recall(
+    State(state): State<AppState>,
+    Query(q): Query<Value>,
+) -> ApiResult<Json<Value>> {
+    let session_id = q.get("session_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let query = q.get("q").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if session_id.is_empty() {
+        return Err(ApiError("session_id is required".into()));
+    }
+    let digest = crate::ingest::build_recall_digest(&state, &session_id, &query, 8000).await?;
+    let memories = if query.trim().is_empty() {
+        Value::Array(vec![])
+    } else {
+        crate::api::search_memories_value(&state, &query).await.unwrap_or(Value::Array(vec![]))
+    };
+    Ok(Json(json!({"digest": digest, "memories": memories})))
 }
 
 /// Minimal MCP server over Streamable HTTP (JSON responses), used by Hermes' MCP client.

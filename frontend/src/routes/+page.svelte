@@ -46,6 +46,7 @@
   let memContent = $state('');
   let memType = $state('note');
   let memSaving = $state(false);
+  let mineBusy = $state(false);
   let agentContext = $state(null);
   let activeUserMsg = $state(0);
   let chatScrollMap = {};
@@ -1090,6 +1091,17 @@
     finally { memSaving = false; }
   }
 
+  async function mineNow() {
+    if (mineBusy) return;
+    mineBusy = true;
+    try {
+      await api('/memories/mine', { method: 'POST' });
+      await loadStats();
+      if (memQuery.trim()) await searchMemories();
+    } catch (e) { alert(e.message); }
+    finally { mineBusy = false; }
+  }
+
   async function refreshAll() {
     await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadPlugins(), loadHostMemory(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts(), loadAgentContext()]);
     if (tab === 'console' || tab === 'dashboard') {
@@ -1991,7 +2003,37 @@
               <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#3fb950"></span><div><b>Embedding</b><span>qwen3-embedding-0.6b</span></div></div>
               <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#d29922"></span><div><b>接口</b><span>/pans/api/memories</span></div></div>
             </div>
-            <div class="muted" style="font-size:11px;margin-top:8px">MCP 侧也提供 memory_write / memory_search，Agent 任务里可读写同一份记忆。</div>
+            <div class="muted" style="font-size:11px;margin-top:8px">MCP 侧也提供 memory_write / memory_search / memory_recall，Agent 任务里可读写同一份记忆。</div>
+          </section>
+          <section class="chart-card mem-ingest-card">
+            <div class="row" style="justify-content:space-between;align-items:center">
+              <h2>自动摄取 · 挖掘</h2>
+              <button class="ghost mini" onclick={mineNow} disabled={mineBusy}>{mineBusy ? '挖掘中…' : '立即挖掘'}</button>
+            </div>
+            <div class="mem-backend-grid">
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#58a6ff"></span><div><b>对话块</b><span>{Number(stats?.conversation_chunks || 0)}</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#a371f7"></span><div><b>挖掘洞察</b><span>{Number(stats?.mined_memories || 0)}</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#3fb950"></span><div><b>最近摄取</b><span>{stats?.ingest_last_at ? fmtTime(stats.ingest_last_at) : '—'}</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#d29922"></span><div><b>最近挖掘</b><span>{stats?.last_mine_at ? fmtTime(stats.last_mine_at) : '—'}</span></div></div>
+            </div>
+            <div class="muted" style="font-size:11px;margin-top:8px">所有 Agent 对话自动倒入向量库并挖掘偏好 / 习惯 / 关键信息；上下文超限时自动从记忆库回捞恢复。</div>
+          </section>
+          <section class="chart-card mem-limits-card">
+            <h2>对话极限反推</h2>
+            {#if !(agentContext?.agents || []).length}
+              <span class="muted">暂无 Agent 上下文数据</span>
+            {:else}
+              <div class="bars">
+                {#each agentContext.agents as a (a.agent_id)}
+                  <div class="bar-row">
+                    <span class="bar-label">{a.name || a.agent_id}</span>
+                    <div class="hbar-track"><div class="hbar-fill" style="width:{Math.min(100, Number(a.usage_pct) || 0)}%;background:{a.overflow_observed ? '#f85149' : '#58a6ff'}"></div></div>
+                    <b class="bar-val">{a.turns_to_limit ?? '—'} 轮{a.overflow_observed ? ' · 曾超限' : ''}</b>
+                  </div>
+                {/each}
+              </div>
+              <div class="muted" style="font-size:11px;margin-top:8px">turns_to_limit = 80% 上下文极限 ÷ 平均每轮 tokens；观测到超限时 effective_limit 收紧为峰值会话 × 1.25。</div>
+            {/if}
           </section>
         </div>
       </section>

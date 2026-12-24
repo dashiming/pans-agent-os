@@ -119,6 +119,22 @@ pub async fn complete_task(
                 tracing::error!("chain enqueue failed for task {task_id}: {e:#}");
             }
         }
+        // Memories v2: context-overflow failure → auto-retry once with recalled digest.
+        if status == "failed" {
+            if let Err(e) = crate::ingest::maybe_recover_overflow(
+                state,
+                task_id,
+                &agent_id,
+                session_id.as_deref(),
+                depth,
+                &prompt,
+                error,
+            )
+            .await
+            {
+                tracing::warn!("overflow recovery check failed for task {task_id}: {e:#}");
+            }
+        }
     }
     Ok(())
 }

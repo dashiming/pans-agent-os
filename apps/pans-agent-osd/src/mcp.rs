@@ -20,7 +20,7 @@ pub fn evaluate(tool: &str, args: &Value) -> Policy {
     match tool {
         "workspace_list" | "workspace_read" | "workspace_search" => Policy::Allow,
         "code_list" | "code_read" | "code_search" => Policy::Allow,
-        "memory_search" | "memory_write" => Policy::Allow,
+        "memory_search" | "memory_write" | "memory_recall" => Policy::Allow,
         "workspace_write" => {
             // Writes are always gated; the caller must pass through the approval center.
             let _ = args;
@@ -114,6 +114,18 @@ pub fn tools_spec() -> Value {
                     "metadata": {"type": "object"}
                 },
                 "required": ["content"]
+            }
+        },
+        {
+            "name": "memory_recall",
+            "description": "Recover context after loss/overflow: returns a digest of the session's recent conversations from the vector store plus semantically related memories",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "query": {"type": "string", "description": "current task/topic to match memories against"}
+                },
+                "required": ["session_id"]
             }
         },
         {
@@ -580,6 +592,29 @@ async fn run_allowed(state: &AppState, tool: &str, args: &Value) -> anyhow::Resu
                 .await
                 .map_err(|e| anyhow!(e.0))?;
             Ok(json!({"id": id, "embedded": embedded}))
+        }
+        "memory_recall" => {
+            let session_id = args
+                .get("session_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if session_id.is_empty() {
+                bail!("session_id is required");
+            }
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let digest = crate::ingest::build_recall_digest(state, &session_id, &query, 8000)
+                .await
+                .map_err(|e| anyhow!(e))?;
+            let memories = if query.trim().is_empty() {
+                json!([])
+            } else {
+                crate::api::search_memories_value(state, &query)
+                    .await
+                    .map_err(|e| anyhow!(e.0))?
+            };
+            Ok(json!({"digest": digest, "memories": memories}))
         }
         other => bail!("unknown tool: {other}"),
     }

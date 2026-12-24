@@ -4,6 +4,8 @@ mod config;
 mod events;
 mod hosts;
 mod herdr;
+mod ingest;
+mod mine;
 mod plugins;
 mod mcp;
 mod models;
@@ -87,6 +89,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("run session agents migration")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0010_memories_v2.sql"))
+        .execute(&pool)
+        .await
+        .context("run memories v2 migration")?;
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = ''")
         .bind(&cfg.node_name)
         .execute(&pool)
@@ -142,6 +148,9 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(async move {
             // Queued chain dispatcher.
             tokio::spawn(scheduler::run_chain_dispatcher(st.clone()));
+            // Memories v2: auto-ingest conversations + mine insights.
+            tokio::spawn(ingest::run_ingest(st.clone()));
+            tokio::spawn(mine::run_mine(st.clone()));
             // Periodic Herdr runtime status refresh (agents changed outside the kernel).
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -210,6 +219,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/approvals", get(api::list_approvals))
         .route("/approvals/{id}/decide", post(api::decide_approval))
         .route("/memories", post(api::create_memory))
+        .route("/memories/mine", post(api::memories_mine))
+        .route("/memories/recall", get(api::memories_recall))
         .route("/memories/search", get(api::search_memories))
         .route("/artifacts", get(api::list_artifacts))
         .route("/stats", get(api::stats))
