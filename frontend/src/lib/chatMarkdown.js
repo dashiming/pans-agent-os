@@ -36,12 +36,54 @@ const languages = [
 ];
 languages.forEach(function (pair) { hljs.registerLanguage(pair[0], pair[1]); });
 
+const COLLAPSE_LINES = 14;
+
 function escapeHtml(s) {
 	return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
 		.replaceAll('"', "&quot;").replaceAll("'", "&#039;");
 }
 
-// Code block: language label + copy button + line numbers.
+// Split hljs-highlighted HTML into per-line HTML strings, keeping span state across newlines.
+function splitHighlightedLines(html) {
+	const lines = [];
+	const stack = []; // { name, open }
+	let cur = "";
+	let i = 0;
+	const closeTags = () => stack.slice().reverse().map((s) => `</${s.name}>`).join("");
+	const openTags = () => stack.map((s) => s.open).join("");
+	while (i < html.length) {
+		const ch = html[i];
+		if (ch === "<") {
+			const end = html.indexOf(">", i);
+			if (end === -1) { cur += html.slice(i); break; }
+			const tag = html.slice(i, end + 1);
+			if (tag.startsWith("</")) {
+				const name = tag.slice(2, -1).trim().toLowerCase();
+				for (let k = stack.length - 1; k >= 0; k--) {
+					if (stack[k].name === name) { stack.splice(k, 1); break; }
+				}
+				cur += tag;
+			} else {
+				const selfClosing = tag.endsWith("/>") || /^<\s*(br|hr|img|input|meta|link)\b/i.test(tag);
+				const name = ((tag.match(/^<\s*([a-zA-Z0-9-]+)/) || [])[1] || "span").toLowerCase();
+				if (!selfClosing) stack.push({ name, open: tag });
+				cur += tag;
+			}
+			i = end + 1;
+		} else if (ch === "\n") {
+			lines.push(cur + closeTags());
+			cur = openTags();
+			i++;
+		} else {
+			cur += ch;
+			i++;
+		}
+	}
+	lines.push(cur + closeTags());
+	return lines;
+}
+
+// Code block: language label + copy button + foldable lines + clickable line numbers for highlight.
 function renderCodeBlock(code, lang) {
 	let highlighted;
 	if (lang && hljs.getLanguage(lang)) {
@@ -58,18 +100,25 @@ function renderCodeBlock(code, lang) {
 		highlighted = escapeHtml(code);
 	}
 	const label = lang ? escapeHtml(lang) : "";
-	// Split highlighted code into lines for line numbers
-	const lines = highlighted.split("\n");
-	const lineNums = lines.map((_, i) => `<span class="pans-line-num">${i + 1}</span>`).join("");
-	return '<div class="pans-code-block">' +
+	const lines = splitHighlightedLines(highlighted);
+	// hljs keeps a trailing newline; drop the empty last line it creates.
+	if (lines.length > 1 && lines[lines.length - 1].trim() === "") lines.pop();
+	const collapsed = lines.length > COLLAPSE_LINES;
+	const rows = lines.map((line, i) =>
+		'<div class="pans-code-line' + (i >= COLLAPSE_LINES ? ' pans-code-line-extra' : '') + '">' +
+			'<button type="button" class="pans-line-num" title="点击高亮/取消该行">' + (i + 1) + "</button>" +
+			'<span class="pans-code-line-text">' + (line || " ") + "</span>" +
+		"</div>"
+	).join("");
+	return '<div class="pans-code-block' + (collapsed ? " is-collapsed" : "") + '">' +
 		'<div class="pans-code-head">' +
-			'<span class="pans-code-lang">' + label + "</span>" +
-			'<button class="pans-code-copy" type="button">复制</button>' +
+			'<span class="pans-code-lang">' + label + (collapsed ? " · " + lines.length + " 行" : "") + "</span>" +
+			'<span class="pans-code-tools">' +
+				(collapsed ? '<button class="pans-code-toggle" type="button">展开全部</button>' : "") +
+				'<button class="pans-code-copy" type="button">复制</button>' +
+			"</span>" +
 		"</div>" +
-		'<div class="pans-code-body">' +
-			'<div class="pans-line-nums">' + lineNums + "</div>" +
-			"<pre><code class=\"hljs\">" + highlighted + "</code></pre>" +
-		"</div></div>";
+		'<div class="pans-code-body"><pre><code class="hljs">' + rows + "</code></pre></div></div>";
 }
 
 function renderKatex(tex, displayMode) {

@@ -658,23 +658,66 @@ pub async fn assign_agent_model(
 pub async fn list_sessions(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
-           SELECT session_id, \
-                  (array_agg(prompt ORDER BY created_at ASC))[1] AS title, \
-                  (array_agg(agent_id ORDER BY created_at DESC))[1] AS last_agent, \
-                  (array_agg(status ORDER BY created_at DESC))[1] AS last_status, \
+           SELECT t.session_id, \
+                  COALESCE(max(st.title), (array_agg(t.prompt ORDER BY t.created_at ASC))[1]) AS title, \
+                  (array_agg(t.agent_id ORDER BY t.created_at DESC))[1] AS last_agent, \
+                  (array_agg(t.status ORDER BY t.created_at DESC))[1] AS last_status, \
                   count(*) AS task_count, \
-                  min(created_at) AS created_at, \
-                  max(created_at) AS last_activity \
-           FROM pans_tasks \
-           WHERE session_id IS NOT NULL AND session_id <> '' \
-           GROUP BY session_id \
-           ORDER BY max(created_at) DESC \
+                  min(t.created_at) AS created_at, \
+                  max(t.created_at) AS last_activity \
+           FROM pans_tasks t \
+           LEFT JOIN pans_sessions st ON st.session_id = t.session_id \
+           WHERE t.session_id IS NOT NULL AND t.session_id <> '' \
+           GROUP BY t.session_id \
+           ORDER BY max(t.created_at) DESC \
            LIMIT 100 \
          ) t",
     )
     .fetch_one(&state.pool)
     .await?;
     Ok(Json(rows))
+}
+
+pub async fn rename_session(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let title: String = body
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(120)
+        .collect();
+    let exists: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_tasks WHERE session_id = $1")
+        .bind(&session_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if exists == 0 {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "session not found" })),
+        )
+            .into_response());
+    }
+    if title.is_empty() {
+        sqlx::query("DELETE FROM pans_sessions WHERE session_id = $1")
+            .bind(&session_id)
+            .execute(&state.pool)
+            .await?;
+        return Ok(Json(json!({ "session_id": session_id, "title": null })).into_response());
+    }
+    sqlx::query(
+        "INSERT INTO pans_sessions (session_id, title, updated_at) VALUES ($1, $2, now()) \
+         ON CONFLICT (session_id) DO UPDATE SET title = EXCLUDED.title, updated_at = now()",
+    )
+    .bind(&session_id)
+    .bind(&title)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(json!({ "session_id": session_id, "title": title })).into_response())
 }
 
 pub async fn delete_session(
@@ -694,6 +737,10 @@ pub async fn delete_session(
         .bind(&session_id)
         .execute(&state.pool)
         .await?;
+    let _ = sqlx::query("DELETE FROM pans_sessions WHERE session_id = $1")
+        .bind(&session_id)
+        .execute(&state.pool)
+        .await;
     Ok(Json(serde_json::json!({ "deleted": res.rows_affected(), "session_id": session_id })))
 }
 

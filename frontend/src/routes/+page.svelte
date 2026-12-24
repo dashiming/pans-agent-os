@@ -4,6 +4,25 @@
   import SvelteVirtualChat from '@humanspeak/svelte-virtual-chat';
   import SvelteVirtualList from '@humanspeak/svelte-virtual-list';
   import SvelteMarkdown from '@humanspeak/svelte-markdown';
+  import { Button } from '$lib/components/ui/button/index.js';
+  import { Input } from '$lib/components/ui/input/index.js';
+  import { Badge } from '$lib/components/ui/badge/index.js';
+  import * as Tooltip from '$lib/components/ui/tooltip/index.js';
+  import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
+  import * as Sheet from '$lib/components/ui/sheet/index.js';
+  import * as Table from '$lib/components/ui/table/index.js';
+  import Bars from '$lib/components/charts/Bars.svelte';
+  import Donut from '$lib/components/charts/Donut.svelte';
+  import Gauge from '$lib/components/charts/Gauge.svelte';
+  import Spark from '$lib/components/charts/Spark.svelte';
+  import SearchIcon from '@lucide/svelte/icons/search';
+  import MenuIcon from '@lucide/svelte/icons/menu';
+  import CopyIcon from '@lucide/svelte/icons/copy';
+  import CheckIcon from '@lucide/svelte/icons/check';
+  import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
+  import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
+  import PencilIcon from '@lucide/svelte/icons/pencil';
+  import TrashIcon from '@lucide/svelte/icons/trash';
 
   const SESSION_KEY = 'pans_agent_os_session';
   const AGENT_KEY = 'pans_agent_os_agent';
@@ -37,6 +56,13 @@
   let chatAtBottom = $state(true);
   let scrollAnim = null;
   let pinnedMsg = -1;
+  let nowTick = $state(Date.now());
+  let convSearch = $state('');
+  let editingSessionId = $state(null);
+  let renameValue = $state('');
+  let mobileSidebarOpen = $state(false);
+  let copiedKey = $state('');
+  let retrying = $state(false);
 
   // console / dashboard
   let allTasks = $state([]);
@@ -100,6 +126,7 @@
   let pendingCursor = $state(null);
 
   let timer = null;
+  let tickTimer = null;
 
   let enabledAgents = $derived(agents.filter((a) => a.enabled));
   let chatDownstream = $derived(links.filter((l) => l.from_agent === chatAgent).map((l) => l.to_agent));
@@ -132,6 +159,13 @@
       if (!seen.has(id)) ordered.push({ agent: { id, name: id, kind: 'echo', status: 'idle', enabled: true }, items: by[id] });
     }
     return ordered.filter((g) => g.items.length > 0);
+  })());
+  let filteredConversations = $derived((() => {
+    const q = convSearch.trim().toLowerCase();
+    if (!q) return agentConversations;
+    return agentConversations
+      .map((g) => ({ ...g, items: g.items.filter((s) => sessionTitle(s).toLowerCase().includes(q) || (s.last_agent || '').toLowerCase().includes(q)) }))
+      .filter((g) => g.items.length > 0);
   })());
   const CHART_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#f85149', '#a371f7', '#39c5cf', '#f0883e', '#db61a2'];
   function donutSegments(items) {
@@ -547,16 +581,78 @@
     return `${h} 小时 ${m % 60} 分`;
   }
   function handleCodeCopy(e) {
-    const btn = e.target.closest && e.target.closest('.pans-code-copy');
-    if (!btn) return;
-    const block = btn.closest('.pans-code-block');
-    const code = block ? block.querySelector('code') : null;
-    const text = code ? code.textContent : '';
+    const copyBtn = e.target.closest && e.target.closest('.pans-code-copy');
+    if (copyBtn) {
+      const block = copyBtn.closest('.pans-code-block');
+      const text = block ? [...block.querySelectorAll('.pans-code-line-text')].map((el) => el.textContent).join('\n') : '';
+      if (!text || !navigator.clipboard) return;
+      navigator.clipboard.writeText(text).then(() => {
+        copyBtn.textContent = '✓';
+        setTimeout(() => { copyBtn.textContent = '复制'; }, 1200);
+      }).catch(() => {});
+      return;
+    }
+    const numBtn = e.target.closest && e.target.closest('.pans-line-num');
+    if (numBtn) {
+      const line = numBtn.closest('.pans-code-line');
+      if (line) line.classList.toggle('hl');
+      return;
+    }
+    const toggle = e.target.closest && e.target.closest('.pans-code-toggle');
+    if (toggle) {
+      const block = toggle.closest('.pans-code-block');
+      if (!block) return;
+      const collapsed = block.classList.toggle('is-collapsed');
+      toggle.textContent = collapsed ? '展开全部' : '收起';
+    }
+  }
+  function elapsedLabel(createdAt, _tick) {
+    const start = Date.parse(createdAt || '');
+    if (!start) return '';
+    const secs = Math.max(0, Math.floor((nowTick - start) / 1000));
+    if (secs < 60) return secs + ' 秒';
+    const m = Math.floor(secs / 60);
+    return m + ' 分 ' + String(secs % 60).padStart(2, '0') + ' 秒';
+  }
+  function flashCopied(key) {
+    copiedKey = key;
+    setTimeout(() => { if (copiedKey === key) copiedKey = ''; }, 1400);
+  }
+  function copyTaskText(t, which = 'result') {
+    const text = which === 'prompt' ? t.prompt : (t.result || '');
     if (!text || !navigator.clipboard) return;
-    navigator.clipboard.writeText(text).then(() => {
-      btn.textContent = '✓';
-      setTimeout(() => { btn.textContent = '复制'; }, 1200);
-    }).catch(() => {});
+    navigator.clipboard.writeText(text).then(() => flashCopied(which + ':' + t.id)).catch(() => {});
+  }
+  async function retryTask(t) {
+    if (retrying || !t || !t.prompt) return;
+    retrying = true;
+    try {
+      await api('/tasks', { method: 'POST', body: JSON.stringify({ input: t.prompt, agent: t.agent_id || chatAgent, session_id: sessionId }) });
+      pinnedMsg = -1;
+      await loadChat(true);
+      await loadSessions();
+    } catch (e) {
+      alert(e.message);
+    } finally {
+      retrying = false;
+    }
+  }
+  function startRename(s) {
+    editingSessionId = s.session_id;
+    renameValue = (s.title || s.prompt || '').trim();
+  }
+  function cancelRename() {
+    editingSessionId = null;
+    renameValue = '';
+  }
+  async function commitRename(s) {
+    if (!s || editingSessionId !== s.session_id) return;
+    const title = renameValue.trim();
+    editingSessionId = null;
+    try {
+      await api('/sessions/' + encodeURIComponent(s.session_id), { method: 'PATCH', body: JSON.stringify({ title }) });
+      await loadSessions();
+    } catch (e) { alert(e.message); }
   }
   function sessionTitle(s) {
     const t = (s.title || '').replace(/\s+/g, ' ').trim();
@@ -578,6 +674,7 @@
   }
   async function openConversation(s) {
     if (!s?.session_id) return;
+    mobileSidebarOpen = false;
     if (s.last_agent) setChatAgent(s.last_agent);
     if (s.session_id !== sessionId) {
       sessionId = s.session_id;
@@ -592,6 +689,7 @@
     }
   }
   async function newSessionFor(agentId) {
+    mobileSidebarOpen = false;
     if (agentId) {
       hiddenNew = { ...hiddenNew, [agentId]: false };
       setChatAgent(agentId);
@@ -1209,6 +1307,7 @@
     window.addEventListener('wheel', () => { cancelScrollAnim(); releasePin(); }, { capture: true, passive: true });
     window.addEventListener('touchstart', () => { cancelScrollAnim(); releasePin(); }, { capture: true, passive: true });
     refreshAll();
+    tickTimer = setInterval(() => { nowTick = Date.now(); }, 1000);
     pluginTimer = setInterval(() => { if (document.visibilityState === 'visible') loadPlugins(); }, 10000);
     timer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
@@ -1232,6 +1331,7 @@
 
   onDestroy(() => {
     if (timer) clearInterval(timer);
+    if (tickTimer) clearInterval(tickTimer);
     if (pluginTimer) clearInterval(pluginTimer);
     cancelScrollAnim();
   });
@@ -1253,59 +1353,96 @@
   </div>
 </header>
 
-{#if chatMounted}
-  <div class="chat-shell" class:chat-hidden={tab !== 'chat'}>
-    <aside class="chat-sidebar">
-      <div class="sidebar-head">
-        <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建对话</button>
+{#snippet chatSidebar()}
+    <div class="sidebar-head">
+      <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建对话</button>
+      <div class="sidebar-search">
+        <SearchIcon class="sidebar-search-icon" />
+        <Input class="sidebar-search-input" placeholder="搜索对话…" bind:value={convSearch} />
       </div>
-      <div class="sidebar-scroll">
-        {#each agentConversations as g (g.agent.id)}
-          <div class="conv-group" style="--accent: {agentColor(g.agent.id)}">
-            <div class="conv-agent" role="button" tabindex="0" aria-expanded={!collapsedAgents[g.agent.id]} onclick={() => toggleAgentCollapse(g.agent.id)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAgentCollapse(g.agent.id); } }} title="点击展开/收起对话">
-              <span class="conv-chevron">{collapsedAgents[g.agent.id] ? '▸' : '▾'}</span>
-              <span class="agent-icon sm kind-{g.agent.kind}">{agentIcon(g.agent.kind)}</span>
-              <div class="conv-agent-info">
-                <b>{g.agent.id} <span class="conv-count">({g.items.length})</span></b>
-                <span class="muted">{kindLabel(g.agent.kind)}{#if g.agent.host} · 🖥 {g.agent.host}{/if}</span>
-              </div>
-              <span class="status-dot" class:working={g.agent.status === 'working'} class:blocked={g.agent.status === 'blocked'} class:error={g.agent.status === 'error'} title={statusLabel(g.agent)}></span>
-              <button class="ghost mini" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title={'给 ' + g.agent.id + ' 新建对话'}>＋</button>
+    </div>
+    <div class="sidebar-scroll">
+      {#each filteredConversations as g (g.agent.id)}
+        <div class="conv-group" style="--accent: {agentColor(g.agent.id)}">
+          <div class="conv-agent" role="button" tabindex="0" aria-expanded={!collapsedAgents[g.agent.id]} onclick={() => toggleAgentCollapse(g.agent.id)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAgentCollapse(g.agent.id); } }} title="点击展开/收起对话">
+            <span class="conv-chevron">{collapsedAgents[g.agent.id] ? '▸' : '▾'}</span>
+            <span class="agent-icon sm kind-{g.agent.kind}">{agentIcon(g.agent.kind)}</span>
+            <div class="conv-agent-info">
+              <b>{g.agent.id} <span class="conv-count">({g.items.length})</span></b>
+              <span class="muted">{kindLabel(g.agent.kind)}{#if g.agent.host} · 🖥 {g.agent.host}{/if}</span>
             </div>
-            {#if !collapsedAgents[g.agent.id]}
-              <div class="conv-list">
-                {#if chatAgent === g.agent.id && !hiddenNew[g.agent.id] && !sessions.some((s) => s.session_id === sessionId)}
-                  <div class="conv-row active">
-                    <button class="conv-open" onclick={() => {}}>
-                      <span class="conv-title">新对话</span>
-                      <span class="conv-meta"><span class="muted">待开始</span></span>
-                    </button>
-                    <span class="conv-dot active" title="当前新对话"></span>
-                    <button class="conv-del" onclick={(e) => { e.stopPropagation(); dismissNewConversation(g.agent.id); }} title="删除新对话">×</button>
-                  </div>
-                {/if}
-                {#each g.items as s (s.session_id)}
-                  <div class="conv-row" class:active={s.session_id === sessionId}>
+            <span class="status-dot" class:working={g.agent.status === 'working'} class:blocked={g.agent.status === 'blocked'} class:error={g.agent.status === 'error'} title={statusLabel(g.agent)}></span>
+            <button class="ghost mini" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title={'给 ' + g.agent.id + ' 新建对话'}>＋</button>
+          </div>
+          {#if !collapsedAgents[g.agent.id]}
+            <div class="conv-list">
+              {#if !convSearch.trim() && chatAgent === g.agent.id && !hiddenNew[g.agent.id] && !sessions.some((s) => s.session_id === sessionId)}
+                <div class="conv-row active">
+                  <button class="conv-open" onclick={() => {}}>
+                    <span class="conv-title">新对话</span>
+                    <span class="conv-meta"><span class="muted">待开始</span></span>
+                  </button>
+                  <span class="conv-dot active" title="当前新对话"></span>
+                  <button class="conv-del" onclick={(e) => { e.stopPropagation(); dismissNewConversation(g.agent.id); }} title="删除新对话">×</button>
+                </div>
+              {/if}
+              {#each g.items as s (s.session_id)}
+                <div class="conv-row" class:active={s.session_id === sessionId}>
+                  {#if editingSessionId === s.session_id}
+                    <form class="conv-rename" onsubmit={(e) => { e.preventDefault(); commitRename(s); }}>
+                      <Input class="conv-rename-input" bind:value={renameValue} placeholder="对话名称" onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelRename(); } }} />
+                      <Button type="submit" size="xs" class="h-6 px-2 text-[11px]">保存</Button>
+                      <Button type="button" variant="ghost" size="xs" class="h-6 px-2 text-[11px]" onclick={cancelRename}>取消</Button>
+                    </form>
+                  {:else}
                     <button class="conv-open" onclick={() => openConversation(s)} title={sessionTitle(s)}>
                       <span class="conv-title">{sessionTitle(s)}</span>
                       <span class="conv-meta"><span class="pill mini-pill">{s.task_count}</span><span class="muted">{fmtTime(s.last_activity)}</span></span>
                     </button>
                     <span class="conv-dot" class:active={s.session_id === sessionId} title={s.session_id === sessionId ? '当前对话' : '对话'}></span>
-                    <button class="conv-del" onclick={(e) => { e.stopPropagation(); deleteConversation(s); }} title="删除对话">×</button>
-                  </div>
-                {/each}
-                {#if g.items.length === 0 && !(chatAgent === g.agent.id && !sessions.some((s) => s.session_id === sessionId))}
-                  <div class="conv-empty muted">暂无对话</div>
-                {/if}
-              </div>
-            {/if}
-          </div>
-        {/each}
-      </div>
+                    <DropdownMenu.Root>
+                      <DropdownMenu.Trigger>
+                        {#snippet child({ props })}
+                          <button {...props} class="conv-more" title="更多操作" aria-label="更多操作"><EllipsisIcon class="size-3.5" /></button>
+                        {/snippet}
+                      </DropdownMenu.Trigger>
+                      <DropdownMenu.Content align="end" class="w-32">
+                        <DropdownMenu.Item onSelect={() => startRename(s)}><PencilIcon class="size-3.5" /> 重命名</DropdownMenu.Item>
+                        <DropdownMenu.Item variant="destructive" onSelect={() => deleteConversation(s)}><TrashIcon class="size-3.5" /> 删除对话</DropdownMenu.Item>
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Root>
+                  {/if}
+                </div>
+              {/each}
+              {#if g.items.length === 0 && !(chatAgent === g.agent.id && !sessions.some((s) => s.session_id === sessionId))}
+                <div class="conv-empty muted">暂无对话</div>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/each}
+      {#if filteredConversations.length === 0}
+        <div class="conv-empty muted" style="padding:10px 6px">没有匹配的对话</div>
+      {/if}
+    </div>
+  {/snippet}
+{#if chatMounted}
+  <div class="chat-shell" class:chat-hidden={tab !== 'chat'}>
+    <aside class="chat-sidebar">
+      {@render chatSidebar()}
     </aside>
+    <Sheet.Root bind:open={mobileSidebarOpen}>
+      <Sheet.Content side="left" class="chat-drawer gap-0 border-r border-[#1c2733] bg-[#0c131a] p-0">
+        <Sheet.Title class="sr-only">对话列表</Sheet.Title>
+        {@render chatSidebar()}
+      </Sheet.Content>
+    </Sheet.Root>
 
     <div class="chat-view">
       <div class="chat-head">
+        <Button variant="ghost" size="icon-sm" class="chat-menu-btn" onclick={() => (mobileSidebarOpen = true)} title="对话列表" aria-label="打开对话列表">
+          <MenuIcon class="size-4" />
+        </Button>
         <span class="dispatch-label">分派给</span>
         <select class="chat-agent-select" value={chatAgent} onchange={(e) => assignChatAgent(e.currentTarget.value)} title="选择执行对话的 Agent；切换 Agent 会为它新建对话">
           {#if !enabledAgents.some((a) => a.id === chatAgent)}
@@ -1347,6 +1484,18 @@
             {/snippet}
             {#snippet itemBody(t, i)}
               <div class="msg user" id={"user-msg-" + i}>
+                <div class="msg-actions user-actions">
+                  <Tooltip.Root>
+                    <Tooltip.Trigger>
+                      {#snippet child({ props })}
+                        <Button {...props} variant="ghost" size="icon-xs" class="msg-action-btn" onclick={() => copyTaskText(t, 'prompt')} aria-label="复制提问">
+                          {#if copiedKey === 'prompt:' + t.id}<CheckIcon class="size-3.5" />{:else}<CopyIcon class="size-3.5" />{/if}
+                        </Button>
+                      {/snippet}
+                    </Tooltip.Trigger>
+                    <Tooltip.Content side="left">复制提问</Tooltip.Content>
+                  </Tooltip.Root>
+                </div>
                 <div class="md-body ml-auto w-fit max-w-[82%] rounded-2xl rounded-br-md border border-gray-200 bg-gray-50 px-4 py-2.5 text-smd wrap-break-word text-gray-800 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100" onclick={handleCodeCopy}>{@html renderChatMarkdown(t.prompt)}</div>
               </div>
               {#if t.status === 'completed'}
@@ -1354,24 +1503,64 @@
                   <div>
                     <div class="work-dur">⏱ 工作 {fmtWork(t.created_at, t.finished_at)}</div>
                     <div class="md-body min-w-0 max-w-full wrap-break-word rounded-2xl border border-gray-100 bg-transparent bg-linear-to-br from-gray-50 px-5 py-3.5 text-gray-600 prose-pre:my-2 dark:border-gray-800 dark:from-gray-800/80 dark:text-gray-300" onclick={handleCodeCopy}>{@html renderChatMarkdown(t.result || '(空回复)')}</div>
-                    <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
+                    <div class="msg-foot">
+                      <span class="meta">{t.agent_id} · {fmtTime(t.created_at)}</span>
+                      <span class="msg-actions">
+                        <Tooltip.Root>
+                          <Tooltip.Trigger>
+                            {#snippet child({ props })}
+                              <Button {...props} variant="ghost" size="icon-xs" class="msg-action-btn" onclick={() => copyTaskText(t, 'result')} aria-label="复制回答">
+                                {#if copiedKey === 'result:' + t.id}<CheckIcon class="size-3.5" />{:else}<CopyIcon class="size-3.5" />{/if}
+                              </Button>
+                            {/snippet}
+                          </Tooltip.Trigger>
+                          <Tooltip.Content>复制回答</Tooltip.Content>
+                        </Tooltip.Root>
+                        <Tooltip.Root>
+                          <Tooltip.Trigger>
+                            {#snippet child({ props })}
+                              <Button {...props} variant="ghost" size="icon-xs" class="msg-action-btn" onclick={() => retryTask(t)} disabled={retrying} aria-label="重试">
+                                <RotateCcwIcon class="size-3.5" />
+                              </Button>
+                            {/snippet}
+                          </Tooltip.Trigger>
+                          <Tooltip.Content>重试（重新发送给 {t.agent_id}）</Tooltip.Content>
+                        </Tooltip.Root>
+                      </span>
+                    </div>
                   </div>
                 </div>
               {:else if t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted'}
                 <div class="msg assistant">
                   <div>
                     <div class="bubble error">{t.error || t.status}</div>
-                    <div class="meta">{t.agent_id} · {t.status}</div>
+                    <div class="msg-foot">
+                      <span class="meta">{t.agent_id} · {t.status}</span>
+                      <span class="msg-actions">
+                        <Tooltip.Root>
+                          <Tooltip.Trigger>
+                            {#snippet child({ props })}
+                              <Button {...props} variant="ghost" size="icon-xs" class="msg-action-btn" onclick={() => retryTask(t)} disabled={retrying} aria-label="重试">
+                                <RotateCcwIcon class="size-3.5" />
+                              </Button>
+                            {/snippet}
+                          </Tooltip.Trigger>
+                          <Tooltip.Content>重试</Tooltip.Content>
+                        </Tooltip.Root>
+                      </span>
+                    </div>
                   </div>
                 </div>
               {:else}
                 <div class="msg assistant">
                   <div>
                     <div class="running-line">
-                      <span class="muted">{t.status}</span>
+                      <span class="breath-dot" aria-hidden="true"></span>
+                      <span class="running-text">{t.status === 'queued' ? '排队中' : t.status === 'waiting_approval' ? '等待审批' : t.status === 'cancelling' ? '停止中' : '运行中'}</span>
+                      <b class="running-elapsed">{elapsedLabel(t.created_at, nowTick)}</b>
                       <span class="typing"><i></i><i></i><i></i></span>
                     </div>
-                    <div class="meta">{t.agent_id} · 运行中{chatActivity ? ' · ' + chatActivity : ''}</div>
+                    <div class="meta">{t.agent_id}{chatActivity ? ' · ' + chatActivity : ' · 正在处理'}</div>
                   </div>
                 </div>
               {/if}
@@ -1455,9 +1644,6 @@
         </div>
         <div class="mem-grid">
           {#each hostMem.hosts || [] as host (host.name)}
-            {@const sp = sparkPaths(host)}
-            {@const C = 2 * Math.PI * 40}
-            {@const dashLen = Math.max(0, Math.min(100, host.used_percent || 0)) / 100 * C}
             <div class="mem-card">
               <div class="mem-head">
                 <div class="row" style="gap:7px">
@@ -1469,31 +1655,15 @@
               </div>
               {#if host.online}
                 <div class="mem-body">
-                  <svg class="mem-ring" viewBox="0 0 100 100" width="112" height="112">
-                    <circle cx="50" cy="50" r="40" fill="none" stroke="#1c2a38" stroke-width="9" />
-                    <circle cx="50" cy="50" r="40" fill="none" stroke={memColor(host.used_percent)} stroke-width="9"
-                      stroke-linecap="round" stroke-dasharray={`${dashLen.toFixed(2)} ${C.toFixed(2)}`} transform="rotate(-90 50 50)" />
-                    <text x="50" y="47" text-anchor="middle" fill="#e6edf3" font-size="17" font-weight="700">{(host.used_percent || 0).toFixed(1)}%</text>
-                    <text x="50" y="63" text-anchor="middle" fill="#8b949e" font-size="8">内存占用</text>
-                  </svg>
+                  <div class="mem-ring">
+                    <Gauge percent={host.used_percent || 0} color={memColor(host.used_percent)} size={112} text={(host.used_percent || 0).toFixed(1) + '%'} sub="内存占用" />
+                  </div>
                   <div class="mem-spark">
                     <div class="row" style="justify-content:space-between;font-size:11px">
                       <span><b style="color:{memColor(host.used_percent)}">{fmtBytes(host.used_bytes)}</b> <span class="muted">/ {fmtBytes(host.total_bytes)}</span></span>
                       <span class="muted">可用 {fmtBytes(host.available_bytes)}</span>
                     </div>
-                    <svg viewBox="0 0 320 92" preserveAspectRatio="none" class="spark-svg">
-                      <defs>
-                        <linearGradient id={'memgrad-' + host.name.replace(/[^a-zA-Z0-9]/g, '-')} x1="0" x2="0" y1="0" y2="1">
-                          <stop offset="0%" stop-color={memColor(host.used_percent)} stop-opacity="0.35" />
-                          <stop offset="100%" stop-color={memColor(host.used_percent)} stop-opacity="0.02" />
-                        </linearGradient>
-                      </defs>
-                      <line x1="0" y1="23" x2="320" y2="23" stroke="#1c2733" stroke-width="0.6" />
-                      <line x1="0" y1="46" x2="320" y2="46" stroke="#1c2733" stroke-width="0.6" />
-                      <line x1="0" y1="69" x2="320" y2="69" stroke="#1c2733" stroke-width="0.6" />
-                      {#if sp.area}<path d={sp.area} fill={'url(#memgrad-' + host.name.replace(/[^a-zA-Z0-9]/g, '-') + ')'} />{/if}
-                      {#if sp.line}<path d={sp.line} fill="none" stroke={memColor(host.used_percent)} stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />{/if}
-                    </svg>
+                    <Spark points={host.history || []} color={memColor(host.used_percent)} height={92} />
                     <div class="row" style="justify-content:space-between;font-size:10px;color:#8b949e">
                       <span>{(host.history || []).length > 0 ? fmtClock(host.history[0].t) : ''}</span>
                       <span>峰值 {(host.history || []).reduce((m, p) => Math.max(m, Number(p.used_percent || 0)), 0).toFixed(1)}%</span>
@@ -1529,14 +1699,7 @@
             <span class="muted">暂无任务数据</span>
           {:else}
             <div class="chart-row">
-              <svg viewBox="0 0 120 120" class="chart-donut">
-                <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
-                {#each taskDonut as seg, i (seg.label + i)}
-                  <circle cx="60" cy="60" r="44" fill="none" stroke={seg.color} stroke-width="14" stroke-dasharray={`${seg.len.toFixed(2)} ${(2 * Math.PI * 44 - seg.len).toFixed(2)}`} stroke-dashoffset={seg.offset} transform="rotate(-90 60 60)" />
-                {/each}
-                <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{taskDonut.reduce((s, x) => s + x.value, 0)}</text>
-                <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">任务</text>
-              </svg>
+              <Donut segments={taskDonut} total={taskDonut.reduce((s, x) => s + x.value, 0)} label="任务" />
               <div class="chart-legend">
                 {#each taskDonut as seg (seg.label)}
                   <div class="legend-row"><span class="legend-dot" style="background:{seg.color}"></span><span class="legend-label">{seg.label}</span><span class="legend-val">{seg.value}</span><span class="muted">{seg.pct}%</span></div>
@@ -1549,14 +1712,7 @@
         <section class="chart-card">
           <h2>Agent 状态分布</h2>
           <div class="chart-row">
-            <svg viewBox="0 0 120 120" class="chart-donut">
-              <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
-              {#each agentDonut as seg, i (seg.label + i)}
-                <circle cx="60" cy="60" r="44" fill="none" stroke={seg.color} stroke-width="14" stroke-dasharray={`${seg.len.toFixed(2)} ${(2 * Math.PI * 44 - seg.len).toFixed(2)}`} stroke-dashoffset={seg.offset} transform="rotate(-90 60 60)" />
-              {/each}
-              <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{agents.length}</text>
-              <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">Agent</text>
-            </svg>
+            <Donut segments={agentDonut} total={agents.length} label="Agent" />
             <div class="chart-legend">
               {#each agentDonut as seg (seg.label)}
                 <div class="legend-row"><span class="legend-dot" style="background:{seg.color}"></span><span class="legend-label">{seg.label}</span><span class="legend-val">{seg.value}</span><span class="muted">{seg.pct}%</span></div>
@@ -1576,15 +1732,7 @@
 
         <section class="chart-card">
           <h2>关键指标</h2>
-          <div class="bars">
-            {#each metricBars as b (b.label)}
-              <div class="bar-row">
-                <span class="bar-label">{b.label}</span>
-                <div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / metricMax * 100).toFixed(1)}%;background:{b.color}"></div></div>
-                <b class="bar-val">{b.value}</b>
-              </div>
-            {/each}
-          </div>
+          <Bars bars={metricBars} max={metricMax} />
         </section>
 
           <section class="chart-card">
@@ -1603,17 +1751,7 @@
                   {/each}
                 </div>
               {/if}
-              <div class="bars">
-                {#each agentContext.agents as a, i (a.agent_id)}
-                  <div class="bar-row">
-                    <span class="bar-label" title={a.model || '默认模型'}>{a.name}</span>
-                    <div class="hbar-track">
-                      <div class="hbar-fill" style="width:{Math.min(100, a.usage_pct)}%;background:{a.status === 'critical' ? '#f85149' : a.status === 'warn' ? '#d29922' : CHART_COLORS[i % CHART_COLORS.length]}"></div>
-                    </div>
-                    <b class="bar-val" title={"上限 " + fmtCtx(a.context_limit)}>{a.usage_pct}%</b>
-                  </div>
-                {/each}
-              </div>
+              <Bars bars={agentContext.agents.map((a, i) => ({ label: a.name, value: Number(a.usage_pct) || 0, sub: a.model || '默认模型', color: a.status === 'critical' ? '#f85149' : a.status === 'warn' ? '#d29922' : CHART_COLORS[i % CHART_COLORS.length] }))} max={100} format={(v) => Math.round(v) + '%'} />
               <div class="chart-legend" style="margin-top:8px">
                 {#each agentContext.agents as a (a.agent_id)}
                   <div class="legend-row"><span class="legend-dot" style="background:{a.status === 'critical' ? '#f85149' : a.status === 'warn' ? '#d29922' : '#3fb950'}"></span><span class="legend-label" title={a.model || '默认模型'}>{a.name}</span><span class="legend-val">{fmtCtx(a.used_tokens)} / {fmtCtx(a.context_limit)} · {a.messages} 条 · 约剩 {a.turns_left} 轮</span></div>
@@ -1624,24 +1762,15 @@
         <section class="chart-card">
           <h2>模型服务</h2>
           <div class="chart-row">
-            <svg viewBox="0 0 120 120" class="chart-donut">
-              <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
-              {#each modelDonut as seg, i (seg.label + i)}
-                <circle cx="60" cy="60" r="44" fill="none" stroke={seg.color} stroke-width="14" stroke-dasharray={`${seg.len.toFixed(2)} ${(2 * Math.PI * 44 - seg.len).toFixed(2)}`} stroke-dashoffset={seg.offset} transform="rotate(-90 60 60)" />
-              {/each}
-              <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{modelSummary.models}</text>
-              <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">模型</text>
-            </svg>
+            <Donut segments={modelDonut} total={modelSummary.models} label="模型" />
             <div class="chart-legend">
               <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">端点数</span><span class="legend-val">{modelSummary.endpoints}</span></div>
               <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">在线</span><span class="legend-val">{modelSummary.online}</span></div>
               <div class="legend-row"><span class="legend-dot" style="background:#f85149"></span><span class="legend-label">正在调用</span><span class="legend-val">{modelSummary.active}</span></div>
             </div>
           </div>
-          <div class="bars" style="margin-top:8px">
-            {#each [{label:'端点',v:modelSummary.endpoints,c:'#58a6ff'},{label:'在线',v:modelSummary.online,c:'#3fb950'},{label:'模型',v:modelSummary.models,c:'#a371f7'},{label:'调用中',v:modelSummary.active,c:'#d29922'}] as m (m.label)}
-              <div class="bar-row"><span class="bar-label">{m.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{Math.min(100, m.v / Math.max(1, modelSummary.endpoints + modelSummary.models) * 100)}%;background:{m.c}"></div></div><b class="bar-val">{m.v}</b></div>
-            {/each}
+          <div style="margin-top:8px">
+            <Bars bars={[{label:'端点',v:modelSummary.endpoints,c:'#58a6ff'},{label:'在线',v:modelSummary.online,c:'#3fb950'},{label:'模型',v:modelSummary.models,c:'#a371f7'},{label:'调用中',v:modelSummary.active,c:'#d29922'}].map((m) => ({ label: m.label, value: m.v, color: m.c }))} max={Math.max(1, modelSummary.endpoints + modelSummary.models)} />
           </div>
         </section>
 
@@ -1659,18 +1788,14 @@
                 <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">成本</span><span class="legend-val">${Number(magpie?.usage?.cost || 0).toFixed(2)}</span></div>
               </div>
               <div class="bars" style="flex:1;min-width:240px">
-                {#each magpieUsageBars as b (b.label)}
-                  <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / magpieUsageMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
-                {/each}
+                <Bars bars={magpieUsageBars} max={magpieUsageMax} />
               </div>
             </div>
-            <div class="bars" style="margin-top:8px">
+            <div style="margin-top:8px">
               {#if (magpie?.agents || []).length === 0}
                 <span class="muted">暂无 Agent 接入</span>
               {:else}
-                {#each (magpie?.agents || []).slice(0, 6) as ag, i (ag.name)}
-                  <div class="bar-row"><span class="bar-label" title={ag.name}>{ag.name}</span><div class="hbar-track"><div class="hbar-fill" style="width:100%;background:{CHART_COLORS[i % CHART_COLORS.length]}"></div></div><b class="bar-val magpie-model" title={ag.model}>{ag.model}</b></div>
-                {/each}
+                <Bars bars={(magpie?.agents || []).slice(0, 6).map((ag, i) => ({ label: ag.name, value: 100, sub: ag.model, color: CHART_COLORS[i % CHART_COLORS.length] }))} max={100} format={(v) => ''} labelWidth={116} />
               {/if}
             </div>
           {:else}
@@ -1683,11 +1808,7 @@
           {#if tasksByAgentBars.length === 0}
             <span class="muted">暂无任务数据</span>
           {:else}
-            <div class="bars">
-              {#each tasksByAgentBars as b (b.label)}
-                <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / tasksByAgentMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
-              {/each}
-            </div>
+            <Bars bars={tasksByAgentBars} max={tasksByAgentMax} />
           {/if}
         </section>
 
@@ -1696,21 +1817,13 @@
           <div class="health-rings">
             {#each healthRings as r (r.label)}
               <div class="health-ring-card">
-                <svg viewBox="0 0 100 100" width="86" height="86">
-                  <circle cx="50" cy="50" r="38" fill="none" stroke="#1c2a38" stroke-width="9" />
-                  <circle cx="50" cy="50" r="38" fill="none" stroke={r.ok ? '#3fb950' : '#f85149'} stroke-width="9" stroke-dasharray={`${(r.ok ? 1 : 0.18) * 2 * Math.PI * 38} ${2 * Math.PI * 38}`} stroke-linecap="round" transform="rotate(-90 50 50)" />
-                  <text x="50" y="58" text-anchor="middle" fill={r.ok ? '#3fb950' : '#f85149'} font-size="24">{r.ok ? '✓' : '✗'}</text>
-                </svg>
+                <Gauge percent={r.ok ? 100 : 18} color={r.ok ? '#3fb950' : '#f85149'} size={86} text={r.ok ? '✓' : '✗'} textColor={r.ok ? '#3fb950' : '#f85149'} />
                 <span class="muted" style="font-size:11px">{r.label}</span>
                 <b style="font-size:11px;color:{r.ok ? '#3fb950' : '#f85149'}">{r.ok ? '正常' : '异常'}</b>
               </div>
             {/each}
             <div class="health-ring-card">
-              <svg viewBox="0 0 100 100" width="86" height="86">
-                <circle cx="50" cy="50" r="38" fill="none" stroke="#1c2a38" stroke-width="9" />
-                <circle cx="50" cy="50" r="38" fill="none" stroke="#d29922" stroke-width="9" stroke-dasharray={`${Math.min(100, pendingApprovals.length / Math.max(1, pendingApprovals.length + 1) * 100) / 100 * 2 * Math.PI * 38} ${2 * Math.PI * 38}`} stroke-linecap="round" transform="rotate(-90 50 50)" />
-                <text x="50" y="57" text-anchor="middle" fill="#e6edf3" font-size="19" font-weight="700">{pendingApprovals.length}</text>
-              </svg>
+              <Gauge percent={pendingApprovals.length / Math.max(1, pendingApprovals.length + 1) * 100} color="#d29922" size={86} text={pendingApprovals.length} />
               <span class="muted" style="font-size:11px">待审批</span>
               <b style="font-size:11px">{pendingApprovals.length ? '需处理' : '无'}</b>
             </div>
@@ -1734,14 +1847,7 @@
           <section class="chart-card">
             <h2>端点状态</h2>
             <div class="chart-row">
-              <svg viewBox="0 0 120 120" class="chart-donut">
-                <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
-                {#each modelStatusDonut as seg, i (seg.label + i)}
-                  <circle cx="60" cy="60" r="44" fill="none" stroke={seg.color} stroke-width="14" stroke-dasharray={`${seg.len.toFixed(2)} ${(2 * Math.PI * 44 - seg.len).toFixed(2)}`} stroke-dashoffset={seg.offset} transform="rotate(-90 60 60)" />
-                {/each}
-                <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{modelSummary.endpoints}</text>
-                <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">端点</text>
-              </svg>
+              <Donut segments={modelStatusDonut} total={modelSummary.endpoints} label="端点" />
               <div class="chart-legend">
                 <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">在线</span><span class="legend-val">{modelSummary.online}</span></div>
                 <div class="legend-row"><span class="legend-dot" style="background:#f85149"></span><span class="legend-label">离线</span><span class="legend-val">{Math.max(0, modelSummary.endpoints - modelSummary.online)}</span></div>
@@ -1753,14 +1859,7 @@
           <section class="chart-card">
             <h2>分配概览</h2>
             <div class="chart-row">
-              <svg viewBox="0 0 120 120" class="chart-donut">
-                <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
-                {#each modelAssignDonut as seg, i (seg.label + i)}
-                  <circle cx="60" cy="60" r="44" fill="none" stroke={seg.color} stroke-width="14" stroke-dasharray={`${seg.len.toFixed(2)} ${(2 * Math.PI * 44 - seg.len).toFixed(2)}`} stroke-dashoffset={seg.offset} transform="rotate(-90 60 60)" />
-                {/each}
-                <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{agents.length}</text>
-                <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">Agent</text>
-              </svg>
+              <Donut segments={modelAssignDonut} total={agents.length} label="Agent" />
               <div class="chart-legend">
                 {#each modelAssignDonut as seg (seg.label)}
                   <div class="legend-row"><span class="legend-dot" style="background:{seg.color}"></span><span class="legend-label">{seg.label}</span><span class="legend-val">{seg.value}</span><span class="muted">{seg.pct}%</span></div>
@@ -1773,11 +1872,7 @@
             {#if endpointLatencyBars.length === 0}
               <span class="muted">暂无端点</span>
             {:else}
-              <div class="bars">
-                {#each endpointLatencyBars as b (b.id)}
-                  <div class="bar-row"><span class="bar-label" title={b.label}>{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / endpointLatencyMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
-                {/each}
-              </div>
+              <Bars bars={endpointLatencyBars} max={endpointLatencyMax} format={(v) => Math.round(v) + ' ms'} />
             {/if}
           </section>
           <section class="chart-card">
@@ -1785,11 +1880,7 @@
             {#if modelCtxBars.length === 0}
               <span class="muted">暂无模型</span>
             {:else}
-              <div class="bars">
-                {#each modelCtxBars as b (b.key)}
-                  <div class="bar-row"><span class="bar-label" title={b.label + ' @ ' + b.sub}>{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / modelCtxMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{fmtCtx(b.value)}</b></div>
-                {/each}
-              </div>
+              <Bars bars={modelCtxBars} max={modelCtxMax} format={(v) => fmtCtx(v)} />
             {/if}
           </section>
         </div>
@@ -1798,10 +1889,8 @@
       <section class="chart-card">
         <h2>正在调用（实时）</h2>
         {#if activeEndpointBars.length > 0}
-          <div class="bars" style="margin-bottom:10px">
-            {#each activeEndpointBars as b (b.id)}
-              <div class="bar-row"><span class="bar-label" title={b.label}>{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / activeEndpointMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
-            {/each}
+          <div style="margin-bottom:10px">
+            <Bars bars={activeEndpointBars} max={activeEndpointMax} />
           </div>
         {/if}
         {#if activeCalls.length === 0 && externalActive.length === 0}
@@ -1841,33 +1930,49 @@
 
       <section class="chart-card">
         <h2>Agent 模型分配</h2>
-        <div class="model-assign-list">
-          {#each agents as a (a.id)}
-            <div class="model-assign-row">
-              <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
-              <div class="model-assign-info">
-                <b>{a.id}</b> <span class="muted">{a.name} · {kindLabel(a.kind)}{#if a.host} · 🖥 {a.host}{/if}</span>
-                <span class="pill {statusClass(a)}">{statusLabel(a)}</span>
-                {#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'}
-                  <span class="muted" style="font-size:10px">· 记录用（外部 harness 自管模型）</span>
-                {/if}
-              </div>
-              <select class="model-select" value={agentModelValue(a)} onchange={(e) => assignModel(a.id, e.currentTarget.value)} title="分配大模型">
-                <option value="">默认（不注入）</option>
-                {#each modelsEndpoints as ep (ep.id)}
-                  <optgroup label={(ep.name || ep.base_url) + (ep.status === 'online' ? '' : ' (离线)')}>
-                    {#each ep.models || [] as m (m.id)}
-                      <option value={ep.id + '|' + m.id}>{m.id}{m.context_length ? ' · ' + fmtCtx(m.context_length) : ''}</option>
+        <Table.Root>
+          <Table.Header>
+            <Table.Row>
+              <Table.Head>Agent</Table.Head>
+              <Table.Head>状态</Table.Head>
+              <Table.Head>分配模型</Table.Head>
+              <Table.Head></Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
+            {#each agents as a (a.id)}
+              <Table.Row>
+                <Table.Cell>
+                  <div class="assign-agent-cell">
+                    <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
+                    <div>
+                      <b>{a.id}</b>
+                      <div class="muted" style="font-size:11px">{a.name} · {kindLabel(a.kind)}{#if a.host} · 🖥 {a.host}{/if}{#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'} · 记录用{/if}</div>
+                    </div>
+                  </div>
+                </Table.Cell>
+                <Table.Cell><span class="pill {statusClass(a)}">{statusLabel(a)}</span></Table.Cell>
+                <Table.Cell>
+                  <select class="model-select" value={agentModelValue(a)} onchange={(e) => assignModel(a.id, e.currentTarget.value)} title="分配大模型">
+                    <option value="">默认（不注入）</option>
+                    {#each modelsEndpoints as ep (ep.id)}
+                      <optgroup label={(ep.name || ep.base_url) + (ep.status === 'online' ? '' : ' (离线)')}>
+                        {#each ep.models || [] as m (m.id)}
+                          <option value={ep.id + '|' + m.id}>{m.id}{m.context_length ? ' · ' + fmtCtx(m.context_length) : ''}</option>
+                        {/each}
+                      </optgroup>
                     {/each}
-                  </optgroup>
-                {/each}
-              </select>
-              {#if a.model_endpoint_id}
-                <button class="ghost mini" onclick={() => assignModel(a.id, '')} title="清除分配">清除</button>
-              {/if}
-            </div>
-          {/each}
-        </div>
+                  </select>
+                </Table.Cell>
+                <Table.Cell>
+                  {#if a.model_endpoint_id}
+                    <Button variant="ghost" size="xs" class="h-6 px-2 text-[11px]" onclick={() => assignModel(a.id, '')}>清除</Button>
+                  {/if}
+                </Table.Cell>
+              </Table.Row>
+            {/each}
+          </Table.Body>
+        </Table.Root>
         <div class="muted" style="font-size:11px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；echo 无模型；hermes / Herdr 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
       </section>
 
@@ -1879,7 +1984,6 @@
           <div class="chart-grid">
             {#each modelsEndpoints as ep (ep.id)}
               {@const totalActive = (ep.active_tasks || 0) + (ep.active_requests || 0)}
-              {@const C = 2 * Math.PI * 40}
               <div class="mem-card" class:offline={ep.status !== 'online'}>
                 <div class="mem-head">
                   <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -1895,13 +1999,7 @@
                   </div>
                 </div>
                 <div class="row" style="gap:10px;align-items:center">
-                  <svg viewBox="0 0 100 100" width="86" height="86" style="flex:0 0 auto">
-                    <circle cx="50" cy="50" r="40" fill="none" stroke="#1c2a38" stroke-width="10" />
-                    <circle cx="50" cy="50" r="40" fill="none" stroke={totalActive > 0 ? '#58a6ff' : '#3fb950'} stroke-width="10" stroke-linecap="round"
-                      stroke-dasharray={`${Math.min(100, totalActive > 0 ? 100 : 30) / 100 * C} ${C}`} transform="rotate(-90 50 50)" />
-                    <text x="50" y="50" text-anchor="middle" fill="#e6edf3" font-size="19" font-weight="700">{totalActive}</text>
-                    <text x="50" y="64" text-anchor="middle" fill="#8b949e" font-size="8">正在调用</text>
-                  </svg>
+                  <Gauge percent={totalActive > 0 ? 100 : 30} color={totalActive > 0 ? '#58a6ff' : '#3fb950'} size={86} text={totalActive} sub="正在调用" />
                   <div style="flex:1;min-width:150px">
                     <div class="muted" style="font-size:11px;word-break:break-all">{ep.base_url}</div>
                     <div class="muted" style="font-size:11px;margin-top:3px">内核任务 {ep.active_tasks || 0} · 服务端活跃 {ep.active_requests || 0}</div>
@@ -1952,13 +2050,7 @@
               <span class="pill {herdrEntry?.enabled === false ? 'status-error' : 'status-idle'}">{herdrEntry?.enabled === false ? '已停用' : '已启用'}</span>
             </div>
             <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">
-              <svg viewBox="0 0 100 100" width="96" height="96" style="flex:0 0 auto">
-                <circle cx="50" cy="50" r="40" fill="none" stroke="#1c2a38" stroke-width="10" />
-                <circle cx="50" cy="50" r="40" fill="none" stroke={herdrColor} stroke-width="10" stroke-linecap="round"
-                  stroke-dasharray={`${herdrRingPct}% ${2 * Math.PI * 40}`} transform="rotate(-90 50 50)" />
-                <text x="50" y="47" text-anchor="middle" fill="#e6edf3" font-size="14" font-weight="700">{herdr?.core_version || 'N/A'}</text>
-                <text x="50" y="62" text-anchor="middle" fill="#8b949e" font-size="8">核心版本</text>
-              </svg>
+              <Gauge percent={herdrRingPct} color={herdrColor} size={92} text={herdr?.core_version || 'N/A'} sub="核心版本" />
               <div style="flex:1;min-width:220px">
                 <div class="chart-legend">
                   <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">类型</span><span class="legend-val">{herdrEntry?.manifest?.kind || 'terminal-agent-core'}</span></div>
@@ -1983,13 +2075,7 @@
               <span class="pill {magpieEntry?.enabled === false ? 'status-error' : (magpie?.online ? 'status-idle' : 'status-error')}">{magpieEntry?.enabled === false ? '已停用' : magpie?.online ? '在线' : '离线'}</span>
             </div>
             <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">
-              <svg viewBox="0 0 100 100" width="96" height="96" style="flex:0 0 auto">
-                <circle cx="50" cy="50" r="40" fill="none" stroke="#1c2a38" stroke-width="10" />
-                <circle cx="50" cy="50" r="40" fill="none" stroke={magpieColor} stroke-width="10" stroke-linecap="round"
-                  stroke-dasharray={`${magpieRingPct}% ${2 * Math.PI * 40}`} transform="rotate(-90 50 50)" />
-                <text x="50" y="47" text-anchor="middle" fill="#e6edf3" font-size="13" font-weight="700">{magpie?.cli_version || 'N/A'}</text>
-                <text x="50" y="62" text-anchor="middle" fill="#8b949e" font-size="8">CLI 版本</text>
-              </svg>
+              <Gauge percent={magpieRingPct} color={magpieColor} size={92} text={magpie?.cli_version || 'N/A'} sub="CLI 版本" />
               <div style="flex:1;min-width:220px">
                 <div class="chart-legend">
                   <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">网关</span><span class="legend-val" title={magpie?.url}>{magpie?.url || '—'}</span></div>
@@ -2036,15 +2122,7 @@
             {:else}
               {@const typeEntries = Object.entries(stats?.memory_types || {})}
               {@const typeMax = Math.max(1, ...typeEntries.map(([, c]) => Number(c)))}
-              <div class="bars">
-                {#each typeEntries as [name, c], i}
-                  <div class="bar-row">
-                    <span class="bar-label">{name}</span>
-                    <div class="hbar-track"><div class="hbar-fill" style="width:{Number(c) / typeMax * 100}%;background:{CHART_COLORS[i % CHART_COLORS.length]}"></div></div>
-                    <b class="bar-val">{c}</b>
-                  </div>
-                {/each}
-              </div>
+              <Bars bars={typeEntries.map(([name, c], i) => ({ label: name, value: Number(c) || 0, color: CHART_COLORS[i % CHART_COLORS.length] }))} max={typeMax} labelWidth={88} />
             {/if}
           </section>
           <section class="chart-card mem-search-card">
@@ -2134,15 +2212,7 @@
             {#if !(agentContext?.agents || []).length}
               <span class="muted">暂无 Agent 上下文数据</span>
             {:else}
-              <div class="bars">
-                {#each agentContext.agents as a (a.agent_id)}
-                  <div class="bar-row">
-                    <span class="bar-label">{a.name || a.agent_id}</span>
-                    <div class="hbar-track"><div class="hbar-fill" style="width:{Math.min(100, Number(a.usage_pct) || 0)}%;background:{a.overflow_observed ? '#f85149' : '#58a6ff'}"></div></div>
-                    <b class="bar-val">{a.turns_to_limit ?? '—'} 轮{a.overflow_observed ? ' · 曾超限' : ''}</b>
-                  </div>
-                {/each}
-              </div>
+              <Bars bars={agentContext.agents.map((a) => ({ label: a.name || a.agent_id, value: Number(a.usage_pct) || 0, sub: (a.turns_to_limit ?? '—') + ' 轮' + (a.overflow_observed ? ' · 曾超限' : ''), color: a.overflow_observed ? '#f85149' : '#58a6ff' }))} max={100} format={(v) => Math.round(v) + '%'} labelWidth={96} />
               <div class="muted" style="font-size:11px;margin-top:8px">turns_to_limit = 80% 上下文极限 ÷ 平均每轮 tokens；观测到超限时 effective_limit 收紧为峰值会话 × 1.25。</div>
             {/if}
           </section>
@@ -2304,18 +2374,46 @@
       </div>
     </section>
 
+    <section class="chart-card" style="max-width:1200px;margin:0 auto 14px">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <h2>最近任务</h2>
+        <span class="muted" style="font-size:11px">{allTasks.length} 条 · 点击行查看详情</span>
+      </div>
+      {#if allTasks.length === 0}
+        <span class="muted">暂无任务</span>
+      {:else}
+        <Table.Root>
+          <Table.Header>
+            <Table.Row>
+              <Table.Head>时间</Table.Head>
+              <Table.Head>Agent</Table.Head>
+              <Table.Head>状态</Table.Head>
+              <Table.Head>耗时</Table.Head>
+              <Table.Head>提问</Table.Head>
+            </Table.Row>
+          </Table.Header>
+          <Table.Body>
+            {#each allTasks.slice(0, 12) as tk (tk.id)}
+              <Table.Row class={selected === tk.id ? 'bg-muted' : ''} style="cursor:pointer" onclick={() => openTask(tk.id)}>
+                <Table.Cell class="muted" style="font-size:11px;font-variant-numeric:tabular-nums">{fmtTime(tk.created_at)}</Table.Cell>
+                <Table.Cell><b>{tk.agent_id}</b></Table.Cell>
+                <Table.Cell>
+                  <span class="pill {tk.status === 'completed' ? 'status-idle' : tk.status === 'failed' ? 'status-error' : tk.status === 'cancelled' || tk.status === 'interrupted' ? 'status-blocked' : 'status-working'}">{tk.status}</span>
+                </Table.Cell>
+                <Table.Cell class="muted" style="font-size:11px">{tk.finished_at ? fmtWork(tk.created_at, tk.finished_at) : '—'}</Table.Cell>
+                <Table.Cell style="max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title={tk.prompt}>{tk.prompt}</Table.Cell>
+              </Table.Row>
+            {/each}
+          </Table.Body>
+        </Table.Root>
+      {/if}
+    </section>
+
       <div class="chart-grid">
         <section class="chart-card">
           <h2>Agent 状态分布</h2>
           <div class="chart-row">
-            <svg viewBox="0 0 120 120" class="chart-donut">
-              <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
-              {#each agentDonut as seg, i (seg.label + i)}
-                <circle cx="60" cy="60" r="44" fill="none" stroke={seg.color} stroke-width="14" stroke-dasharray={`${seg.len.toFixed(2)} ${(2 * Math.PI * 44 - seg.len).toFixed(2)}`} stroke-dashoffset={seg.offset} transform="rotate(-90 60 60)" />
-              {/each}
-              <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{agents.length}</text>
-              <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">Agent</text>
-            </svg>
+            <Donut segments={agentDonut} total={agents.length} label="Agent" />
             <div class="chart-legend">
               {#each agentDonut as seg (seg.label)}
                 <div class="legend-row"><span class="legend-dot" style="background:{seg.color}"></span><span class="legend-label">{seg.label}</span><span class="legend-val">{seg.value}</span><span class="muted">{seg.pct}%</span></div>
@@ -2339,14 +2437,7 @@
             <span class="muted">暂无任务数据</span>
           {:else}
             <div class="chart-row">
-              <svg viewBox="0 0 120 120" class="chart-donut">
-                <circle cx="60" cy="60" r="44" fill="none" stroke="#1c2a38" stroke-width="14" />
-                {#each taskDonut as seg, i (seg.label + i)}
-                  <circle cx="60" cy="60" r="44" fill="none" stroke={seg.color} stroke-width="14" stroke-dasharray={`${seg.len.toFixed(2)} ${(2 * Math.PI * 44 - seg.len).toFixed(2)}`} stroke-dashoffset={seg.offset} transform="rotate(-90 60 60)" />
-                {/each}
-                <text x="60" y="58" text-anchor="middle" fill="#e6edf3" font-size="20" font-weight="700">{taskDonut.reduce((s, x) => s + x.value, 0)}</text>
-                <text x="60" y="74" text-anchor="middle" fill="#8b949e" font-size="9">任务</text>
-              </svg>
+              <Donut segments={taskDonut} total={taskDonut.reduce((s, x) => s + x.value, 0)} label="任务" />
               <div class="chart-legend">
                 {#each taskDonut as seg (seg.label)}
                   <div class="legend-row"><span class="legend-dot" style="background:{seg.color}"></span><span class="legend-label">{seg.label}</span><span class="legend-val">{seg.value}</span><span class="muted">{seg.pct}%</span></div>
@@ -2361,11 +2452,7 @@
           {#if tasksByAgentBars.length === 0}
             <span class="muted">暂无任务数据</span>
           {:else}
-            <div class="bars">
-              {#each tasksByAgentBars as b (b.label)}
-                <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / tasksByAgentMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
-              {/each}
-            </div>
+            <Bars bars={tasksByAgentBars} max={tasksByAgentMax} />
           {/if}
         </section>
 
@@ -2374,21 +2461,13 @@
           {#if hostBars.length === 0}
             <span class="muted">暂无 Agent</span>
           {:else}
-            <div class="bars">
-              {#each hostBars as b (b.label)}
-                <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / hostMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
-              {/each}
-            </div>
+            <Bars bars={hostBars} max={hostMax} />
           {/if}
         </section>
 
         <section class="chart-card">
           <h2>关键指标</h2>
-          <div class="bars">
-            {#each metricBars as b (b.label)}
-              <div class="bar-row"><span class="bar-label">{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / metricMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{b.value}</b></div>
-            {/each}
-          </div>
+          <Bars bars={metricBars} max={metricMax} />
         </section>
 
         <section class="chart-card">
@@ -2396,11 +2475,7 @@
           {#if artifactsBars.length === 0}
             <span class="muted">暂无产物</span>
           {:else}
-            <div class="bars">
-              {#each artifactsBars as b (b.key)}
-                <div class="bar-row"><span class="bar-label" title={b.label}>{b.label}</span><div class="hbar-track"><div class="hbar-fill" style="width:{(b.value / artifactsMax * 100).toFixed(1)}%;background:{b.color}"></div></div><b class="bar-val">{fmtBytes(b.value)}</b></div>
-              {/each}
-            </div>
+            <Bars bars={artifactsBars} max={artifactsMax} format={(v) => fmtBytes(v)} />
           {/if}
         </section>
       </div>

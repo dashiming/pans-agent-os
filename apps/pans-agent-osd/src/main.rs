@@ -93,6 +93,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("run memories v2 migration")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0011_session_titles.sql"))
+        .execute(&pool)
+        .await
+        .context("run session titles migration")?;
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = ''")
         .bind(&cfg.node_name)
         .execute(&pool)
@@ -226,7 +230,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/artifacts", get(api::list_artifacts))
         .route("/stats", get(api::stats))
         .route("/sessions", get(api::list_sessions))
-        .route("/sessions/{session_id}", delete(api::delete_session))
+        .route("/sessions/{session_id}", delete(api::delete_session).patch(api::rename_session))
         .route("/magpie", get(api::magpie_status))
         .route("/models", get(api::list_models))
         .route("/models/scan", post(api::scan_models))
