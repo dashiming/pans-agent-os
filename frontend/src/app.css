@@ -343,8 +343,6 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .pill.mem-type-fact { background: #12261e; color: #3fb950; }
 .pill.mem-type-preference { background: #1a1530; color: #a371f7; }
 .pill.mem-type-task { background: #2d2617; color: #d29922; }
-.mem-write-btn { background: linear-gradient(135deg, #238636, #2ea043); border: 1px solid #2ea043; }
-.mem-write-btn:hover { filter: brightness(1.1); }
 .mem-backend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
 .mem-backend-item { display: flex; gap: 8px; align-items: flex-start; background: #0d1117; border: 1px solid #1f2937; border-radius: 10px; padding: 8px 10px; }
 .mem-backend-item b { display: block; font-size: 12px; color: #e6edf3; }

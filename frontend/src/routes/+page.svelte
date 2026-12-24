@@ -43,9 +43,6 @@
   let pendingApprovals = $state([]);
   let memQuery = $state('');
   let memResults = $state([]);
-  let memContent = $state('');
-  let memType = $state('note');
-  let memSaving = $state(false);
   let mineBusy = $state(false);
   let agentContext = $state(null);
   let activeUserMsg = $state(0);
@@ -1077,19 +1074,6 @@
       memResults = await api('/memories/search?q=' + encodeURIComponent(q));
     } catch (e) { memResults = []; }
   }
-  async function createMemory() {
-    const content = memContent.trim();
-    if (!content || memSaving) return;
-    memSaving = true;
-    try {
-      await api('/memories', { method: 'POST', body: JSON.stringify({ content, memory_type: memType }) });
-      memContent = '';
-      if (!memQuery.trim()) memQuery = content.slice(0, 30);
-      await searchMemories();
-      await loadStats();
-    } catch (e) { alert(e.message); }
-    finally { memSaving = false; }
-  }
 
   async function mineNow() {
     if (mineBusy) return;
@@ -1980,20 +1964,6 @@
                 </SvelteVirtualList>
               {/if}
             </div>
-          </section>
-          <section class="chart-card mem-write-card">
-            <h2>写入记忆</h2>
-            <textarea class="w-full" rows="5" bind:value={memContent} placeholder="写入一条长期记忆…"></textarea>
-            <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">
-              <select bind:value={memType} style="width:140px">
-                <option value="note">note · 备注</option>
-                <option value="fact">fact · 事实</option>
-                <option value="preference">preference · 偏好</option>
-                <option value="task">task · 任务</option>
-              </select>
-              <button class="mem-write-btn" onclick={createMemory} disabled={memSaving}>{memSaving ? '写入中…' : '写入记忆'}</button>
-            </div>
-            <div class="muted" style="font-size:11px;margin-top:8px">写入后如配置了 embedding 服务会自动生成向量；否则仅存文本，检索走全文/模糊。</div>
           </section>
           <section class="chart-card mem-backend-card">
             <h2>记忆后端</h2>
