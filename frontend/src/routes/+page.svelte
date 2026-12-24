@@ -1409,15 +1409,20 @@
 
 {#snippet chatSidebar()}
     <div class="sidebar-head">
-      <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话"><IconPlus class="size-3.5" /> 新建对话</button>
+      <div class="sidebar-title">
+        <b>对话</b>
+        <span class="sidebar-caption">AGENT CHATS</span>
+      </div>
+      <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话"><IconPlus class="size-4" /> 新建对话</button>
       <div class="sidebar-search">
         <IconSearch class="sidebar-search-icon" />
         <Input class="sidebar-search-input" placeholder="搜索对话…" bind:value={convSearch} />
       </div>
     </div>
     <div class="sidebar-scroll">
+      <div class="sidebar-caption-row"><span class="sidebar-caption">AGENTS</span><i class="sidebar-caption-rule"></i></div>
       {#each filteredConversations as g (g.agent.id)}
-        <div class="conv-group" style="--accent: {agentColor(g.agent.id)}">
+        <div class="conv-group">
           <div class="conv-agent" role="button" tabindex="0" aria-expanded={!collapsedAgents[g.agent.id]} onclick={() => toggleAgentCollapse(g.agent.id)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAgentCollapse(g.agent.id); } }} title="点击展开/收起对话">
             <span class="conv-chevron">{#if collapsedAgents[g.agent.id]}<IconChevronRight class="size-3" />{:else}<IconChevronDown class="size-3" />{/if}</span>
             <span class="agent-icon sm kind-{g.agent.kind}">{agentIcon(g.agent.kind)}</span>
@@ -1426,17 +1431,17 @@
               <span class="muted">{kindLabel(g.agent.kind)}{#if g.agent.host} · <IconDeviceDesktop class="host-icon" /> {g.agent.host}{/if}</span>
             </div>
             <span class="status-dot" class:working={g.agent.status === 'working'} class:blocked={g.agent.status === 'blocked'} class:error={g.agent.status === 'error'} title={statusLabel(g.agent)}></span>
-            <button class="ghost mini" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title={'给 ' + g.agent.id + ' 新建对话'}><IconPlus class="size-3.5" /></button>
+            <button class="ghost mini conv-add" onclick={(e) => { e.stopPropagation(); newSessionFor(g.agent.id); }} title={'给 ' + g.agent.id + ' 新建对话'}><IconPlus class="size-3.5" /></button>
           </div>
           {#if !collapsedAgents[g.agent.id]}
             <div class="conv-list">
               {#if !convSearch.trim() && chatAgent === g.agent.id && !hiddenNew[g.agent.id] && !sessions.some((s) => s.session_id === sessionId)}
                 <div class="conv-row active">
+                  <span class="conv-dot active" title="当前新对话"></span>
                   <button class="conv-open" onclick={() => {}}>
                     <span class="conv-title">新对话</span>
                     <span class="conv-meta"><span class="muted">待开始</span></span>
                   </button>
-                  <span class="conv-dot active" title="当前新对话"></span>
                   <button class="conv-del" onclick={(e) => { e.stopPropagation(); dismissNewConversation(g.agent.id); }} title="删除新对话"><IconX class="size-3.5" /></button>
                 </div>
               {/if}
@@ -1449,11 +1454,11 @@
                       <Button type="button" variant="ghost" size="xs" class="h-6 px-2 text-[11px]" onclick={cancelRename}>取消</Button>
                     </form>
                   {:else}
+                    <span class="conv-dot" class:active={s.session_id === sessionId} title={s.session_id === sessionId ? '当前对话' : '对话'}></span>
                     <button class="conv-open" onclick={() => openConversation(s)} title={sessionTitle(s)}>
                       <span class="conv-title">{sessionTitle(s)}</span>
                       <span class="conv-meta"><span class="pill mini-pill">{s.task_count}</span><span class="muted">{fmtTime(s.last_activity)}</span></span>
                     </button>
-                    <span class="conv-dot" class:active={s.session_id === sessionId} title={s.session_id === sessionId ? '当前对话' : '对话'}></span>
                     <DropdownMenu.Root>
                       <DropdownMenu.Trigger>
                         {#snippet child({ props })}
