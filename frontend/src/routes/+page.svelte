@@ -1634,20 +1634,18 @@
           {/each}
         </div>
       {/if}
-      <form
-        class="chat-composer relative flex flex-col rounded-xl border bg-transparent transition-colors focus-within:border-gray-400 dark:border-gray-700 dark:focus-within:border-gray-500"
-        onsubmit={(e) => { e.preventDefault(); if (!chatActive) sendChat(); }}
+      <div
+        class="chat-composer relative flex items-center rounded-xl border bg-transparent transition-colors focus-within:border-gray-400 dark:border-gray-700 dark:focus-within:border-gray-500"
       >
-          <div class="flex w-full items-center">
-            <textarea
-              class="chat-input relative max-h-[8lh] w-full resize-none overflow-x-hidden overflow-y-auto rounded-none border-0 bg-transparent px-3 py-2.5 pr-12 text-smd leading-[22px] text-gray-900 outline-hidden placeholder:text-gray-400 focus:ring-0 focus-visible:ring-0 dark:text-gray-100"
-              rows="1"
-              bind:this={chatInputEl}
-              bind:value={chatInput}
-              oninput={grow}
-              onkeydown={onChatKeydown}
-              placeholder={'发送给 ' + chatAgent + '：输入消息…'}
-            ></textarea>
+        <textarea
+          class="chat-input relative max-h-[8lh] w-full resize-none overflow-x-hidden overflow-y-auto rounded-none border-0 bg-transparent px-3 py-2.5 pr-12 text-smd leading-[22px] text-gray-900 outline-hidden placeholder:text-gray-400 focus:ring-0 focus-visible:ring-0 dark:text-gray-100"
+          rows="1"
+          bind:this={chatInputEl}
+          bind:value={chatInput}
+          oninput={grow}
+          onkeydown={onChatKeydown}
+          placeholder={'发送给 ' + chatAgent + '：输入消息…'}
+        ></textarea>
             {#if chatActive}
               <button
                 type="button"
@@ -1665,7 +1663,8 @@
               </button>
             {:else}
               <button
-                type="submit"
+                type="button"
+                onclick={() => { if (!chatActive) sendChat(); }}
                 class="chat-send-btn btn absolute bottom-2 right-2 size-8 self-end rounded-full p-0 transition-none focus:ring-0 focus-visible:ring-0 sm:size-7"
                 disabled={sending || !chatInput.trim()}
                 title={sending ? '发送中…' : '发送'}
@@ -1678,8 +1677,7 @@
                 {/if}
               </button>
             {/if}
-          </div>
-        </form>
+      </div>
         <div class="hint session-row">
           <span class="hint-tail">Enter 发送, Shift+Enter 换行 · 发送给 <b>{chatAgent}</b></span>
         </div>
