@@ -1652,7 +1652,7 @@
             {#if chatActive}
               <button
                 type="button"
-                class="btn absolute bottom-2 right-2 size-8 self-end rounded-full border border-gray-200 bg-white p-0 text-black shadow-sm transition-none focus:ring-0 focus-visible:ring-0 sm:size-7 dark:border-transparent dark:bg-white dark:text-black"
+                class="chat-stop-btn btn absolute bottom-2 right-2 size-8 self-end rounded-full p-0 transition-none focus:ring-0 focus-visible:ring-0 sm:size-7"
                 onclick={stopChatTask}
                 disabled={stopping}
                 title={stopping ? '停止中…' : '停止当前任务'}
@@ -1667,7 +1667,7 @@
             {:else}
               <button
                 type="submit"
-                class="btn absolute bottom-2 right-2 size-8 self-end rounded-full border p-0 shadow transition-none focus:ring-0 focus-visible:ring-0 sm:size-7 {chatInput.trim() && !sending ? 'border-transparent bg-black! text-white! dark:bg-white! dark:text-black!' : 'border-gray-200 bg-white text-black shadow-sm dark:border-transparent dark:bg-gray-600 dark:text-white'}"
+                class="chat-send-btn btn absolute bottom-2 right-2 size-8 self-end rounded-full p-0 transition-none focus:ring-0 focus-visible:ring-0 sm:size-7"
                 disabled={sending || !chatInput.trim()}
                 title={sending ? '发送中…' : '发送'}
                 aria-label="发送消息"
