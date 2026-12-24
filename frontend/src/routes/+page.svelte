@@ -93,6 +93,14 @@
   let mineBusy = $state(false);
   let agentContext = $state(null);
   let activeUserMsg = $state(0);
+  let railVisible = $state(false);
+  let railHideTimer = null;
+
+  function revealRail() {
+    railVisible = true;
+    if (railHideTimer) clearTimeout(railHideTimer);
+    railHideTimer = setTimeout(() => { railVisible = false; railHideTimer = null; }, 900);
+  }
   let chatScrollMap = {};
   let stats = $state(null);
   let artifacts = $state([]);
@@ -1343,6 +1351,7 @@
     document.addEventListener('scroll', (e) => {
       const t = e.target;
       if (!(t && t.classList && t.classList.contains('chat-viewport'))) return;
+      revealRail();
       updateActiveFromDom();
       const now = Date.now();
       if (now - lastEstAt > 800) { lastEstAt = now; refreshVcEst(); }
@@ -1388,6 +1397,7 @@
     if (tickTimer) clearInterval(tickTimer);
     if (pluginTimer) clearInterval(pluginTimer);
     cancelScrollAnim();
+    if (railHideTimer) clearTimeout(railHideTimer);
   });
 </script>
 
@@ -1521,7 +1531,7 @@
         {/if}
         <span class="muted chat-head-session">会话 {sessionId ? sessionId.slice(0, 8) : '…'}</span>
       </div>
-      <div class="messages">
+      <div class="messages" onwheel={revealRail}>
         {#if chatTasks.length === 0}
           <div class="empty chat-empty">当前分派给 <b>{chatAgent}</b>。从左侧选择 Agent 的已有对话，或用「新建对话」开始；发送第一条消息后对话会出现在左侧对应 Agent 下。</div>
         {:else}
@@ -1633,7 +1643,7 @@
         </button>
       {/if}
       {#if chatTasks.length > 0}
-        <div class="msg-rail" title="每个灰点代表一次提问，点击跳转">
+        <div class="msg-rail" class:visible={railVisible} title="每个灰点代表一次提问，点击跳转">
           {#each chatTasks as t, i (t.id)}
             <button type="button" class={`rail-dot ${i === activeUserMsg ? 'active' : ''}`} onclick={() => scrollToUserMsg(i)} title={t.prompt.slice(0, 40)} aria-label={`第 ${i + 1} 次提问`}></button>
           {/each}
