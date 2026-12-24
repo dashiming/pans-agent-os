@@ -644,8 +644,9 @@
     const el = document.querySelector('.chat-viewport');
     if (!el) return;
     const saved = chatScrollMap[sessionId];
-    // 恢复窗口内隐藏视口 + 冻结 scroll-spy：首帧估算高度落点是错的，
-    // 等测量完成二次校正后再淡入，避免用户看到点位跳变
+    // 恢复窗口内冻结 scroll-spy：首帧估算高度落点是错的，等测量完成二次校正。
+    // 期间保持视口可见（早期版本用 opacity:0 隐藏，但会露出近黑页面底色，造成
+    // 切页/切模型时约 1 秒的黑色过渡）；点位不跳变由 updateActiveFromDom 的冻结保证。
     vcRestoring = true;
     const apply = () => {
       const max = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -1179,7 +1180,7 @@
 </header>
 
 {#if tab === 'chat'}
-  <div class="chat-shell" style:opacity={vcRestoring ? '0' : ''}>
+  <div class="chat-shell">
     <aside class="chat-sidebar">
       <div class="sidebar-head">
         <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建对话</button>
