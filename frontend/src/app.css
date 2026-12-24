@@ -267,7 +267,7 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
 .status-dot.working { background: #58a6ff; box-shadow: 0 0 6px #58a6ff; }
 .status-dot.blocked { background: #d29922; }
 .status-dot.error { background: #f85149; }
-.conv-list { display: flex; flex-direction: column; gap: 3px; }
+.conv-list { display: flex; flex-direction: column; gap: 5px; }
 .conv-item { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 7px; padding: 5px 6px; color: #c9d4df; cursor: pointer; }
 .conv-item:hover { background: #111c26; border-color: #1f2e3c; }
 .conv-item.active { background: #132333; border-color: #2b4d6c; color: #e6edf3; }
@@ -287,7 +287,7 @@ button.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
   .chat-sidebar { flex: 0 0 auto; max-height: 200px; }
 }
 
-.conv-agent { cursor: pointer; user-select: none; padding: 4px 4px 6px; border-radius: 7px; background: color-mix(in srgb, var(--accent, #58a6ff) 10%, #0d151d); border: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 24%, #1b2a3a); }
+.conv-agent { cursor: pointer; user-select: none; padding: 4px 4px 6px; margin-bottom: 6px; border-radius: 7px; background: color-mix(in srgb, var(--accent, #58a6ff) 10%, #0d151d); border: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 24%, #1b2a3a); }
 .conv-agent:hover { background: color-mix(in srgb, var(--accent, #58a6ff) 17%, #0d151d); }
 .conv-chevron { flex: 0 0 auto; width: 10px; color: #8b949e; font-size: 10px; text-align: center; }
 .conv-count { color: #8b949e; font-weight: 400; font-size: 10px; }
