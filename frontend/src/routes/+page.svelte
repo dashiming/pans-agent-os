@@ -4,7 +4,6 @@
   import SvelteVirtualChat from '@humanspeak/svelte-virtual-chat';
   import SvelteVirtualList from '@humanspeak/svelte-virtual-list';
   import SvelteMarkdown from '@humanspeak/svelte-markdown';
-  import { motion } from '@humanspeak/svelte-motion';
 
   const SESSION_KEY = 'pans_agent_os_session';
   const AGENT_KEY = 'pans_agent_os_agent';
@@ -34,6 +33,10 @@
   let chatInputEl = $state(null);
   let lastChatSig = '';
   let vcRestoring = $state(false);
+  let chatMounted = $state(false);
+  let chatAtBottom = $state(true);
+  let scrollAnim = null;
+  let pinnedMsg = -1;
 
   // console / dashboard
   let allTasks = $state([]);
@@ -672,6 +675,31 @@
       requestAnimationFrame(() => updateActiveFromDom());
     }, 700);
   }
+  function cancelScrollAnim() {
+    if (scrollAnim) { cancelAnimationFrame(scrollAnim); scrollAnim = null; }
+  }
+  function releasePin() {
+    if (pinnedMsg >= 0) { pinnedMsg = -1; updateActiveFromDom(); }
+  }
+  function tweenScrollTo(el, target, duration = 320) {
+    cancelScrollAnim();
+    const start = el.scrollTop;
+    const max = Math.max(0, el.scrollHeight - el.clientHeight);
+    const end = Math.max(0, Math.min(max, target));
+    const delta = end - start;
+    if (Math.abs(delta) < 2) { el.scrollTop = end; return Promise.resolve(); }
+    const t0 = performance.now();
+    return new Promise((resolve) => {
+      const tick = (now) => {
+        const p = Math.min(1, (now - t0) / duration);
+        const eased = 1 - Math.pow(1 - p, 3);
+        el.scrollTop = start + delta * eased;
+        if (p < 1) scrollAnim = requestAnimationFrame(tick);
+        else { scrollAnim = null; el.scrollTop = end; resolve(); }
+      };
+      scrollAnim = requestAnimationFrame(tick);
+    });
+  }
   function updateActiveFromDom() {
     if (vcRestoring) return;
     const el = document.querySelector('.chat-viewport');
@@ -679,6 +707,8 @@
     if (!el || n === 0) return;
     // 不依赖库的 isAtBottom（程序化跳转后它不释放），用 DOM 度量判定到底
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    chatAtBottom = atBottom;
+    if (pinnedMsg >= 0) { activeUserMsg = Math.min(n - 1, pinnedMsg); return; }
     if (atBottom) { activeUserMsg = n - 1; return; }
     const line = el.getBoundingClientRect().top + el.clientHeight * 0.42;
     let idx = 0;
@@ -708,20 +738,24 @@
     refreshVcEst();
     updateActiveFromDom();
   }
-  function scrollToUserMsg(i) {
+  async function scrollToUserMsg(i) {
     const el = document.querySelector('.chat-viewport');
     if (!el) return;
     const rectTop = () => el.getBoundingClientRect().top;
-    // 找到目标 item 就精确落位；返回是否成功
+    // 找到目标 item 就精确落位（平滑滚动）；目标未渲染时先按估算位置滚动再迭代校正
     const locate = () => {
       const it = el.querySelector(`.vc-item[data-task-index="${i}"]`);
-      if (!it) return false;
-      const top = it.getBoundingClientRect().top - rectTop() + el.scrollTop - 10;
-      // 注意：不能用 smooth——平滑动画期间虚拟列表重渲染会把滚动拽回原位（实测冻结/回弹）
-      el.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
-      return true;
+      if (!it) return null;
+      return Math.max(0, it.getBoundingClientRect().top - rectTop() + el.scrollTop - 10);
     };
-    // 用已渲染 item 的真实像素跨度估算平均高度（不依赖库的测量缓存）
+    const pos = locate();
+    if (pos !== null) {
+      pinnedMsg = i;
+      activeUserMsg = i;
+      await tweenScrollTo(el, pos, 320);
+      setTimeout(updateActiveFromDom, 60);
+      return;
+    }
     const localAvg = () => {
       const els = [...el.querySelectorAll('.vc-item')];
       if (els.length < 2) return (window.__vcDebug && window.__vcDebug.averageHeight) || 160;
@@ -731,26 +765,43 @@
       const first = els[idx.indexOf(lo)], last = els[idx.indexOf(hi)];
       return Math.max(40, (last.getBoundingClientRect().bottom - first.getBoundingClientRect().top) / (hi - lo));
     };
-    if (locate()) { setTimeout(updateActiveFromDom, 350); return; }
-    // 目标未渲染：先估算一跳，再用渲染窗口的真实高度迭代校正
-    el.scrollTo({ top: Math.max(0, i * localAvg() - el.clientHeight * 0.3), behavior: 'auto' });
+    await tweenScrollTo(el, Math.max(0, i * localAvg() - el.clientHeight * 0.3), 320);
+    pinnedMsg = i;
+    activeUserMsg = i;
     let n = 0;
-    const step = () => {
+    const step = async () => {
       if (n++ > 8) return;
-      if (locate()) { setTimeout(updateActiveFromDom, 350); return; }
+      const p = locate();
+      if (p !== null) {
+        await tweenScrollTo(el, p, 180);
+        setTimeout(updateActiveFromDom, 60);
+        return;
+      }
       const els = [...el.querySelectorAll('.vc-item')];
       if (els.length) {
         const idx = els.map((x) => Number(x.dataset.taskIndex));
         const lo = Math.min(...idx), hi = Math.max(...idx);
         const avg = localAvg();
-        if (i < lo) el.scrollTo({ top: Math.max(0, el.scrollTop - (lo - i) * avg), behavior: 'auto' });
-        else if (i > hi) el.scrollTo({ top: el.scrollTop + (i - hi) * avg, behavior: 'auto' });
+        let target = el.scrollTop;
+        if (i < lo) target = Math.max(0, el.scrollTop - (lo - i) * avg);
+        else if (i > hi) target = el.scrollTop + (i - hi) * avg;
+        await tweenScrollTo(el, target, 220);
       }
-      setTimeout(step, 220);
+      setTimeout(step, 60);
     };
-    setTimeout(step, 220);
+    setTimeout(step, 60);
+  }
+  async function scrollToBottomSmooth() {
+    const el = document.querySelector('.chat-viewport');
+    if (!el) return;
+    pinnedMsg = -1;
+    await tweenScrollTo(el, Math.max(0, el.scrollHeight - el.clientHeight), 300);
+    if (chatViewport?.scrollToBottom) chatViewport.scrollToBottom();
+    activeUserMsg = Math.max(0, chatTasks.length - 1);
+    chatAtBottom = true;
   }
   async function scrollToBottom() {
+    pinnedMsg = -1;
     await tick();
     if (chatViewport?.scrollToBottom) chatViewport.scrollToBottom();
   }
@@ -932,8 +983,10 @@
   }
   function grow(e) {
     const el = e.target;
+    const prev = el.style.height;
     el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 180) + 'px';
+    const next = Math.min(el.scrollHeight, 176) + 'px';
+    if (next !== prev || el.scrollHeight > 176) el.style.height = next;
   }
 
   function setChatAgent(id) {
@@ -1111,8 +1164,8 @@
   }
 
   function switchTab(next) {
-    if (tab === 'chat' && next !== 'chat') saveChatScroll();
-    if (next === 'chat') vcRestoring = true;
+    if (tab === 'chat' && next !== 'chat') { cancelScrollAnim(); saveChatScroll(); }
+    if (next === 'chat') chatMounted = true;
     tab = next;
     try { localStorage.setItem(TAB_KEY, next); } catch { /* ignore */ }
     if (next === 'console' || next === 'dashboard') {
@@ -1124,7 +1177,11 @@
     if (next === 'memory') loadMined();
     if (next === 'dashboard') loadAgentContext();
     if (next === 'plugins') loadPlugins();
-    if (next === 'chat') loadChat().finally(() => restoreChatScroll());
+    if (next === 'chat') {
+      // 显示后立刻校正当前圆点（在首帧绘制前），避免回来时高亮闪一下
+      tick().then(() => updateActiveFromDom());
+      loadChat().finally(() => requestAnimationFrame(() => updateActiveFromDom()));
+    }
   }
 
   onMount(() => {
@@ -1147,6 +1204,10 @@
     if (savedAgent) chatAgent = savedAgent;
     const savedTab = localStorage.getItem(TAB_KEY);
     if (['chat', 'dashboard', 'models', 'plugins', 'memory', 'console'].includes(savedTab)) tab = savedTab;
+    chatMounted = tab === 'chat';
+    // 用户滚轮/触摸接管时立刻停止圆点跳转动画并解除圆点锁定
+    window.addEventListener('wheel', () => { cancelScrollAnim(); releasePin(); }, { capture: true, passive: true });
+    window.addEventListener('touchstart', () => { cancelScrollAnim(); releasePin(); }, { capture: true, passive: true });
     refreshAll();
     pluginTimer = setInterval(() => { if (document.visibilityState === 'visible') loadPlugins(); }, 10000);
     timer = setInterval(() => {
@@ -1154,7 +1215,7 @@
       loadHealth();
       loadAgents();
       loadApprovals();
-      loadChat();
+      if (tab === 'chat') loadChat();
       loadStats();
       loadSessions();
       loadModels();
@@ -1169,7 +1230,11 @@
     }, 1500);
   });
 
-  onDestroy(() => { if (timer) clearInterval(timer); if (pluginTimer) clearInterval(pluginTimer); });
+  onDestroy(() => {
+    if (timer) clearInterval(timer);
+    if (pluginTimer) clearInterval(pluginTimer);
+    cancelScrollAnim();
+  });
 </script>
 
 <svelte:window onpointermove={onWindowPointerMove} onkeydown={onWindowKeydown} />
@@ -1188,8 +1253,8 @@
   </div>
 </header>
 
-{#if tab === 'chat'}
-  <div class="chat-shell">
+{#if chatMounted}
+  <div class="chat-shell" class:chat-hidden={tab !== 'chat'}>
     <aside class="chat-sidebar">
       <div class="sidebar-head">
         <button class="new-chat-btn" onclick={() => newSessionFor()} title="给当前 Agent 新建对话">＋ 新建对话</button>
@@ -1282,13 +1347,13 @@
             {/snippet}
             {#snippet itemBody(t, i)}
               <div class="msg user" id={"user-msg-" + i}>
-                <div class="md-body w-full max-w-none bg-transparent px-5 py-3.5 text-gray-500 dark:text-gray-400" onclick={handleCodeCopy}>{@html renderChatMarkdown(t.prompt)}</div>
+                <div class="md-body ml-auto w-fit max-w-[82%] rounded-2xl rounded-br-md border border-gray-200 bg-gray-50 px-4 py-2.5 text-smd wrap-break-word text-gray-800 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100" onclick={handleCodeCopy}>{@html renderChatMarkdown(t.prompt)}</div>
               </div>
               {#if t.status === 'completed'}
                 <div class="msg assistant">
                   <div>
                     <div class="work-dur">⏱ 工作 {fmtWork(t.created_at, t.finished_at)}</div>
-                    <div class="md-body max-w-none rounded-2xl border border-gray-100 bg-transparent bg-linear-to-br from-gray-50 px-5 py-3.5 text-gray-600 prose-pre:my-2 dark:border-gray-800 dark:from-gray-800/80 dark:text-gray-300" onclick={handleCodeCopy}>{@html renderChatMarkdown(t.result || '(空回复)')}</div>
+                    <div class="md-body min-w-0 max-w-full wrap-break-word rounded-2xl border border-gray-100 bg-transparent bg-linear-to-br from-gray-50 px-5 py-3.5 text-gray-600 prose-pre:my-2 dark:border-gray-800 dark:from-gray-800/80 dark:text-gray-300" onclick={handleCodeCopy}>{@html renderChatMarkdown(t.result || '(空回复)')}</div>
                     <div class="meta">{t.agent_id} · {fmtTime(t.created_at)}</div>
                   </div>
                 </div>
@@ -1314,21 +1379,26 @@
           </SvelteVirtualChat>
         {/if}
       </div>
+      {#if chatTasks.length > 0 && !chatAtBottom}
+        <button type="button" class="scroll-bottom-btn" onclick={scrollToBottomSmooth} title="回到底部" aria-label="回到底部">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="size-4"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+        </button>
+      {/if}
       {#if chatTasks.length > 0}
         <div class="msg-rail" title="每个灰点代表一次提问，点击跳转">
           {#each chatTasks as t, i (t.id)}
-            <motion.button class={`rail-dot ${i === activeUserMsg ? 'active' : ''}`} onclick={() => scrollToUserMsg(i)} title={t.prompt.slice(0, 40)} animate={{ scale: i === activeUserMsg ? 1.3 : 1 }} whileHover={{ scale: 1.25 }} whileTap={{ scale: 0.9 }} transition={{ type: 'spring', stiffness: 600, damping: 24 }}></motion.button>
+            <button type="button" class={`rail-dot ${i === activeUserMsg ? 'active' : ''}`} onclick={() => scrollToUserMsg(i)} title={t.prompt.slice(0, 40)} aria-label={`第 ${i + 1} 次提问`}></button>
           {/each}
         </div>
       {/if}
       <div class="composer-wrap">
         <form
-          class="relative mx-auto flex w-full max-w-[48rem] flex-col rounded-xl border bg-gray-100 dark:border-gray-700 dark:bg-gray-800"
+          class="relative mx-auto flex w-full max-w-[48rem] flex-col rounded-xl border bg-gray-100 transition-colors focus-within:border-gray-400 dark:border-gray-700 dark:bg-gray-800 dark:focus-within:border-gray-500"
           onsubmit={(e) => { e.preventDefault(); if (!chatActive) sendChat(); }}
         >
           <div class="flex w-full items-center">
             <textarea
-              class="chat-input relative max-h-[8lh] w-full resize-none overflow-x-hidden overflow-y-auto rounded-none border-0 bg-transparent px-3 py-2.5 pr-12 text-smd leading-normal text-gray-900 outline-hidden placeholder:text-gray-400 focus:ring-0 focus-visible:ring-0 dark:text-gray-100"
+              class="chat-input relative max-h-[8lh] w-full resize-none overflow-x-hidden overflow-y-auto rounded-none border-0 bg-transparent px-3 py-2.5 pr-12 text-smd leading-[22px] text-gray-900 outline-hidden placeholder:text-gray-400 focus:ring-0 focus-visible:ring-0 dark:text-gray-100"
               rows="1"
               bind:this={chatInputEl}
               bind:value={chatInput}
@@ -1339,7 +1409,7 @@
             {#if chatActive}
               <button
                 type="button"
-                class="btn absolute bottom-2 right-2 size-8 self-end rounded-full border border-gray-200 bg-white p-0 text-black shadow-sm transition-none sm:size-7 dark:border-transparent dark:bg-gray-600 dark:text-white"
+                class="btn absolute bottom-2 right-2 size-8 self-end rounded-full border border-gray-200 bg-white p-0 text-black shadow-sm transition-none focus:ring-0 focus-visible:ring-0 sm:size-7 dark:border-transparent dark:bg-white dark:text-black"
                 onclick={stopChatTask}
                 disabled={stopping}
                 title={stopping ? '停止中…' : '停止当前任务'}
@@ -1354,7 +1424,7 @@
             {:else}
               <button
                 type="submit"
-                class="btn absolute bottom-2 right-2 size-8 self-end rounded-full border p-0 shadow transition-none sm:size-7 {chatInput.trim() && !sending ? 'border-transparent bg-black! text-white! dark:bg-white! dark:text-black!' : 'border-gray-200 bg-white text-black dark:border-transparent dark:bg-gray-600 dark:text-white'}"
+                class="btn absolute bottom-2 right-2 size-8 self-end rounded-full border p-0 shadow transition-none focus:ring-0 focus-visible:ring-0 sm:size-7 {chatInput.trim() && !sending ? 'border-transparent bg-black! text-white! dark:bg-white! dark:text-black!' : 'border-gray-200 bg-white text-black shadow-sm dark:border-transparent dark:bg-gray-600 dark:text-white'}"
                 disabled={sending || !chatInput.trim()}
                 title={sending ? '发送中…' : '发送'}
                 aria-label="发送消息"
@@ -1374,7 +1444,8 @@
       </div>
     </div>
   </div>
-{:else if tab === 'dashboard'}
+{/if}
+{#if tab === 'dashboard'}
   <div class="console-view">
     <div class="dash">
       <section>
@@ -2079,7 +2150,7 @@
       </section>
     </div>
   </div>
-{:else}
+{:else if tab === 'console'}
   <div class="console-view">
     <section class="map-card">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
