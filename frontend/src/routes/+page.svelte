@@ -1635,7 +1635,7 @@
         </div>
       {/if}
       <form
-        class="chat-composer relative flex flex-col rounded-xl border bg-transparent transition-colors focus-within:border-gray-400 dark:border-gray-700 dark:focus-within:border-gray-500"
+        class="chat-composer relative flex flex-col"
         onsubmit={(e) => { e.preventDefault(); if (!chatActive) sendChat(); }}
       >
           <div class="flex w-full items-center">
