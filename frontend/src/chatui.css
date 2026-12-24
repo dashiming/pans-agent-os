@@ -28,6 +28,21 @@
   --border: #1c2733;
   --input: #243244;
   --ring: #58a6ff;
+  --chart-1: #4f46e5;
+  --chart-2: #10b981;
+  --chart-3: #f59e0b;
+  --chart-4: #a855f7;
+  --chart-5: #f43f5e;
+  --chart-6: #0ea5e9;
+  --chart-7: #14b8a6;
+  --chart-8: #f97316;
+  --chart-success: #10b981;
+  --chart-warning: #f59e0b;
+  --chart-danger: #f43f5e;
+  --chart-info: #0ea5e9;
+  --chart-grid: #1c2733;
+  --chart-axis: #8fa1b3;
+  --chart-surface: #16212c;
 }
 
 @theme inline {
@@ -49,6 +64,18 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+  --color-chart-7: var(--chart-7);
+  --color-chart-8: var(--chart-8);
+  --color-chart-success: var(--chart-success);
+  --color-chart-warning: var(--chart-warning);
+  --color-chart-danger: var(--chart-danger);
+  --color-chart-info: var(--chart-info);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);

@@ -16,6 +16,7 @@
   import Gauge from '$lib/components/charts/Gauge.svelte';
   import Spark from '$lib/components/charts/Spark.svelte';
   import AgentMapChart from '$lib/components/charts/AgentMapChart.svelte';
+  import { chartPalette, chartStatusColors, cssToken } from '$lib/chartTheme.js';
   import {
     IconSearch,
     IconMenu2,
@@ -126,10 +127,10 @@
   let herdr = $derived(herdrEntry?.plugin || null);
   let magpie = $derived(magpieEntry?.plugin || null);
   let herdrOk = $derived(!!herdr?.core_version && !herdr?.update_available);
-  let herdrColor = $derived(!herdr?.core_installed ? '#f85149' : herdr?.update_available ? '#d29922' : '#3fb950');
+  let herdrColor = $derived(!herdr?.core_installed ? chartStatusColors().danger : herdr?.update_available ? chartStatusColors().warning : chartStatusColors().success);
   let herdrRingPct = $derived(herdrOk ? 100 : herdr?.core_installed ? 72 : 22);
   let magpieOk = $derived(!!magpie?.online && !magpie?.update_available);
-  let magpieColor = $derived(!magpie?.online ? '#f85149' : magpie?.update_available ? '#d29922' : '#3fb950');
+  let magpieColor = $derived(!magpie?.online ? chartStatusColors().danger : magpie?.update_available ? chartStatusColors().warning : chartStatusColors().success);
   let magpieRingPct = $derived(magpieOk ? 100 : magpie?.online ? 72 : 22);
   const APPROVAL_C = 2 * Math.PI * 38;
   let positions = $state({});
@@ -183,7 +184,7 @@
       .map((g) => ({ ...g, items: g.items.filter((s) => sessionTitle(s).toLowerCase().includes(q) || (s.last_agent || '').toLowerCase().includes(q)) }))
       .filter((g) => g.items.length > 0);
   })());
-  const CHART_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#f85149', '#a371f7', '#39c5cf', '#f0883e', '#db61a2'];
+  const CHART_COLORS = chartPalette();
   function donutSegments(items) {
     const list = (items || []).filter((i) => Number(i.value) > 0);
     const total = list.reduce((s, i) => s + Number(i.value || 0), 0);
@@ -204,7 +205,7 @@
     if (v >= 1024 ** 2) return (v / 1024 ** 2).toFixed(0) + ' MB';
     return v + ' B';
   }
-  function memColor(pct) { return pct >= 85 ? '#f85149' : pct >= 65 ? '#d29922' : '#3fb950'; }
+  function memColor(pct) { const s = chartStatusColors(); return pct >= 85 ? s.danger : pct >= 65 ? s.warning : s.success; }
   function sparkPaths(host) {
     const pts = host.history || [];
     const w = 320, h = 92, pad = 4;
@@ -230,11 +231,12 @@
   let agentDonut = $derived(donutSegments(Object.entries(agentStatusMap).map(([label, value]) => ({ label, value }))));
   let metricBars = $derived((() => {
     const s = stats || {};
+    const st = chartStatusColors();
     return [
-      { label: '待审批', value: Number(s.pending_approvals || 0), color: '#d29922' },
-      { label: '工具调用', value: Number(s.tool_calls || 0), color: '#39c5cf' },
-      { label: '产物', value: Number(s.artifacts || 0), color: '#58a6ff' },
-      { label: 'Agent 连线', value: Number(s.agent_links || 0), color: '#3fb950' },
+      { label: '待审批', value: Number(s.pending_approvals || 0), color: st.warning },
+      { label: '工具调用', value: Number(s.tool_calls || 0), color: CHART_COLORS[5] },
+      { label: '产物', value: Number(s.artifacts || 0), color: CHART_COLORS[0] },
+      { label: 'Agent 连线', value: Number(s.agent_links || 0), color: CHART_COLORS[1] },
     ];
   })());
   let metricMax = $derived(Math.max(1, ...metricBars.map((b) => b.value)));
@@ -294,14 +296,15 @@
   })));
   let magpieUsageBars = $derived((() => {
     const u = magpie?.usage || {};
+    const st = chartStatusColors();
     return [
-      { label: '调用(30天)', value: Number(u.calls || 0), color: '#58a6ff' },
-      { label: '错误', value: Number(u.errors || 0), color: '#f85149' },
-      { label: '取消', value: Number(u.canceled || 0), color: '#d29922' },
-      { label: '重试', value: Number(u.retried || 0), color: '#a371f7' },
-      { label: '输入 tokens', value: Number(u.input || 0), color: '#39c5cf' },
-      { label: '输出 tokens', value: Number(u.output || 0), color: '#3fb950' },
-      { label: '推理 tokens', value: Number(u.reasoning || 0), color: '#f778ba' },
+      { label: '调用(30天)', value: Number(u.calls || 0), color: st.info },
+      { label: '错误', value: Number(u.errors || 0), color: st.danger },
+      { label: '取消', value: Number(u.canceled || 0), color: st.warning },
+      { label: '重试', value: Number(u.retried || 0), color: CHART_COLORS[3] },
+      { label: '输入 tokens', value: Number(u.input || 0), color: CHART_COLORS[5] },
+      { label: '输出 tokens', value: Number(u.output || 0), color: CHART_COLORS[1] },
+      { label: '推理 tokens', value: Number(u.reasoning || 0), color: CHART_COLORS[7] },
     ].sort((a, b) => b.value - a.value);
   })());
   let magpieUsageMax = $derived(Math.max(1, ...magpieUsageBars.map((b) => b.value)));
@@ -309,11 +312,14 @@
     key: m.id || String(i), label: m.display_name || m.id, value: Number(m.context_length || m.context_window || 0), color: CHART_COLORS[i % CHART_COLORS.length],
   })).filter((b) => b.value > 0).sort((a, b) => b.value - a.value).slice(0, 6));
   let magpieModelMax = $derived(Math.max(1, ...magpieModelBars.map((b) => b.value)));
-  let healthRings = $derived([
-    { label: '内核', ok: health.status === 'ok', color: CHART_COLORS[0] },
-    { label: 'PostgreSQL', ok: !!health.db, color: CHART_COLORS[1] },
-    { label: 'Hermes', ok: !!health.hermes_configured, color: CHART_COLORS[4] },
-  ]);
+  let healthRings = $derived((() => {
+    const st = chartStatusColors();
+    return [
+      { label: '内核', ok: health.status === 'ok', okColor: st.success, badColor: st.danger },
+      { label: 'PostgreSQL', ok: !!health.db, okColor: st.success, badColor: st.danger },
+      { label: 'Hermes', ok: !!health.hermes_configured, okColor: st.success, badColor: st.danger },
+    ];
+  })());
   let activeCalls = $derived((modelsEndpoints || []).flatMap((ep) =>
     (ep.active_calls || []).map((c) => ({ ...c, ep }))
   ));
@@ -468,10 +474,9 @@
     return ({ echo: 'E', native: 'E', hermes: 'H', pi: 'π', herdr: '◉', session: '◉' })[kind] || 'AI';
   }
   function agentColor(id) {
-    const palette = ['#58a6ff', '#3fb950', '#d29922', '#a371f7', '#f778ba', '#39c5cf'];
     let h = 0;
     for (const ch of String(id || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    return palette[h % palette.length];
+    return CHART_COLORS[h % CHART_COLORS.length];
   }
   function kindLabel(kind) {
     return ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: 'Herdr（终端 Agent）', herdr: 'Herdr（终端 Agent）' })[kind] || kind;
@@ -1719,7 +1724,7 @@
                     {#if host.swap_total_bytes > 0}
                       <div class="row" style="margin-top:4px;font-size:10px;gap:6px">
                         <span class="muted">Swap</span>
-                        <div class="hbar-track" style="flex:1"><div class="hbar-fill" style="width:{Math.min(100, host.swap_total_bytes ? host.swap_used_bytes / host.swap_total_bytes * 100 : 0)}%;background:#a371f7"></div></div>
+                        <div class="hbar-track" style="flex:1"><div class="hbar-fill" style="width:{Math.min(100, host.swap_total_bytes ? host.swap_used_bytes / host.swap_total_bytes * 100 : 0)}%;background:{CHART_COLORS[3]}"></div></div>
                         <span class="muted">{fmtBytes(host.swap_used_bytes)} / {fmtBytes(host.swap_total_bytes)}</span>
                       </div>
                     {/if}
@@ -1729,7 +1734,7 @@
                 <div class="mem-offline">
                   <svg viewBox="0 0 100 100" width="90" height="90">
                     <circle cx="50" cy="50" r="40" fill="none" stroke="#2a1215" stroke-width="9" />
-                    <text x="50" y="56" text-anchor="middle" fill="#f85149" font-size="22">!</text>
+                    <text x="50" y="56" text-anchor="middle" fill={chartStatusColors().danger} font-size="22">!</text>
                   </svg>
                   <div class="muted" style="font-size:11px">离线：{host.error || '无法采样'}</div>
                 </div>
@@ -1769,9 +1774,9 @@
           <div class="agent-dots">
             {#each agents as a (a.id)}
               <button class="agent-dot" onclick={() => dispatchTo(a)} title={a.name + ' · ' + kindLabel(a.kind) + ' · ' + statusLabel(a)}>
-                <span class="agent-dot-ring" style="border-color:{a.status === 'working' ? '#58a6ff' : a.status === 'blocked' ? '#d29922' : a.status === 'error' ? '#f85149' : '#3fb950'}">{agentIcon(a.kind)}</span>
+                <span class="agent-dot-ring" style="border-color:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}">{agentIcon(a.kind)}</span>
                 <span class="agent-dot-name">{a.id}</span>
-                <span class="agent-dot-bar"><span style="width:{a.status === 'working' ? 100 : a.status === 'blocked' ? 65 : a.status === 'error' ? 100 : 25}%;background:{a.status === 'working' ? '#58a6ff' : a.status === 'blocked' ? '#d29922' : a.status === 'error' ? '#f85149' : '#3fb950'}"></span></span>
+                <span class="agent-dot-bar"><span style="width:{a.status === 'working' ? 100 : a.status === 'blocked' ? 65 : a.status === 'error' ? 100 : 25}%;background:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}"></span></span>
               </button>
             {/each}
           </div>
@@ -1798,10 +1803,10 @@
                   {/each}
                 </div>
               {/if}
-              <Bars bars={agentContext.agents.map((a, i) => ({ label: a.name, value: Number(a.usage_pct) || 0, sub: a.model || '默认模型', color: a.status === 'critical' ? '#f85149' : a.status === 'warn' ? '#d29922' : CHART_COLORS[i % CHART_COLORS.length] }))} max={100} format={(v) => Math.round(v) + '%'} />
+              <Bars bars={agentContext.agents.map((a, i) => ({ label: a.name, value: Number(a.usage_pct) || 0, sub: a.model || '默认模型', color: a.status === 'critical' ? chartStatusColors().danger : a.status === 'warn' ? chartStatusColors().warning : CHART_COLORS[i % CHART_COLORS.length] }))} max={100} format={(v) => Math.round(v) + '%'} />
               <div class="chart-legend" style="margin-top:8px">
                 {#each agentContext.agents as a (a.agent_id)}
-                  <div class="legend-row"><span class="legend-dot" style="background:{a.status === 'critical' ? '#f85149' : a.status === 'warn' ? '#d29922' : '#3fb950'}"></span><span class="legend-label" title={a.model || '默认模型'}>{a.name}</span><span class="legend-val">{fmtCtx(a.used_tokens)} / {fmtCtx(a.context_limit)} · {a.messages} 条 · 约剩 {a.turns_left} 轮</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{a.status === 'critical' ? chartStatusColors().danger : a.status === 'warn' ? chartStatusColors().warning : chartStatusColors().success}"></span><span class="legend-label" title={a.model || '默认模型'}>{a.name}</span><span class="legend-val">{fmtCtx(a.used_tokens)} / {fmtCtx(a.context_limit)} · {a.messages} 条 · 约剩 {a.turns_left} 轮</span></div>
                 {/each}
               </div>
             {/if}
@@ -1811,13 +1816,13 @@
           <div class="chart-row">
             <Donut segments={modelDonut} total={modelSummary.models} label="模型" />
             <div class="chart-legend">
-              <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">端点数</span><span class="legend-val">{modelSummary.endpoints}</span></div>
-              <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">在线</span><span class="legend-val">{modelSummary.online}</span></div>
-              <div class="legend-row"><span class="legend-dot" style="background:#f85149"></span><span class="legend-label">正在调用</span><span class="legend-val">{modelSummary.active}</span></div>
+              <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[0]}"></span><span class="legend-label">端点数</span><span class="legend-val">{modelSummary.endpoints}</span></div>
+              <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[1]}"></span><span class="legend-label">在线</span><span class="legend-val">{modelSummary.online}</span></div>
+              <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[4]}"></span><span class="legend-label">正在调用</span><span class="legend-val">{modelSummary.active}</span></div>
             </div>
           </div>
           <div style="margin-top:8px">
-            <Bars bars={[{label:'端点',v:modelSummary.endpoints,c:'#58a6ff'},{label:'在线',v:modelSummary.online,c:'#3fb950'},{label:'模型',v:modelSummary.models,c:'#a371f7'},{label:'调用中',v:modelSummary.active,c:'#d29922'}].map((m) => ({ label: m.label, value: m.v, color: m.c }))} max={Math.max(1, modelSummary.endpoints + modelSummary.models)} />
+            <Bars bars={[{label:'端点',v:modelSummary.endpoints,c:CHART_COLORS[0]},{label:'在线',v:modelSummary.online,c:CHART_COLORS[1]},{label:'模型',v:modelSummary.models,c:CHART_COLORS[3]},{label:'调用中',v:modelSummary.active,c:CHART_COLORS[2]}].map((m) => ({ label: m.label, value: m.v, color: m.c }))} max={Math.max(1, modelSummary.endpoints + modelSummary.models)} />
           </div>
         </section>
 
@@ -1829,10 +1834,10 @@
           {#if magpie?.online}
             <div class="chart-row">
               <div class="chart-legend" style="min-width:180px">
-                <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">网关</span><span class="legend-val" title={magpie?.url}>{magpie?.url}</span></div>
-                <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">模型</span><span class="legend-val">{magpie?.model_count || 0}</span></div>
-                <div class="legend-row"><span class="legend-dot" style="background:#a371f7"></span><span class="legend-label">30天调用</span><span class="legend-val">{magpie?.usage?.calls || 0}</span></div>
-                <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">成本</span><span class="legend-val">${Number(magpie?.usage?.cost || 0).toFixed(2)}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[0]}"></span><span class="legend-label">网关</span><span class="legend-val" title={magpie?.url}>{magpie?.url}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[1]}"></span><span class="legend-label">模型</span><span class="legend-val">{magpie?.model_count || 0}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[3]}"></span><span class="legend-label">30天调用</span><span class="legend-val">{magpie?.usage?.calls || 0}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[2]}"></span><span class="legend-label">成本</span><span class="legend-val">${Number(magpie?.usage?.cost || 0).toFixed(2)}</span></div>
               </div>
               <div class="bars" style="flex:1;min-width:240px">
                 <Bars bars={magpieUsageBars} max={magpieUsageMax} />
@@ -1864,15 +1869,15 @@
           <div class="health-rings">
             {#each healthRings as r (r.label)}
               <div class="health-ring-card">
-                <Gauge percent={r.ok ? 100 : 18} color={r.ok ? '#3fb950' : '#f85149'} size={86} textColor={r.ok ? '#3fb950' : '#f85149'}>
+                <Gauge percent={r.ok ? 100 : 18} color={r.ok ? r.okColor : r.badColor} size={86} textColor={r.ok ? r.okColor : r.badColor}>
                   {#if r.ok}<IconCheck size={28} stroke={2.2} />{:else}<IconX size={28} stroke={2.2} />{/if}
                 </Gauge>
                 <span class="muted" style="font-size:11px">{r.label}</span>
-                <b style="font-size:11px;color:{r.ok ? '#3fb950' : '#f85149'}">{r.ok ? '正常' : '异常'}</b>
+                <b style="font-size:11px;color:{r.ok ? r.okColor : r.badColor}">{r.ok ? '正常' : '异常'}</b>
               </div>
             {/each}
             <div class="health-ring-card">
-              <Gauge percent={pendingApprovals.length / Math.max(1, pendingApprovals.length + 1) * 100} color="#d29922" size={86} text={pendingApprovals.length} />
+              <Gauge percent={pendingApprovals.length / Math.max(1, pendingApprovals.length + 1) * 100} color={chartStatusColors().warning} size={86} text={pendingApprovals.length} />
               <span class="muted" style="font-size:11px">待审批</span>
               <b style="font-size:11px">{pendingApprovals.length ? '需处理' : '无'}</b>
             </div>
@@ -1898,10 +1903,10 @@
             <div class="chart-row">
               <Donut segments={modelStatusDonut} total={modelSummary.endpoints} label="端点" />
               <div class="chart-legend">
-                <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">在线</span><span class="legend-val">{modelSummary.online}</span></div>
-                <div class="legend-row"><span class="legend-dot" style="background:#f85149"></span><span class="legend-label">离线</span><span class="legend-val">{Math.max(0, modelSummary.endpoints - modelSummary.online)}</span></div>
-                <div class="legend-row"><span class="legend-dot" style="background:#a371f7"></span><span class="legend-label">现存模型</span><span class="legend-val">{modelSummary.models}</span></div>
-                <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">正在调用</span><span class="legend-val">{modelSummary.active}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[0]}"></span><span class="legend-label">在线</span><span class="legend-val">{modelSummary.online}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[4]}"></span><span class="legend-label">离线</span><span class="legend-val">{Math.max(0, modelSummary.endpoints - modelSummary.online)}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[3]}"></span><span class="legend-label">现存模型</span><span class="legend-val">{modelSummary.models}</span></div>
+                <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[2]}"></span><span class="legend-label">正在调用</span><span class="legend-val">{modelSummary.active}</span></div>
               </div>
             </div>
           </section>
@@ -2048,7 +2053,7 @@
                   </div>
                 </div>
                 <div class="row" style="gap:10px;align-items:center">
-                  <Gauge percent={totalActive > 0 ? 100 : 30} color={totalActive > 0 ? '#58a6ff' : '#3fb950'} size={86} text={totalActive} sub="正在调用" />
+                  <Gauge percent={totalActive > 0 ? 100 : 30} color={totalActive > 0 ? chartStatusColors().info : chartStatusColors().success} size={86} text={totalActive} sub="正在调用" />
                   <div style="flex:1;min-width:150px">
                     <div class="muted" style="font-size:11px;word-break:break-all">{ep.base_url}</div>
                     <div class="muted" style="font-size:11px;margin-top:3px">内核任务 {ep.active_tasks || 0} · 服务端活跃 {ep.active_requests || 0}</div>
@@ -2067,7 +2072,7 @@
                         {#each assignedForModel(ep, m.id) as ag (ag.id)}
                           <span class="pill">{ag.id}{#if ag.status === 'working'}<IconBolt size={11} style="vertical-align:-1px" />{/if}</span>
                         {/each}
-                        <div class="hbar-track" style="flex:1;min-width:52px"><div class="hbar-fill" style="width:{Math.min(100, m.context_length ? m.context_length / Math.max(1, modelCtxMax) * 100 : 0)}%;background:#58a6ff"></div></div>
+                        <div class="hbar-track" style="flex:1;min-width:52px"><div class="hbar-fill" style="width:{Math.min(100, m.context_length ? m.context_length / Math.max(1, modelCtxMax) * 100 : 0)}%;background:{CHART_COLORS[0]}"></div></div>
                       </div>
                     {/each}
                   </div>
@@ -2102,9 +2107,9 @@
               <Gauge percent={herdrRingPct} color={herdrColor} size={92} text={herdr?.core_version || 'N/A'} sub="核心版本" />
               <div style="flex:1;min-width:220px">
                 <div class="chart-legend">
-                  <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">类型</span><span class="legend-val">{herdrEntry?.manifest?.kind || 'terminal-agent-core'}</span></div>
-                  <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">上游</span><span class="legend-val">{herdrEntry?.manifest?.upstream || 'herdrdev/herdr'}</span></div>
-                  <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">最新版本</span><span class="legend-val">{herdr?.latest_version || '—'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[0]}"></span><span class="legend-label">类型</span><span class="legend-val">{herdrEntry?.manifest?.kind || 'terminal-agent-core'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[1]}"></span><span class="legend-label">上游</span><span class="legend-val">{herdrEntry?.manifest?.upstream || 'herdrdev/herdr'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[2]}"></span><span class="legend-label">最新版本</span><span class="legend-val">{herdr?.latest_version || '—'}</span></div>
                   <div class="legend-row"><span class="legend-dot" style="background:{herdrColor}"></span><span class="legend-label">状态</span><span class="legend-val">{herdr?.update_available ? '可更新' : herdr?.core_installed ? '正常' : '未安装'}</span></div>
                 </div>
                 <div class="muted" style="font-size:11px;margin-top:6px;word-break:break-all">核心路径：{herdr?.core_bin || '—'}{#if herdr?.checked_at} · 检查于 {fmtClock(Date.parse(herdr.checked_at))}{/if}</div>
@@ -2127,9 +2132,9 @@
               <Gauge percent={magpieRingPct} color={magpieColor} size={92} text={magpie?.cli_version || 'N/A'} sub="CLI 版本" />
               <div style="flex:1;min-width:220px">
                 <div class="chart-legend">
-                  <div class="legend-row"><span class="legend-dot" style="background:#58a6ff"></span><span class="legend-label">网关</span><span class="legend-val" title={magpie?.url}>{magpie?.url || '—'}</span></div>
-                  <div class="legend-row"><span class="legend-dot" style="background:#3fb950"></span><span class="legend-label">模型数</span><span class="legend-val">{magpie?.model_count || 0}</span></div>
-                  <div class="legend-row"><span class="legend-dot" style="background:#d29922"></span><span class="legend-label">最新版本</span><span class="legend-val">{magpie?.latest_version || '—'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[0]}"></span><span class="legend-label">网关</span><span class="legend-val" title={magpie?.url}>{magpie?.url || '—'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[1]}"></span><span class="legend-label">模型数</span><span class="legend-val">{magpie?.model_count || 0}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[2]}"></span><span class="legend-label">最新版本</span><span class="legend-val">{magpie?.latest_version || '—'}</span></div>
                   <div class="legend-row"><span class="legend-dot" style="background:{magpieColor}"></span><span class="legend-label">状态</span><span class="legend-val">{magpie?.update_available ? '可更新' : magpie?.online ? '正常' : '离线'}</span></div>
                 </div>
                 <div class="muted" style="font-size:11px;margin-top:6px;word-break:break-all">CLI：{magpie?.cli_bin || 'magpie'}{#if magpie?.checked_at} · 检查于 {fmtClock(Date.parse(magpie.checked_at))}{/if}</div>
@@ -2214,10 +2219,10 @@
           <section class="chart-card mem-backend-card">
             <h2>记忆后端</h2>
             <div class="mem-backend-grid">
-              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#a371f7"></span><div><b>存储</b><span>Postgres · pans_memories</span></div></div>
-              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#58a6ff"></span><div><b>向量</b><span>pgvector</span></div></div>
-              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#3fb950"></span><div><b>Embedding</b><span>qwen3-embedding-0.6b</span></div></div>
-              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#d29922"></span><div><b>接口</b><span>/pans/api/memories</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[3]}"></span><div><b>存储</b><span>Postgres · pans_memories</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[0]}"></span><div><b>向量</b><span>pgvector</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[1]}"></span><div><b>Embedding</b><span>qwen3-embedding-0.6b</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[2]}"></span><div><b>接口</b><span>/pans/api/memories</span></div></div>
             </div>
             <div class="muted" style="font-size:11px;margin-top:8px">MCP 侧也提供 memory_write / memory_search / memory_recall，Agent 任务里可读写同一份记忆。</div>
           </section>
@@ -2227,10 +2232,10 @@
               <button class="ghost mini" onclick={mineNow} disabled={mineBusy}>{mineBusy ? '挖掘中…' : '立即挖掘'}</button>
             </div>
             <div class="mem-backend-grid">
-              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#58a6ff"></span><div><b>对话块</b><span>{Number(stats?.conversation_chunks || 0)}</span></div></div>
-              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#a371f7"></span><div><b>挖掘洞察</b><span>{Number(stats?.mined_memories || 0)}</span></div></div>
-              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#3fb950"></span><div><b>最近摄取</b><span>{stats?.ingest_last_at ? fmtTime(stats.ingest_last_at) : '—'}</span></div></div>
-              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:#d29922"></span><div><b>最近挖掘</b><span>{stats?.last_mine_at ? fmtTime(stats.last_mine_at) : '—'}</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[0]}"></span><div><b>对话块</b><span>{Number(stats?.conversation_chunks || 0)}</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[3]}"></span><div><b>挖掘洞察</b><span>{Number(stats?.mined_memories || 0)}</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[1]}"></span><div><b>最近摄取</b><span>{stats?.ingest_last_at ? fmtTime(stats.ingest_last_at) : '—'}</span></div></div>
+              <div class="mem-backend-item"><span class="mem-backend-dot" style="background:{CHART_COLORS[2]}"></span><div><b>最近挖掘</b><span>{stats?.last_mine_at ? fmtTime(stats.last_mine_at) : '—'}</span></div></div>
             </div>
             <div class="muted" style="font-size:11px;margin-top:8px">所有 Agent 对话自动倒入向量库并挖掘偏好 / 习惯 / 关键信息；上下文超限时自动从记忆库回捞恢复。</div>
           </section>
@@ -2261,7 +2266,7 @@
             {#if !(agentContext?.agents || []).length}
               <span class="muted">暂无 Agent 上下文数据</span>
             {:else}
-              <Bars bars={agentContext.agents.map((a) => ({ label: a.name || a.agent_id, value: Number(a.usage_pct) || 0, sub: (a.turns_to_limit ?? '—') + ' 轮' + (a.overflow_observed ? ' · 曾超限' : ''), color: a.overflow_observed ? '#f85149' : '#58a6ff' }))} max={100} format={(v) => Math.round(v) + '%'} labelWidth={96} />
+              <Bars bars={agentContext.agents.map((a) => ({ label: a.name || a.agent_id, value: Number(a.usage_pct) || 0, sub: (a.turns_to_limit ?? '—') + ' 轮' + (a.overflow_observed ? ' · 曾超限' : ''), color: a.overflow_observed ? chartStatusColors().danger : chartStatusColors().info }))} max={100} format={(v) => Math.round(v) + '%'} labelWidth={96} />
               <div class="muted" style="font-size:11px;margin-top:8px">turns_to_limit = 80% 上下文极限 ÷ 平均每轮 tokens；观测到超限时 effective_limit 收紧为峰值会话 × 1.25。</div>
             {/if}
           </section>
@@ -2433,9 +2438,9 @@
           <div class="agent-dots">
             {#each agents as a (a.id)}
               <button class="agent-dot" onclick={() => dispatchTo(a)} title={a.name + ' · ' + kindLabel(a.kind) + ' · ' + statusLabel(a)}>
-                <span class="agent-dot-ring" style="border-color:{a.status === 'working' ? '#58a6ff' : a.status === 'blocked' ? '#d29922' : a.status === 'error' ? '#f85149' : '#3fb950'}">{agentIcon(a.kind)}</span>
+                <span class="agent-dot-ring" style="border-color:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}">{agentIcon(a.kind)}</span>
                 <span class="agent-dot-name">{a.id}</span>
-                <span class="agent-dot-bar"><span style="width:{a.status === 'working' ? 100 : a.status === 'blocked' ? 65 : a.status === 'error' ? 100 : 25}%;background:{a.status === 'working' ? '#58a6ff' : a.status === 'blocked' ? '#d29922' : a.status === 'error' ? '#f85149' : '#3fb950'}"></span></span>
+                <span class="agent-dot-bar"><span style="width:{a.status === 'working' ? 100 : a.status === 'blocked' ? 65 : a.status === 'error' ? 100 : 25}%;background:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}"></span></span>
               </button>
             {/each}
           </div>

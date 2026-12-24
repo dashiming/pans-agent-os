@@ -1,5 +1,6 @@
 <script>
   import EChart from './EChart.svelte';
+  import { cssToken } from '$lib/chartTheme.js';
 
   let { segments = [], total = '', label = '', size = 132, height = size } = $props();
 
@@ -7,10 +8,6 @@
     animationDuration: 350,
     tooltip: {
       trigger: 'item',
-      backgroundColor: '#0e161f',
-      borderColor: '#243244',
-      borderWidth: 1,
-      textStyle: { color: '#d7e0ea', fontSize: 12 },
       formatter: (p) => `${p.name}: ${p.value} (${p.percent}%)`,
     },
     series: [
@@ -22,7 +19,7 @@
         label: { show: false },
         labelLine: { show: false },
         emphasis: { scale: true, scaleSize: 4 },
-        itemStyle: { borderColor: '#0b1016', borderWidth: 2, borderRadius: 4 },
+        itemStyle: { borderColor: cssToken('--card', '#101720'), borderWidth: 2, borderRadius: 4 },
         data: segments.map((s) => ({ name: s.label, value: s.value, itemStyle: { color: s.color } })),
       },
     ],

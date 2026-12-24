@@ -1,5 +1,6 @@
 <script>
   import EChart from './EChart.svelte';
+  import { cssToken, chartPalette } from '$lib/chartTheme.js';
 
   let { bars = [], max = 0, format = (v) => v, height = 0, labelWidth = 104 } = $props();
 
@@ -10,11 +11,7 @@
     grid: { left: labelWidth, right: 52, top: 4, bottom: 4, containLabel: false },
     tooltip: {
       trigger: 'axis',
-      axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(88,166,255,0.08)' } },
-      backgroundColor: '#0e161f',
-      borderColor: '#243244',
-      borderWidth: 1,
-      textStyle: { color: '#d7e0ea', fontSize: 12 },
+      axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(143,161,179,0.10)' } },
       formatter: (ps) => {
         const p = ps[0];
         const b = bars[p.dataIndex] || {};
@@ -28,19 +25,19 @@
       data: bars.map((b) => b.label),
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { color: '#9fb0c2', fontSize: 11, width: labelWidth - 12, overflow: 'truncate' },
+      axisLabel: { color: cssToken('--chart-axis', '#8fa1b3'), fontSize: 11, width: labelWidth - 12, overflow: 'truncate' },
     },
     series: [
       {
         type: 'bar',
         barWidth: 10,
         showBackground: true,
-        backgroundStyle: { color: '#16212c', borderRadius: 5 },
-        data: bars.map((b) => ({ value: b.value, itemStyle: { color: b.color || '#58a6ff', borderRadius: [0, 5, 5, 0] } })),
+        backgroundStyle: { color: cssToken('--chart-surface', '#16212c'), borderRadius: 5 },
+        data: bars.map((b) => ({ value: b.value, itemStyle: { color: b.color || chartPalette()[0], borderRadius: [0, 5, 5, 0] } })),
         label: {
           show: true,
           position: 'right',
-          color: '#e6edf3',
+          color: cssToken('--foreground', '#d7e0ea'),
           fontSize: 11,
           fontWeight: 600,
           formatter: (p) => format(bars[p.dataIndex]?.value ?? p.value),

@@ -1,7 +1,11 @@
 <script>
   import EChart from './EChart.svelte';
+  import { cssToken, chartPalette } from '$lib/chartTheme.js';
 
-  let { percent = 0, color = '#58a6ff', size = 112, text = '', sub = '', textColor = '#e6edf3', thickness = 7, children } = $props();
+  let { percent = 0, color = null, size = 112, text = '', sub = '', textColor = null, thickness = 7, children } = $props();
+
+  const resolvedColor = $derived(color || chartPalette()[0]);
+  const resolvedTextColor = $derived(textColor || cssToken('--foreground', '#d7e0ea'));
 
   const option = $derived({
     animationDuration: 350,
@@ -13,8 +17,8 @@
         radius: '92%',
         center: ['50%', '50%'],
         pointer: { show: false },
-        progress: { show: true, overlap: false, roundCap: true, clip: false, itemStyle: { color } },
-        axisLine: { lineStyle: { width: thickness, color: [[1, '#1c2a38']] } },
+        progress: { show: true, overlap: false, roundCap: true, clip: false, itemStyle: { color: resolvedColor } },
+        axisLine: { lineStyle: { width: thickness, color: [[1, cssToken('--chart-surface', '#16212c')]] } },
         splitLine: { show: false },
         axisTick: { show: false },
         axisLabel: { show: false },
@@ -28,7 +32,7 @@
 
 <div class="chart-gauge-wrap" style={`width:${size}px;height:${size}px`}>
   <EChart {option} height={size} />
-  <div class="chart-gauge-center" style={`color:${textColor}`}>
+  <div class="chart-gauge-center" style={`color:${resolvedTextColor}`}>
     {#if children}{@render children()}{:else}<b>{text}</b>{/if}
     {#if sub}<span>{sub}</span>{/if}
   </div>
