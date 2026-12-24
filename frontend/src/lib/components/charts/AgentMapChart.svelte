@@ -16,6 +16,9 @@
   } = $props();
 
   const W = 900, H = 460;
+  // ECharts 内置 roundRect 的圆角是 min(w,h)/4 再按 symbol 非等比缩放（宽节点会拉成胶囊形），
+  // 这里用 200x56、圆角 12 的自定义 path，缩放后仍是正常圆角矩形。
+  const NODE_PATH = 'path://M 12 0 H 188 Q 200 0 200 12 V 44 Q 200 56 188 56 H 12 Q 0 56 0 44 V 12 Q 0 0 12 0 Z';
   const KIND_COLOR = { echo: '#19b39a', native: '#19b39a', hermes: '#6a8dff', pi: '#f59e0b', session: '#a855f7', herdr: '#a855f7' };
   const kindLabel = (k) => ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: 'Herdr（终端 Agent）', herdr: 'Herdr（终端 Agent）' })[k] || k;
   const statusLabel = (a) => {
@@ -65,7 +68,7 @@
         name: a.id,
         x: p.x,
         y: p.y,
-        symbol: 'roundRect',
+        symbol: NODE_PATH,
         symbolSize: [nw, nh],
         draggable: true,
         cursor: 'grab',

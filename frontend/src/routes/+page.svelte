@@ -2258,7 +2258,7 @@
   <div class="console-view">
     <section class="map-card">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-        <h2>Agent 协调地图 <span class="muted map-sub">· 点击节点拉出虚线再点目标 Agent，或拖节点到目标上连线；点击连线取消；拖到空白处调整布局</span></h2>
+        <h2>Agent 协调地图 <span class="muted map-sub">· 点击节点选中并开始连线，再点目标 Agent 完成；或把节点拖到目标 Agent 上连线；点击连线删除；拖到空白处调整布局</span></h2>
         <button class="ghost mini" onclick={openMapAdd} title="在地图中新增 Agent">＋ 新增 Agent</button>
       </div>
       {#if mapPanelOpen}
