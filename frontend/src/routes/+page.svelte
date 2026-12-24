@@ -1653,7 +1653,7 @@
         class="chat-composer relative flex items-center rounded-xl border bg-transparent transition-colors focus-within:border-gray-400 dark:border-gray-700 dark:focus-within:border-gray-500"
       >
         <textarea
-          class="chat-input relative max-h-[8lh] w-full resize-none overflow-x-hidden overflow-y-auto rounded-none border-0 bg-transparent px-3 py-2.5 pr-12 text-smd leading-[22px] text-gray-900 outline-hidden placeholder:text-gray-400 focus:ring-0 focus-visible:ring-0 dark:text-gray-100"
+          class="chat-input relative max-h-[8lh] w-full resize-none overflow-x-hidden overflow-y-auto rounded-none border-0 bg-transparent px-3 py-2.5 pr-12 leading-[22px] text-gray-900 outline-hidden placeholder:text-gray-400 focus:ring-0 focus-visible:ring-0 dark:text-gray-100"
           rows="1"
           bind:this={chatInputEl}
           bind:value={chatInput}
