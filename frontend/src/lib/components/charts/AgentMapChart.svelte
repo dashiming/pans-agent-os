@@ -20,17 +20,17 @@
   // ECharts 内置 roundRect 的圆角是 min(w,h)/4 再按 symbol 非等比缩放（宽节点会拉成胶囊形），
   // 这里用 200x56、圆角 12 的自定义 path，缩放后仍是正常圆角矩形。
   const NODE_PATH = 'path://M 12 0 H 188 Q 200 0 200 12 V 44 Q 200 56 188 56 H 12 Q 0 56 0 44 V 12 Q 0 0 12 0 Z';
-  // Catppuccin kind colors — darker tones keep white node labels readable
+  // Hermes Teal kind colors — darker tones keep white node labels readable
   function kindColor(k) {
     const map = {
-      echo: cssToken('--kind-echo', '#0f9299'),
-      native: cssToken('--kind-echo', '#0f9299'),
-      hermes: cssToken('--kind-hermes', '#6476d1'),
-      pi: cssToken('--kind-pi', '#df8e1c'),
-      session: cssToken('--kind-session', '#b25a9b'),
-      herdr: cssToken('--kind-session', '#b25a9b'),
+      echo: cssToken('--kind-echo', '#0f766e'),
+      native: cssToken('--kind-echo', '#0f766e'),
+      hermes: cssToken('--kind-hermes', '#a16207'),
+      pi: cssToken('--kind-pi', '#c2410c'),
+      session: cssToken('--kind-session', '#6d28d9'),
+      herdr: cssToken('--kind-session', '#6d28d9'),
     };
-    return map[k] || cssToken('--kind-hermes', '#6a7bde');
+    return map[k] || cssToken('--kind-hermes', '#0f766e');
   }
   const kindLabel = (k) => ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: 'Herdr（终端 Agent）', herdr: 'Herdr（终端 Agent）' })[k] || k;
   const statusLabel = (a) => {
@@ -85,9 +85,9 @@
         draggable: true,
         cursor: 'grab',
         itemStyle: {
-          color: a.enabled ? kindColor(a.kind) : '#606275',
+          color: a.enabled ? kindColor(a.kind) : '#1d302e',
           opacity: a.enabled ? 0.94 : 0.55,
-          borderColor: isTarget ? cssToken('--chart-success', '#52ad41') : isPending ? cssToken('--chart-warning', '#f0c073') : isSel ? cssToken('--chart-info', '#8a9efd') : 'rgba(255,255,255,.22)',
+          borderColor: isTarget ? cssToken('--chart-success', '#4ade80') : isPending ? cssToken('--chart-warning', '#ffbd38') : isSel ? cssToken('--chart-info', '#38bdf8') : 'rgba(255,255,255,.22)',
           borderWidth: isTarget ? 3 : isPending || isSel ? 2 : 1,
           shadowBlur: 14,
           shadowColor: 'rgba(0,0,0,.45)',
@@ -115,7 +115,7 @@
         target: l.to_agent,
         rawId: l.id,
         rawLabel: l.label || '',
-        label: l.label ? { show: true, formatter: l.label, fontSize: 11, color: cssToken('--chart-info', '#8a9efd'), backgroundColor: 'rgba(30,30,46,.7)', padding: [1, 4], borderRadius: 3 } : { show: false },
+        label: l.label ? { show: true, formatter: l.label, fontSize: 11, color: cssToken('--chart-info', '#38bdf8'), backgroundColor: 'rgba(4,28,28,.7)', padding: [1, 4], borderRadius: 3 } : { show: false },
       }));
     return {
       animationDuration: 200,
@@ -123,12 +123,12 @@
         trigger: 'item',
         formatter: (p) => {
           if (p.dataType === 'edge') {
-            return `${p.data.source} → ${p.data.target}${p.data.rawLabel ? '（' + p.data.rawLabel + '）' : ''}<br/><span style="color:#bbc0ce">点击删除连线</span>`;
+            return `${p.data.source} → ${p.data.target}${p.data.rawLabel ? '（' + p.data.rawLabel + '）' : ''}<br/><span style="color:#c9b39e">点击删除连线</span>`;
           }
           const a = agents.find((x) => x.id === p.data.name);
           if (!a) return p.data.name;
-          const hostIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#bbc0ce" stroke-width="2" style="vertical-align:-2px"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M7 20h10M12 16v4"/></svg> ';
-          return `<b>${a.id}</b> ${a.name ? '· ' + a.name : ''}<br/>${kindLabel(a.kind)} · ${statusLabel(a)}${a.host ? ' · ' + hostIcon + a.host : ''}<br/><span style="color:#bbc0ce">点击选择/连线 · 拖动调整位置</span>`;
+          const hostIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#c9b39e" stroke-width="2" style="vertical-align:-2px"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M7 20h10M12 16v4"/></svg> ';
+          return `<b>${a.id}</b> ${a.name ? '· ' + a.name : ''}<br/>${kindLabel(a.kind)} · ${statusLabel(a)}${a.host ? ' · ' + hostIcon + a.host : ''}<br/><span style="color:#c9b39e">点击选择/连线 · 拖动调整位置</span>`;
         },
       },
       series: [
@@ -139,8 +139,8 @@
           left: 30, right: 30, top: 30, bottom: 30,
           edgeSymbol: ['none', 'arrow'],
           edgeSymbolSize: [4, 8],
-          lineStyle: { color: cssToken('--chart-info', '#8a9efd'), width: 2.2, opacity: 0.9, curveness: 0.1 },
-          emphasis: { focus: 'none', lineStyle: { color: cssToken('--chart-info', '#8a9efd'), width: 3 } },
+          lineStyle: { color: cssToken('--chart-info', '#38bdf8'), width: 2.2, opacity: 0.9, curveness: 0.1 },
+          emphasis: { focus: 'none', lineStyle: { color: cssToken('--chart-info', '#38bdf8'), width: 3 } },
           blur: { itemStyle: { opacity: 0.45 }, lineStyle: { opacity: 0.22 } },
           data: nodes,
           links: edgeLinks,

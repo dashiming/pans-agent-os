@@ -1,5 +1,5 @@
-const PALETTE_FALLBACK = ['#8a9efd', '#ee83d2', '#2ca2a5', '#e49f39', '#dd4466', '#52ad41', '#a1b5ff', '#9d9fad'];
-const STATUS_FALLBACK = { success: '#52ad41', warning: '#f0c073', danger: '#dd4466', info: '#8a9efd' };
+const PALETTE_FALLBACK = ['#ffbd38', '#34d399', '#38bdf8', '#c084fc', '#fb2c36', '#2dd4bf', '#f97316', '#ffe6cb'];
+const STATUS_FALLBACK = { success: '#4ade80', warning: '#ffbd38', danger: '#fb2c36', info: '#38bdf8' };
 
 let _palette = null;
 
@@ -27,11 +27,11 @@ export function chartStatusColors() {
 
 export function echartTheme() {
   const palette = chartPalette();
-  const border = cssToken('--border', '#4a4b5d');
-  const axis = cssToken('--chart-axis', '#acafbd');
-  const popover = cssToken('--popover', '#343546');
-  const popoverFg = cssToken('--popover-foreground', '#dde0e7');
-  const fg = cssToken('--muted-foreground', '#bbc0ce');
+  const border = cssToken('--border', '#2a3a36');
+  const axis = cssToken('--chart-axis', '#a79f8e');
+  const popover = cssToken('--popover', '#0e2423');
+  const popoverFg = cssToken('--popover-foreground', '#ffe6cb');
+  const fg = cssToken('--muted-foreground', '#c9b39e');
 
   const axisCommon = {
     axisLine: { lineStyle: { color: border } },

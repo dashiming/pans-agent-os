@@ -5,7 +5,7 @@
   let { percent = 0, color = null, size = 112, text = '', sub = '', textColor = null, thickness = 7, children } = $props();
 
   const resolvedColor = $derived(color || chartPalette()[0]);
-  const resolvedTextColor = $derived(textColor || cssToken('--foreground', '#dde0e7'));
+  const resolvedTextColor = $derived(textColor || cssToken('--foreground', '#ffe6cb'));
 
   const option = $derived({
     animationDuration: 350,
@@ -18,7 +18,7 @@
         center: ['50%', '50%'],
         pointer: { show: false },
         progress: { show: true, overlap: false, roundCap: true, clip: false, itemStyle: { color: resolvedColor } },
-        axisLine: { lineStyle: { width: thickness, color: [[1, cssToken('--chart-surface', '#4a4b5d')]] } },
+        axisLine: { lineStyle: { width: thickness, color: [[1, cssToken('--chart-surface', '#182c2a')]] } },
         splitLine: { show: false },
         axisTick: { show: false },
         axisLabel: { show: false },
