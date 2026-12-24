@@ -1640,7 +1640,7 @@
       >
           <div class="flex w-full items-center">
             <textarea
-              class="chat-input relative max-h-[8lh] w-full resize-none overflow-x-hidden overflow-y-auto rounded-none border-0 bg-transparent px-3 py-[3px] pr-12 text-smd leading-[22px] text-gray-900 outline-hidden placeholder:text-gray-400 focus:ring-0 focus-visible:ring-0 dark:text-gray-100"
+              class="chat-input relative max-h-[8lh] w-full resize-none overflow-x-hidden overflow-y-auto rounded-none border-0 bg-transparent px-3 py-2.5 pr-12 text-smd leading-[22px] text-gray-900 outline-hidden placeholder:text-gray-400 focus:ring-0 focus-visible:ring-0 dark:text-gray-100"
               rows="1"
               bind:this={chatInputEl}
               bind:value={chatInput}
@@ -1651,7 +1651,7 @@
             {#if chatActive}
               <button
                 type="button"
-                class="chat-stop-btn btn absolute bottom-[1px] right-1.5 size-7 self-end rounded-full p-0 transition-none focus:ring-0 focus-visible:ring-0"
+                class="chat-stop-btn btn absolute bottom-2 right-2 size-8 self-end rounded-full p-0 transition-none focus:ring-0 focus-visible:ring-0 sm:size-7"
                 onclick={stopChatTask}
                 disabled={stopping}
                 title={stopping ? '停止中…' : '停止当前任务'}
@@ -1666,7 +1666,7 @@
             {:else}
               <button
                 type="submit"
-                class="chat-send-btn btn absolute bottom-[1px] right-1.5 size-7 self-end rounded-full p-0 transition-none focus:ring-0 focus-visible:ring-0"
+                class="chat-send-btn btn absolute bottom-2 right-2 size-8 self-end rounded-full p-0 transition-none focus:ring-0 focus-visible:ring-0 sm:size-7"
                 disabled={sending || !chatInput.trim()}
                 title={sending ? '发送中…' : '发送'}
                 aria-label="发送消息"
