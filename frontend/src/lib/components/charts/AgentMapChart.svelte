@@ -117,7 +117,8 @@
           }
           const a = agents.find((x) => x.id === p.data.name);
           if (!a) return p.data.name;
-          return `<b>${a.id}</b> ${a.name ? '· ' + a.name : ''}<br/>${kindLabel(a.kind)} · ${statusLabel(a)}${a.host ? ' · 🖥 ' + a.host : ''}<br/><span style="color:#8b949e">点击选择/连线 · 拖动调整位置</span>`;
+          const hostIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#8b949e" stroke-width="2" style="vertical-align:-2px"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M7 20h10M12 16v4"/></svg> ';
+          return `<b>${a.id}</b> ${a.name ? '· ' + a.name : ''}<br/>${kindLabel(a.kind)} · ${statusLabel(a)}${a.host ? ' · ' + hostIcon + a.host : ''}<br/><span style="color:#8b949e">点击选择/连线 · 拖动调整位置</span>`;
         },
       },
       series: [

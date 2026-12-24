@@ -1,7 +1,7 @@
 <script>
   import EChart from './EChart.svelte';
 
-  let { percent = 0, color = '#58a6ff', size = 112, text = '', sub = '', textColor = '#e6edf3', thickness = 7 } = $props();
+  let { percent = 0, color = '#58a6ff', size = 112, text = '', sub = '', textColor = '#e6edf3', thickness = 7, children } = $props();
 
   const option = $derived({
     animationDuration: 350,
@@ -29,7 +29,7 @@
 <div class="chart-gauge-wrap" style={`width:${size}px;height:${size}px`}>
   <EChart {option} height={size} />
   <div class="chart-gauge-center" style={`color:${textColor}`}>
-    <b>{text}</b>
+    {#if children}{@render children()}{:else}<b>{text}</b>{/if}
     {#if sub}<span>{sub}</span>{/if}
   </div>
 </div>

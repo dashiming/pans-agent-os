@@ -35,6 +35,7 @@
     IconDeviceDesktop,
     IconClock,
     IconMessageCircle,
+    IconBolt,
   } from '@tabler/icons-svelte';
 
   const SESSION_KEY = 'pans_agent_os_session';
@@ -633,7 +634,7 @@
       const text = block ? [...block.querySelectorAll('.pans-code-line-text')].map((el) => el.textContent).join('\n') : '';
       if (!text || !navigator.clipboard) return;
       navigator.clipboard.writeText(text).then(() => {
-        copyBtn.textContent = '✓';
+        copyBtn.textContent = '已复制';
         setTimeout(() => { copyBtn.textContent = '复制'; }, 1200);
       }).catch(() => {});
       return;
@@ -1863,7 +1864,9 @@
           <div class="health-rings">
             {#each healthRings as r (r.label)}
               <div class="health-ring-card">
-                <Gauge percent={r.ok ? 100 : 18} color={r.ok ? '#3fb950' : '#f85149'} size={86} text={r.ok ? '✓' : '✗'} textColor={r.ok ? '#3fb950' : '#f85149'} />
+                <Gauge percent={r.ok ? 100 : 18} color={r.ok ? '#3fb950' : '#f85149'} size={86} textColor={r.ok ? '#3fb950' : '#f85149'}>
+                  {#if r.ok}<IconCheck size={28} stroke={2.2} />{:else}<IconX size={28} stroke={2.2} />{/if}
+                </Gauge>
                 <span class="muted" style="font-size:11px">{r.label}</span>
                 <b style="font-size:11px;color:{r.ok ? '#3fb950' : '#f85149'}">{r.ok ? '正常' : '异常'}</b>
               </div>
@@ -2050,7 +2053,7 @@
                     <div class="muted" style="font-size:11px;word-break:break-all">{ep.base_url}</div>
                     <div class="muted" style="font-size:11px;margin-top:3px">内核任务 {ep.active_tasks || 0} · 服务端活跃 {ep.active_requests || 0}</div>
                     {#if (ep.assigned_agents || []).length}
-                      <div class="muted" style="font-size:11px;margin-top:3px">已分配: {ep.assigned_agents.map((x) => x.id + (x.host ? '@' + x.host : '') + (x.status === 'working' ? ' ⚡' : '')).join('、')}</div>
+                      <div class="muted" style="font-size:11px;margin-top:3px">已分配: {ep.assigned_agents.map((x) => x.id + (x.host ? '@' + x.host : '') + (x.status === 'working' ? ' (运行中)' : '')).join('、')}</div>
                     {/if}
                   </div>
                 </div>
@@ -2062,7 +2065,7 @@
                         {#if m.context_length}<span class="muted">ctx {fmtCtx(m.context_length)}</span>{/if}
                         {#if modelRunning(ep, m.id)}<span class="pill status-working">正在调用</span>{/if}
                         {#each assignedForModel(ep, m.id) as ag (ag.id)}
-                          <span class="pill">{ag.id}{ag.status === 'working' ? ' ⚡' : ''}</span>
+                          <span class="pill">{ag.id}{#if ag.status === 'working'}<IconBolt size={11} style="vertical-align:-1px" />{/if}</span>
                         {/each}
                         <div class="hbar-track" style="flex:1;min-width:52px"><div class="hbar-fill" style="width:{Math.min(100, m.context_length ? m.context_length / Math.max(1, modelCtxMax) * 100 : 0)}%;background:#58a6ff"></div></div>
                       </div>
