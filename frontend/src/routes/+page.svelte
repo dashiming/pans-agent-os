@@ -47,15 +47,15 @@
   } from '@tabler/icons-svelte';
 
   const AGENT_CATALOG = [
-    { id: 'claude-code', name: 'Claude Code', tagline: 'Anthropic 官方终端编程 Agent', kind: 'session', agent: 'claude', category: 'coding', tags: ['终端', '官方'], desc: 'Anthropic 官方终端编程 Agent，擅长仓库级读写、重构与测试。', accent: '#d97757' },
-    { id: 'codex', name: 'OpenAI Codex', tagline: 'OpenAI Codex CLI 编码 Agent', kind: 'session', agent: 'codex', category: 'coding', tags: ['终端', '官方'], desc: 'OpenAI Codex CLI，在本地沙箱中执行编码任务。', accent: '#74aa9c' },
-    { id: 'gemini', name: 'Gemini CLI', tagline: 'Google 开源终端 Agent', kind: 'session', agent: 'gemini', category: 'coding', tags: ['终端', '大上下文'], desc: 'Google 开源终端 Agent，大上下文，适合长文档与代码库。', accent: '#8ab4f8' },
-    { id: 'opencode', name: 'OpenCode', tagline: '开源多模型终端编程 Agent', kind: 'session', agent: 'opencode', category: 'coding', tags: ['开源', '多模型'], desc: '开源终端编程 Agent，可切换多家模型。' },
-    { id: 'aider', name: 'Aider', tagline: '老牌结对编程 CLI', kind: 'session', agent: 'aider', category: 'coding', tags: ['开源', 'Git'], desc: '老牌结对编程 CLI，按 git diff 粒度修改代码。' },
-    { id: 'goose', name: 'Goose', tagline: 'Block 开源本地自动化 Agent', kind: 'session', agent: 'goose', category: 'general', tags: ['开源', 'MCP'], desc: 'Block 开源的本地自动化 Agent，工具与 MCP 可扩展。' },
-    { id: 'qwen-code', name: 'Qwen Code', tagline: '通义千问开源终端编程 Agent', kind: 'session', agent: 'qwen', category: 'coding', tags: ['开源', '中文'], desc: '通义千问开源终端编程 Agent。' },
-    { id: 'kimi-cli', name: 'Kimi CLI', tagline: '月之暗面 Kimi 终端 Agent', kind: 'session', agent: 'kimi', category: 'coding', tags: ['中文'], desc: '月之暗面 Kimi 终端 Agent，中文友好。' },
-    { id: 'cline', name: 'Cline', tagline: '开源编程 Agent，逐步可确认', kind: 'session', agent: 'cline', category: 'coding', tags: ['开源'], desc: '开源编程 Agent，每一步操作可人工确认。' },
+    { id: 'claude-code', name: 'Claude Code', tagline: 'Anthropic 官方终端编程 Agent', kind: 'cli', command: 'claude', args_template: '-p {prompt} --output-format text', env: '', install: 'npm install -g @anthropic-ai/claude-code', category: 'coding', tags: ['终端', '官方'], desc: 'Anthropic 官方终端编程 Agent，擅长仓库级读写、重构与测试。', accent: '#d97757' },
+    { id: 'codex', name: 'OpenAI Codex', tagline: 'OpenAI Codex CLI 编码 Agent', kind: 'cli', command: 'codex', args_template: 'exec --skip-git-repo-check {prompt}', env: '', install: 'npm install -g @openai/codex', category: 'coding', tags: ['终端', '官方'], desc: 'OpenAI Codex CLI，在本地沙箱中执行编码任务。', accent: '#74aa9c' },
+    { id: 'gemini', name: 'Gemini CLI', tagline: 'Google 开源终端 Agent', kind: 'cli', command: 'gemini', args_template: '-p {prompt}', env: '', install: 'npm install -g @google/gemini-cli', category: 'coding', tags: ['终端', '大上下文'], desc: 'Google 开源终端 Agent，大上下文，适合长文档与代码库。', accent: '#8ab4f8' },
+    { id: 'opencode', name: 'OpenCode', tagline: '开源多模型终端编程 Agent', kind: 'cli', command: 'opencode', args_template: 'run {prompt}', env: '', install: 'npm install -g opencode-ai', category: 'coding', tags: ['开源', '多模型'], desc: '开源终端编程 Agent，可切换多家模型。' },
+    { id: 'aider', name: 'Aider', tagline: '老牌结对编程 CLI', kind: 'cli', command: 'aider', args_template: '--message {prompt} --yes', env: '', install: 'python -m pip install aider-install && aider-install', category: 'coding', tags: ['开源', 'Git'], desc: '老牌结对编程 CLI，按 git diff 粒度修改代码。' },
+    { id: 'goose', name: 'Goose', tagline: 'Block 开源本地自动化 Agent', kind: 'cli', command: 'goose', args_template: 'run -t {prompt}', env: '', install: 'brew install block-goose-cli', category: 'general', tags: ['开源', 'MCP'], desc: 'Block 开源的本地自动化 Agent，工具与 MCP 可扩展。' },
+    { id: 'qwen-code', name: 'Qwen Code', tagline: '通义千问开源终端编程 Agent', kind: 'cli', command: 'qwen', args_template: '-p {prompt}', env: '', install: 'npm install -g @qwen-code/qwen-code', category: 'coding', tags: ['开源', '中文'], desc: '通义千问开源终端编程 Agent。' },
+    { id: 'kimi-cli', name: 'Kimi CLI', tagline: '月之暗面 Kimi 终端 Agent', kind: 'cli', command: 'kimi', args_template: '--print {prompt}', env: '', install: 'pip install kimi-cli', category: 'coding', tags: ['中文'], desc: '月之暗面 Kimi 终端 Agent，中文友好。' },
+    { id: 'cline', name: 'Cline', tagline: '开源编程 Agent，逐步可确认', kind: 'cli', command: 'cline', args_template: '{prompt} --auto-approve false --timeout 300', env: 'CLINE_TRUST_WORKSPACE=1', install: 'npm install -g cline', category: 'coding', tags: ['开源'], desc: '开源编程 Agent，每一步操作可人工确认。' },
     { id: 'pi', name: 'Pi', tagline: 'Pans 内置 pi 协议直接调度', kind: 'pi', category: 'builtin', tags: ['内置', '直接任务'], desc: 'Pans 内置 pi 协议：直接调度所选模型执行任务。' },
     { id: 'hermes', name: 'Hermes Agent', tagline: 'Hermes 自主 Agent', kind: 'hermes', category: 'builtin', tags: ['内置', '自主编排'], desc: 'Hermes 自主 Agent：MCP 工具、记忆、长任务编排。' },
     { id: 'echo', name: '测试回声', tagline: '不调用模型的回声 Agent', kind: 'echo', category: 'builtin', tags: ['内置', '调试'], desc: '不调用模型的回声 Agent，用于连通性测试。' },
@@ -145,6 +145,10 @@
   let editSessionAgent = $state('pi');
   let editSession = $state('');
   let editCwd = $state('');
+  let editCliCommand = $state('');
+  let editCliArgs = $state('{prompt}');
+  let editCliEnv = $state('');
+  let editCliCwd = $state('');
   let editEnabled = $state(true);
 
   // add-agent flow (catalog / custom / explore)
@@ -157,6 +161,13 @@
   let newAgentName = $state('');
   let newHerdrSession = $state('');
   let newHerdrCwd = $state('');
+  let newAgentType = $state('claude-code');
+  let newCliCommand = $state('');
+  let newCliArgs = $state('{prompt}');
+  let newCliEnv = $state('');
+  let newCliCwd = $state('');
+  let cliProbe = $state({ status: 'idle', path: '', version: '', error: '' });
+  let cliProbeSeq = 0;
   let exploreAgent = $state('hermes');
   let exploreRunning = $state(false);
   let exploreStatus = $state('queued');
@@ -175,13 +186,11 @@
     if (!q) return true;
     return [c.name, c.tagline, ...(c.tags || []), c.id].join(' ').toLowerCase().includes(q);
   }));
-  let selectedCatalog = $derived(AGENT_CATALOG.find((c) => c.id === selectedCatalogId) || null);
-  let catalogIdTaken = $derived(!!selectedCatalog && agents.some((a) => a.id === selectedCatalog.id));
-  let catalogIdOk = $derived(!!selectedCatalog && !!newAgentId.trim() && /^[a-z0-9_-]{1,40}$/.test(newAgentId.trim()) && !agents.some((a) => a.id === newAgentId.trim()));
+  let selectedCatalog = $derived(AGENT_CATALOG.find((c) => c.id === newAgentType) || null);
+  let isCli = $derived(newAgentKind === 'cli');
   let exploreAvailable = $derived(enabledAgents.filter((a) => a.kind !== 'echo'));
-  let customIdOk = $derived(/^[a-z0-9_-]{1,40}$/.test(newAgentId.trim()));
-  let customSessionOk = $derived(newAgentKind !== 'session' || !!newHerdrAgent.trim());
-  let customValid = $derived(customIdOk && !!newAgentName.trim() && customSessionOk);
+  let idOk = $derived(/^[a-z0-9_-]{1,40}$/.test(newAgentId.trim()));
+  let customValid = $derived(idOk && !!newAgentName.trim() && (newAgentKind === 'session' ? !!newHerdrAgent.trim() : newAgentKind === 'cli' ? (cliProbe.status === 'ok' && !!newCliCommand.trim()) : true));
 
   // agent map / links
   let links = $state([]);
@@ -1085,7 +1094,98 @@
     newHerdrSession = '';
     newHerdrCwd = '';
     selectedCatalogId = '';
+    newAgentType = 'claude-code';
+    newCliCommand = '';
+    newCliArgs = '{prompt}';
+    newCliEnv = '';
+    newCliCwd = '';
+    cliProbeSeq++;
+    cliProbe = { status: 'idle', path: '', version: '', error: '' };
     addError = '';
+  }
+  async function probeCli() {
+    if (newAgentKind !== 'cli') return;
+    const command = newCliCommand.trim();
+    if (!command) {
+      cliProbeSeq++;
+      cliProbe = { status: 'idle', path: '', version: '', error: '' };
+      return;
+    }
+    const seq = ++cliProbeSeq;
+    cliProbe = { status: 'checking', path: '', version: '', error: '' };
+    try {
+      const r = await api('/agents/probe', { method: 'POST', body: JSON.stringify({ command }) });
+      if (seq !== cliProbeSeq) return;
+      if (r.ok) {
+        cliProbe = { status: 'ok', path: r.path || '', version: r.version || '', error: '' };
+      } else {
+        cliProbe = { status: 'fail', path: '', version: '', error: r.error || 'command not found' };
+      }
+    } catch (e) {
+      if (seq !== cliProbeSeq) return;
+      cliProbe = { status: 'fail', path: '', version: '', error: e.message || 'probe failed' };
+    }
+  }
+  function applyAgentType(typeId) {
+    newAgentType = typeId;
+    const c = AGENT_CATALOG.find((x) => x.id === typeId);
+    addError = '';
+    selectedCatalogId = '';
+    cliProbeSeq++;
+    if (typeId === '__custom_cli') {
+      newAgentKind = 'cli';
+      newAgentId = 'my-cli';
+      newAgentName = '';
+      newCliCommand = '';
+      newCliArgs = '{prompt}';
+      newCliEnv = '';
+      newCliCwd = '';
+      newHerdrAgent = 'pi';
+      newHerdrSession = '';
+      newHerdrCwd = '';
+      cliProbe = { status: 'idle', path: '', version: '', error: '' };
+      return;
+    }
+    if (typeId === '__herdr') {
+      newAgentKind = 'session';
+      newAgentId = '';
+      newAgentName = '';
+      newHerdrAgent = 'claude';
+      newHerdrSession = '';
+      newHerdrCwd = '';
+      newCliCommand = '';
+      newCliArgs = '{prompt}';
+      newCliEnv = '';
+      newCliCwd = '';
+      cliProbe = { status: 'idle', path: '', version: '', error: '' };
+      return;
+    }
+    if (c) {
+      newAgentKind = c.kind;
+      newAgentId = c.id;
+      newAgentName = c.name;
+      if (c.kind === 'cli') {
+        newCliCommand = c.command || '';
+        newCliArgs = c.args_template || '{prompt}';
+        newCliEnv = c.env || '';
+        newCliCwd = '';
+        cliProbe = { status: 'idle', path: '', version: '', error: '' };
+        probeCli();
+      } else {
+        newCliCommand = '';
+        newCliArgs = '{prompt}';
+        newCliEnv = '';
+        newCliCwd = '';
+        cliProbe = { status: 'idle', path: '', version: '', error: '' };
+        if (c.kind === 'session') newHerdrAgent = c.command || 'claude';
+      }
+    }
+  }
+  function openCustomWithType(typeId) {
+    addMode = 'custom';
+    selectedCatalogId = '';
+    applyAgentType(typeId);
+    tick().then(() => document.querySelector('.map-agent-panel')?.scrollIntoView({ block: 'nearest' }));
   }
   async function commitNewAgent() {
     if (addingAgent) return;
@@ -1098,12 +1198,18 @@
     addError = '';
     try {
       let config = {};
+      let workspace = '';
+      let sessionKey = '';
       if (newAgentKind === 'session') {
         config = { agent: (newHerdrAgent.trim() || 'pi') };
         if (newHerdrSession.trim()) config.session = newHerdrSession.trim();
         if (newHerdrCwd.trim()) config.cwd = newHerdrCwd.trim();
+        workspace = newHerdrCwd.trim();
+        sessionKey = newHerdrSession.trim();
+      } else if (newAgentKind === 'cli') {
+        config = { command: newCliCommand.trim(), args_template: newCliArgs.trim() || '{prompt}', env: newCliEnv.trim(), cwd: newCliCwd.trim() };
       }
-      await api('/agents', { method: 'POST', body: JSON.stringify({ id: newAgentId.trim(), name: newAgentName.trim(), kind: newAgentKind, config, workspace: newHerdrCwd.trim(), session_key: newHerdrSession.trim() }) });
+      await api('/agents', { method: 'POST', body: JSON.stringify({ id, name: newAgentName.trim(), kind: newAgentKind, config, workspace, session_key: sessionKey }) });
       resetAddFormState();
       mapPanelOpen = null;
       await Promise.all([loadAgents(), loadModels()]);
@@ -1130,6 +1236,10 @@
     editSessionAgent = cfg.agent || cfg.harness || 'pi';
     editSession = cfg.session || a.session_key || '';
     editCwd = cfg.cwd || a.workspace || '';
+    editCliCommand = cfg.command || '';
+    editCliArgs = cfg.args_template || '{prompt}';
+    editCliEnv = cfg.env || '';
+    editCliCwd = cfg.cwd || '';
     editEnabled = !!a.enabled;
   }
   function openMapAdd() {
@@ -1146,41 +1256,39 @@
     startEditAgent(a);
     mapPanelOpen = 'edit';
   }
-  function pickCatalog(c) {
-    if (agents.some((a) => a.id === c.id)) return;
-    selectedCatalogId = c.id;
-    newAgentId = c.id;
-    newAgentName = c.name;
-    newAgentKind = c.kind;
-    newHerdrAgent = c.agent || 'pi';
-    newHerdrSession = '';
-    newHerdrCwd = '';
-    addError = '';
-  }
-  function cancelCatalogPick() {
-    selectedCatalogId = '';
-    newAgentId = '';
-    newAgentName = '';
-    newAgentKind = 'echo';
-    newHerdrAgent = 'pi';
-    newHerdrSession = '';
-    newHerdrCwd = '';
-    addError = '';
+  function openCustomTab() {
+    addMode = 'custom';
+    if (newAgentKind === 'echo' && !newAgentId && !newCliCommand && newAgentType === 'claude-code') {
+      applyAgentType('claude-code');
+    }
   }
   function editCandidate(c) {
+    const found = AGENT_CATALOG.find((x) => x.command === c.cli || x.id === c.id);
     addMode = 'custom';
+    selectedCatalogId = '';
+    if (c.kind === 'cli' && found) {
+      applyAgentType(found.id);
+    } else if (c.kind === 'cli') {
+      applyAgentType('__custom_cli');
+      newCliCommand = c.cli || '';
+      newCliArgs = '{prompt}';
+      newCliEnv = '';
+      probeCli();
+    } else {
+      applyAgentType('__herdr');
+      newHerdrAgent = c.cli || 'pi';
+    }
     newAgentId = c.id || '';
     newAgentName = c.name || '';
-    newHerdrAgent = c.cli || 'pi';
-    newHerdrSession = '';
-    newHerdrCwd = '';
-    newAgentKind = c.kind || 'session';
     addError = '';
-    selectedCatalogId = '';
+    tick().then(() => document.querySelector('.map-agent-panel')?.scrollIntoView({ block: 'nearest' }));
   }
   async function quickAddCandidate(c) {
     try {
-      const config = c.kind === 'session' ? { agent: c.cli } : {};
+      const cat = AGENT_CATALOG.find((x) => x.command === c.cli || x.id === c.id);
+      let config = {};
+      if (c.kind === 'cli') config = { command: c.cli, args_template: cat?.args_template || '{prompt}', env: cat?.env || '' };
+      else if (c.kind === 'session') config = { agent: c.cli };
       await api('/agents', { method: 'POST', body: JSON.stringify({ id: c.id, name: c.name, kind: c.kind, config, workspace: '', session_key: '' }) });
       c.added = true;
       c.addError = '';
@@ -1277,10 +1385,11 @@
       const id = String(idRaw || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
         || cli.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
       if (!/^[a-z0-9_-]{1,40}$/.test(id)) return null;
-      const kind = cli === 'hermes' ? 'hermes' : cli === 'pi' ? 'pi' : 'session';
-      const name = String(nameRaw || '').trim() || (AGENT_CATALOG.find((c) => c.agent === cli || c.id === id)?.name) || cli;
+      const cat = AGENT_CATALOG.find((c) => c.command === cli || c.id === cli || c.id === id);
+      const kind = cli === 'hermes' ? 'hermes' : cli === 'pi' ? 'pi' : 'cli';
+      const name = String(nameRaw || '').trim() || cat?.name || cli;
       const cand = { id, name, cli, kind, why: String(whyRaw || '').trim(), inferred: false };
-      if (kind === 'session') cand.config = { agent: cli };
+      if (kind === 'cli') cand.config = { command: cli, args_template: cat?.args_template || '{prompt}', env: cat?.env || '' };
       return cand;
     };
     const stripped = text.replace(/```[a-zA-Z]*\s*([\s\S]*?)```/g, (_m, inner) => inner);
@@ -1305,7 +1414,7 @@
       const re = new RegExp('(^|[^a-z0-9_-])' + cli.replace(/[-]/g, '\\-') + '($|[^a-z0-9_-])', 'i');
       const nearInstall = /已安装|installed|found|✓|✔|\/(?:usr|opt|home|Users)\/[^\s"']*|~\/\.[a-z]/i;
       if (re.test(text) && nearInstall.test(text)) {
-        const cat = AGENT_CATALOG.find((c) => c.agent === cli || c.id === cli);
+        const cat = AGENT_CATALOG.find((c) => c.command === cli || c.id === cli);
         const cand = mkCand(cli, cat?.name, cat?.id || cli, '根据回复推断已安装');
         if (cand) { cand.inferred = true; push(cand); }
       }
@@ -1322,6 +1431,10 @@
         payload.config = cfg;
         payload.workspace = editCwd.trim();
         payload.session_key = editSession.trim();
+      } else if (editKind === 'cli') {
+        payload.config = { command: editCliCommand.trim(), args_template: editCliArgs.trim() || '{prompt}', env: editCliEnv.trim(), cwd: editCliCwd.trim() };
+        payload.workspace = '';
+        payload.session_key = '';
       }
       await api('/agents/' + id, { method: 'PATCH', body: JSON.stringify(payload) });
       editingAgent = null;
@@ -2608,7 +2721,7 @@
             </div>
             <div class="maf-tabs" role="tablist">
               <button class="maf-tab" class:active={addMode === 'catalog'} onclick={() => { addMode = 'catalog'; }} role="tab"><IconSparkles size={14} /> 推荐目录</button>
-              <button class="maf-tab" class:active={addMode === 'custom'} onclick={() => { addMode = 'custom'; }} role="tab"><IconWand size={14} /> 自定义添加</button>
+              <button class="maf-tab" class:active={addMode === 'custom'} onclick={openCustomTab} role="tab"><IconWand size={14} /> 自定义添加</button>
               <button class="maf-tab" class:active={addMode === 'explore'} onclick={() => { addMode = 'explore'; }} role="tab"><IconSearch size={14} /> 让 Agent 自主探索</button>
             </div>
             {#if addMode === 'catalog'}
@@ -2626,15 +2739,15 @@
               {#if catalogFiltered.length === 0}
                 <div class="maf-empty">
                   <span>没有匹配的 Agent</span>
-                  <button class="maf-filter" onclick={() => { addMode = 'custom'; }}>切到自定义添加</button>
+                  <button class="maf-filter" onclick={() => openCustomWithType('__custom_cli')}>切到自定义添加</button>
                 </div>
               {:else}
                 <div class="maf-cat-grid">
                   {#each catalogFiltered as c (c.id)}
                     {@const exists = agents.some((a) => a.id === c.id)}
-                    <div class="maf-cat-card" class:selected={selectedCatalogId === c.id} class:exists role="button" tabindex="0" onclick={() => pickCatalog(c)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickCatalog(c); } }}>
+                    <div class="maf-cat-card" class:selected={selectedCatalogId === c.id} class:exists role="button" tabindex="0" onclick={() => { if (!exists) openCustomWithType(c.id); }} onkeydown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && !exists) { e.preventDefault(); openCustomWithType(c.id); } }}>
                       <div class="maf-cat-head">
-                        <span class="maf-cat-icon" style={c.accent ? `color:${c.accent}` : ''}>{c.kind === 'session' && c.agent ? c.agent[0].toUpperCase() : kindIcon(c.kind)}</span>
+                        <span class="maf-cat-icon" style={c.accent ? `color:${c.accent}` : ''}>{c.kind === 'cli' && c.command ? c.command[0].toUpperCase() : kindIcon(c.kind)}</span>
                         <span class="maf-cat-name">{c.name}</span>
                         {#if selectedCatalogId === c.id}<span class="maf-cat-picked">已选择</span>{/if}
                       </div>
@@ -2645,84 +2758,100 @@
                         {#if exists}
                           <button class="maf-cat-add" disabled title="该 Agent 已添加">已添加</button>
                         {:else}
-                          <button class="maf-cat-add" onclick={(e) => { e.stopPropagation(); pickCatalog(c); }}>选择</button>
+                          <button class="maf-cat-add" onclick={(e) => { e.stopPropagation(); openCustomWithType(c.id); }}>配置接入</button>
                         {/if}
                       </div>
                     </div>
                   {/each}
                 </div>
               {/if}
+            {:else if addMode === 'custom'}
+              <div class="maf-fields">
+                <label class="maf-field maf-field-full">
+                  <span class="maf-label">类型</span>
+                  <span class="maf-field-hint">从图鉴目录选择要接入的 Agent，或自定义命令 / Herdr 会话</span>
+                  <select class="maf-select" value={newAgentType} onchange={(e) => applyAgentType(e.currentTarget.value)}>
+                    <optgroup label="图鉴 · 本机 CLI">
+                      {#each AGENT_CATALOG.filter((x) => x.kind === 'cli') as c (c.id)}
+                        <option value={c.id}>{c.name} · {c.command}</option>
+                      {/each}
+                      <option value="__custom_cli">自定义 CLI 命令…</option>
+                    </optgroup>
+                    <optgroup label="图鉴 · 内置">
+                      <option value="hermes">Hermes Agent</option>
+                      <option value="pi">Pi（直接任务）</option>
+                      <option value="echo">测试回声</option>
+                    </optgroup>
+                    <optgroup label="其他">
+                      <option value="__herdr">Herdr 终端会话（需已在 Herdr 中运行）</option>
+                    </optgroup>
+                  </select>
+                </label>
+              </div>
               {#if selectedCatalog}
-                <div class="maf-subcard maf-catalog-confirm">
-                  <div class="maf-subcard-title">确认添加 · {selectedCatalog.name}</div>
-                  <div class="maf-info">将作为 <b>{kindLabel(selectedCatalog.kind)}</b> 接入{#if selectedCatalog.kind === 'session'} · 通过 Herdr 管理 <b class="maf-mono">{selectedCatalog.agent}</b> 终端会话，请确认本机已安装该 CLI{:else} · 由 Pans 直接调度{/if}</div>
-                  <div class="maf-fields">
-                    <label class="maf-field">
-                      <span class="maf-label">Agent ID</span>
-                      <span class="maf-field-hint">小写字母、数字、-或_，创建后不可修改</span>
-                      <Input class="maf-input maf-input-mono" bind:value={newAgentId} placeholder="claude-code" />
-                    </label>
-                    <label class="maf-field">
-                      <span class="maf-label">名称</span>
-                      <span class="maf-field-hint">显示名称</span>
-                      <Input class="maf-input" bind:value={newAgentName} placeholder="显示名称" />
-                    </label>
-                    {#if selectedCatalog.kind === 'session'}
-                      <label class="maf-field">
-                        <span class="maf-label">终端 CLI 命令</span>
-                        <span class="maf-field-hint">Herdr 启动的终端命令</span>
-                        <Input class="maf-input maf-input-mono" bind:value={newHerdrAgent} placeholder="claude" />
-                      </label>
-                      <label class="maf-field">
-                        <span class="maf-label">Session</span>
-                        <span class="maf-field-hint">可选，已有会话 id</span>
-                        <Input class="maf-input maf-input-mono" bind:value={newHerdrSession} placeholder="session id" />
-                      </label>
-                      <label class="maf-field maf-field-full">
-                        <span class="maf-label">工作目录 cwd</span>
-                        <span class="maf-field-hint">可选，Agent 默认工作目录</span>
-                        <Input class="maf-input maf-input-mono" bind:value={newHerdrCwd} placeholder="/path/to/project" />
-                      </label>
-                    {/if}
-                  </div>
-                  {#if catalogIdTaken}
-                    <div class="maf-error">Agent ID「{selectedCatalog.id}」已存在，请换一个 id</div>
+                <div class="maf-type-info">
+                  <div>{selectedCatalog.desc}</div>
+                  {#if selectedCatalog.kind === 'cli' && selectedCatalog.install}
+                    <div class="maf-type-install">安装参考：<code class="maf-code">{selectedCatalog.install}</code></div>
                   {/if}
-                  {#if addError}<div class="maf-error">{addError}</div>{/if}
-                  <div class="maf-actions">
-                    <Button type="button" size="lg" class="maf-submit" disabled={!catalogIdOk || addingAgent} onclick={() => commitNewAgent()}>{addingAgent ? '添加中…' : '确认添加'}</Button>
-                    <Button type="button" variant="ghost" size="lg" class="maf-cancel" onclick={cancelCatalogPick}><IconX size={15} /> 取消选择</Button>
-                    <span class="maf-foot-hint">id 创建后不可修改</span>
-                  </div>
                 </div>
               {/if}
-            {:else if addMode === 'custom'}
               <div class="maf-fields">
                 <label class="maf-field">
                   <span class="maf-label">Agent ID</span>
                   <span class="maf-field-hint">小写字母、数字、-或_，创建后不可修改</span>
                   <Input class="maf-input maf-input-mono" bind:value={newAgentId} placeholder="coder" />
-                  {#if newAgentId.trim() && !customIdOk}<span class="maf-field-err">格式不正确（小写字母、数字、-或_，≤40）</span>{/if}
+                  {#if newAgentId.trim() && !idOk}<span class="maf-field-err">格式不正确（小写字母、数字、-或_，≤40）</span>{/if}
                 </label>
                 <label class="maf-field">
                   <span class="maf-label">名称</span>
                   <span class="maf-field-hint">显示名称，必填</span>
                   <Input class="maf-input" bind:value={newAgentName} placeholder="显示名称" />
                 </label>
-                <label class="maf-field maf-field-full">
-                  <span class="maf-label">类型</span>
-                  <span class="maf-field-hint">决定 Pans 如何调度该 Agent</span>
-                  <select class="maf-select" bind:value={newAgentKind}>
-                    <option value="echo">测试回声 (echo)</option>
-                    <option value="hermes">Hermes Agent</option>
-                    <option value="pi">Pi（直接任务）</option>
-                    <option value="session">Herdr 终端 Agent (session)</option>
-                  </select>
-                </label>
               </div>
-              {#if newAgentKind === 'session'}
-                <div class="maf-subcard">
-                  <div class="maf-subcard-title">Herdr 终端配置</div>
+              {#if isCli}
+                <div class="maf-mech">
+                  <div class="maf-mech-title"><IconTerminal2 size={14} /> 接入机制 · 本机 CLI 直连</div>
+                  <div class="maf-mech-desc">关闭 stdin，直接运行本机命令；参数里的 <code class="maf-code">{'{prompt}'}</code> 会被替换成对话内容（未写则自动追加在末尾），stdout 作为回复写回任务；取消/超时会终止整个进程组。</div>
+                  <div class="maf-cmd-grid">
+                    <label class="maf-field">
+                      <span class="maf-label">命令</span>
+                      <span class="maf-field-hint">本机 PATH 中可执行的 CLI 命令</span>
+                      <Input class="maf-input maf-input-mono" bind:value={newCliCommand} placeholder="claude" oninput={() => { cliProbeSeq++; cliProbe = { status: 'idle', path: '', version: '', error: '' }; }} />
+                    </label>
+                    <label class="maf-field">
+                      <span class="maf-label">工作目录 cwd <span class="maf-hint">可选</span></span>
+                      <span class="maf-field-hint">留空使用默认工作区</span>
+                      <Input class="maf-input maf-input-mono" bind:value={newCliCwd} placeholder="默认工作区" />
+                    </label>
+                    <label class="maf-field maf-field-full">
+                      <span class="maf-label">参数模板</span>
+                      <span class="maf-field-hint"><code class="maf-code">{'{prompt}'}</code> 占位符会被替换成对话内容</span>
+                      <Input class="maf-input maf-input-mono" bind:value={newCliArgs} placeholder="-p {prompt} --output-format text" />
+                    </label>
+                    <label class="maf-field maf-field-full">
+                      <span class="maf-label">环境变量</span>
+                      <span class="maf-field-hint">每行或逗号分隔一个 KEY=VAL</span>
+                      <Input class="maf-input maf-input-mono" bind:value={newCliEnv} placeholder="CLINE_TRUST_WORKSPACE=1" />
+                    </label>
+                  </div>
+                  <div class={`maf-probe ${cliProbe.status}`}>
+                    {#if cliProbe.status === 'checking'}
+                      <span>检测中…</span>
+                    {:else if cliProbe.status === 'ok'}
+                      <span class="maf-probe-text">✓ 已连接到 <code class="maf-code">{cliProbe.path}</code>{#if cliProbe.version}{' '}<span class="maf-probe-version">{cliProbe.version}</span>{/if}</span>
+                    {:else if cliProbe.status === 'fail'}
+                      <span class="maf-probe-text">✗ {cliProbe.error} — 命令必须在本机 PATH 中可执行{#if selectedCatalog?.install}<span class="maf-probe-install">安装参考：<code class="maf-code">{selectedCatalog.install}</code></span>{/if}</span>
+                    {:else}
+                      <span class="maf-probe-text">尚未检测</span>
+                    {/if}
+                    <button type="button" class="maf-probe-btn" disabled={cliProbe.status === 'checking' || !newCliCommand.trim()} onclick={probeCli}>测试连接</button>
+                  </div>
+                </div>
+              {:else if newAgentKind === 'session'}
+                <div class="maf-mech">
+                  <div class="maf-mech-title"><IconTerminal2 size={14} /> 接入机制 · Herdr 终端会话</div>
+                  <div class="maf-mech-desc">通过本机 Herdr 终端会话调度，需要目标已在 Herdr 中运行且 idle。</div>
                   <div class="maf-fields">
                     <label class="maf-field">
                       <span class="maf-label">终端 Agent</span>
@@ -2744,6 +2873,16 @@
                   <datalist id="harness-list">
                     {#each ['pi', 'codex', 'claude', 'gemini', 'opencode', 'aider', 'goose', 'qwen', 'kimi', 'cline'] as h}<option value={h}></option>{/each}
                   </datalist>
+                </div>
+              {:else}
+                <div class="maf-mech">
+                  <div class="maf-mech-title"><IconRobot size={14} /> 接入机制 · Pans 内置</div>
+                  <div class="maf-mech-desc">
+                    {#if newAgentKind === 'hermes'}Hermes HTTP API（内核已配置 /v1/runs 隔离 profile），无需填写接入参数。
+                    {:else if newAgentKind === 'pi'}Pi JSONL RPC 子进程（内核已配置 pi 路径与模型分配），无需填写接入参数。
+                    {:else}测试回声：不调用模型，仅验证任务链路。
+                    {/if}
+                  </div>
                 </div>
               {/if}
               {#if addError}<div class="maf-error">{addError}</div>{/if}
@@ -2794,7 +2933,7 @@
                   <div class="maf-cand-list">
                     {#each exploreCandidates as c (c.id)}
                       <div class="maf-cand">
-                        <span class="maf-cat-icon">{c.kind === 'session' ? c.cli[0].toUpperCase() : kindIcon(c.kind)}</span>
+                        <span class="maf-cat-icon">{c.kind === 'cli' || c.kind === 'session' ? c.cli[0].toUpperCase() : kindIcon(c.kind)}</span>
                         <div class="maf-cand-main">
                           <div class="maf-cand-name">{c.name} <span class="maf-cand-id">{c.id}</span>{#if c.inferred}<span class="maf-tag">推断</span>{/if}</div>
                           <div class="maf-cand-sub">{c.cli} · {kindLabel(c.kind)}</div>
@@ -2856,6 +2995,7 @@
                     <option value="hermes">Hermes Agent</option>
                     <option value="pi">Pi（直接任务）</option>
                     <option value="session">Herdr（终端 Agent）</option>
+                    <option value="cli">本机 CLI (cli)</option>
                   </select>
                 </label>
               </div>
@@ -2874,6 +3014,33 @@
                     <label class="maf-field">
                       <span class="maf-label">工作目录 cwd <span class="maf-hint">可选</span></span>
                       <Input class="maf-input maf-input-mono" bind:value={editCwd} placeholder="/path/to/project" />
+                    </label>
+                  </div>
+                </div>
+              {/if}
+              {#if editKind === 'cli'}
+                <div class="maf-subcard">
+                  <div class="maf-subcard-title">本机 CLI 配置</div>
+                  <div class="maf-cmd-grid">
+                    <label class="maf-field">
+                      <span class="maf-label">命令</span>
+                      <span class="maf-field-hint">本机 PATH 中可执行的 CLI 命令</span>
+                      <Input class="maf-input maf-input-mono" bind:value={editCliCommand} placeholder="claude" />
+                    </label>
+                    <label class="maf-field">
+                      <span class="maf-label">工作目录 cwd <span class="maf-hint">可选</span></span>
+                      <span class="maf-field-hint">留空使用默认工作区</span>
+                      <Input class="maf-input maf-input-mono" bind:value={editCliCwd} placeholder="默认工作区" />
+                    </label>
+                    <label class="maf-field maf-field-full">
+                      <span class="maf-label">参数模板</span>
+                      <span class="maf-field-hint"><code class="maf-code">{'{prompt}'}</code> 占位符会被替换成对话内容</span>
+                      <Input class="maf-input maf-input-mono" bind:value={editCliArgs} placeholder="-p {prompt} --output-format text" />
+                    </label>
+                    <label class="maf-field maf-field-full">
+                      <span class="maf-label">环境变量</span>
+                      <span class="maf-field-hint">每行或逗号分隔一个 KEY=VAL</span>
+                      <Input class="maf-input maf-input-mono" bind:value={editCliEnv} placeholder="KEY=VAL" />
                     </label>
                   </div>
                 </div>

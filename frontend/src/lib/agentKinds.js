@@ -3,6 +3,7 @@ export const AGENT_KINDS = {
   hermes:  { label: 'Hermes Agent', icon: 'H', color: '#0052b4', gradient: 'linear-gradient(135deg,#0052b4,#57a1f9)' },
   pi:      { label: 'Pi（直接任务）', icon: 'π', color: '#c37827', gradient: 'linear-gradient(135deg,#c37827,#f7b74e)' },
   session: { label: 'Herdr（终端 Agent）', icon: '◉', color: '#6a22b5', gradient: 'linear-gradient(135deg,#6a22b5,#8a48cf)' },
+  cli:     { label: '本机 CLI', icon: '>_', color: '#0f766e', gradient: 'linear-gradient(135deg,#0f766e,#2dd4bf)' },
 };
 
 const ALIASES = { native: 'echo', herdr: 'session' };
