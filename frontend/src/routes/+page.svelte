@@ -39,7 +39,36 @@
     IconBolt,
     IconRobot,
     IconUserPlus,
+    IconSparkles,
+    IconWand,
+    IconTerminal2,
+    IconArrowRight,
   } from '@tabler/icons-svelte';
+
+  const AGENT_CATALOG = [
+    { id: 'claude-code', name: 'Claude Code', tagline: 'Anthropic 官方终端编程 Agent', kind: 'session', agent: 'claude', category: 'coding', tags: ['终端', '官方'], desc: 'Anthropic 官方终端编程 Agent，擅长仓库级读写、重构与测试。', accent: '#d97757' },
+    { id: 'codex', name: 'OpenAI Codex', tagline: 'OpenAI Codex CLI 编码 Agent', kind: 'session', agent: 'codex', category: 'coding', tags: ['终端', '官方'], desc: 'OpenAI Codex CLI，在本地沙箱中执行编码任务。', accent: '#74aa9c' },
+    { id: 'gemini', name: 'Gemini CLI', tagline: 'Google 开源终端 Agent', kind: 'session', agent: 'gemini', category: 'coding', tags: ['终端', '大上下文'], desc: 'Google 开源终端 Agent，大上下文，适合长文档与代码库。', accent: '#8ab4f8' },
+    { id: 'opencode', name: 'OpenCode', tagline: '开源多模型终端编程 Agent', kind: 'session', agent: 'opencode', category: 'coding', tags: ['开源', '多模型'], desc: '开源终端编程 Agent，可切换多家模型。' },
+    { id: 'aider', name: 'Aider', tagline: '老牌结对编程 CLI', kind: 'session', agent: 'aider', category: 'coding', tags: ['开源', 'Git'], desc: '老牌结对编程 CLI，按 git diff 粒度修改代码。' },
+    { id: 'goose', name: 'Goose', tagline: 'Block 开源本地自动化 Agent', kind: 'session', agent: 'goose', category: 'general', tags: ['开源', 'MCP'], desc: 'Block 开源的本地自动化 Agent，工具与 MCP 可扩展。' },
+    { id: 'qwen-code', name: 'Qwen Code', tagline: '通义千问开源终端编程 Agent', kind: 'session', agent: 'qwen', category: 'coding', tags: ['开源', '中文'], desc: '通义千问开源终端编程 Agent。' },
+    { id: 'kimi-cli', name: 'Kimi CLI', tagline: '月之暗面 Kimi 终端 Agent', kind: 'session', agent: 'kimi', category: 'coding', tags: ['中文'], desc: '月之暗面 Kimi 终端 Agent，中文友好。' },
+    { id: 'cline', name: 'Cline', tagline: '开源编程 Agent，逐步可确认', kind: 'session', agent: 'cline', category: 'coding', tags: ['开源'], desc: '开源编程 Agent，每一步操作可人工确认。' },
+    { id: 'pi', name: 'Pi', tagline: 'Pans 内置 pi 协议直接调度', kind: 'pi', category: 'builtin', tags: ['内置', '直接任务'], desc: 'Pans 内置 pi 协议：直接调度所选模型执行任务。' },
+    { id: 'hermes', name: 'Hermes Agent', tagline: 'Hermes 自主 Agent', kind: 'hermes', category: 'builtin', tags: ['内置', '自主编排'], desc: 'Hermes 自主 Agent：MCP 工具、记忆、长任务编排。' },
+    { id: 'echo', name: '测试回声', tagline: '不调用模型的回声 Agent', kind: 'echo', category: 'builtin', tags: ['内置', '调试'], desc: '不调用模型的回声 Agent，用于连通性测试。' },
+  ];
+
+  const EXPLORE_CLIS = ['claude', 'codex', 'gemini', 'opencode', 'aider', 'goose', 'qwen', 'kimi', 'cline', 'crush', 'cursor-agent', 'pi', 'hermes'];
+  const EXPLORE_PROMPT = `请自主探索本机，找出已安装、可直接注册到 Pans 的 AI 终端 Agent CLI。
+
+要求：
+1. 用 \`command -v <cmd>\` 或 \`which <cmd>\` 检查以下命令是否存在于 PATH：claude、codex、gemini、opencode、aider、goose、qwen、kimi、cline、crush、cursor-agent、pi、hermes；也可以顺带查看 ~/.config、~/.claude、~/.codex 等常见配置目录辅助判断。
+2. 只读探索：不要修改任何文件、不要安装软件、不要启动长任务。
+3. 你的最终回复必须是且仅是一个 JSON 数组（不要 markdown 代码围栏、不要任何解释文字），每个元素形如：
+{"id":"kebab-case-id","name":"显示名","cli":"命令名","installed":true,"why":"一句话说明"}
+4. 如果什么都没发现，最终回复就是空数组 []。`;
 
   const SESSION_KEY = 'pans_agent_os_session';
   const AGENT_KEY = 'pans_agent_os_agent';
@@ -106,11 +135,8 @@
   let artifacts = $state([]);
   let chatActivity = $state('');
   let newAgentId = $state('');
-  let newAgentName = $state('');
   let newAgentKind = $state('echo');
   let newHerdrAgent = $state('pi');
-  let newHerdrSession = $state('');
-  let newHerdrCwd = $state('');
   let editingAgent = $state(null);
   let mapPanelOpen = $state(null);
   let editName = $state('');
@@ -119,6 +145,42 @@
   let editSession = $state('');
   let editCwd = $state('');
   let editEnabled = $state(true);
+
+  // add-agent flow (catalog / custom / explore)
+  let addMode = $state('catalog');
+  let catalogQuery = $state('');
+  let catalogCategory = $state('all');
+  let selectedCatalogId = $state('');
+  let addError = $state('');
+  let addingAgent = $state(false);
+  let newAgentName = $state('');
+  let newHerdrSession = $state('');
+  let newHerdrCwd = $state('');
+  let exploreAgent = $state('hermes');
+  let exploreRunning = $state(false);
+  let exploreStatus = $state('queued');
+  let exploreTaskId = $state(null);
+  let exploreCandidates = $state([]);
+  let exploreRaw = $state('');
+  let exploreError = $state('');
+  let exploreStartedAt = $state(0);
+  let exploreElapsed = $state(0);
+  let exploreSeq = 0;
+  let exploreTimer = null;
+
+  let catalogFiltered = $derived(AGENT_CATALOG.filter((c) => {
+    if (catalogCategory !== 'all' && c.category !== catalogCategory) return false;
+    const q = catalogQuery.trim().toLowerCase();
+    if (!q) return true;
+    return [c.name, c.tagline, ...(c.tags || []), c.id].join(' ').toLowerCase().includes(q);
+  }));
+  let selectedCatalog = $derived(AGENT_CATALOG.find((c) => c.id === selectedCatalogId) || null);
+  let catalogIdTaken = $derived(!!selectedCatalog && agents.some((a) => a.id === selectedCatalog.id));
+  let catalogIdOk = $derived(!!selectedCatalog && !!newAgentId.trim() && /^[a-z0-9_-]{1,40}$/.test(newAgentId.trim()) && !agents.some((a) => a.id === newAgentId.trim()));
+  let exploreAvailable = $derived(enabledAgents.filter((a) => a.kind !== 'echo'));
+  let customIdOk = $derived(/^[a-z0-9_-]{1,40}$/.test(newAgentId.trim()));
+  let customSessionOk = $derived(newAgentKind !== 'session' || !!newHerdrAgent.trim());
+  let customValid = $derived(customIdOk && !!newAgentName.trim() && customSessionOk);
 
   // agent map / links
   let links = $state([]);
@@ -1020,19 +1082,43 @@
       artifacts = await api('/artifacts');
     } catch { artifacts = []; }
   }
-  async function registerAgent() {
+  function resetAddFormState() {
+    newAgentId = '';
+    newAgentName = '';
+    newAgentKind = 'echo';
+    newHerdrAgent = 'pi';
+    newHerdrSession = '';
+    newHerdrCwd = '';
+    selectedCatalogId = '';
+    addError = '';
+  }
+  async function commitNewAgent() {
+    if (addingAgent) return;
+    const id = newAgentId.trim();
+    if (agents.some((a) => a.id === id)) {
+      addError = `Agent ID「${id}」已存在。后端会直接覆盖同名 Agent，如需修改请用编辑功能。`;
+      return;
+    }
+    addingAgent = true;
+    addError = '';
     try {
       let config = {};
-      if (newAgentKind === 'herdr' || newAgentKind === 'session') {
+      if (newAgentKind === 'session') {
         config = { agent: (newHerdrAgent.trim() || 'pi') };
         if (newHerdrSession.trim()) config.session = newHerdrSession.trim();
         if (newHerdrCwd.trim()) config.cwd = newHerdrCwd.trim();
       }
       await api('/agents', { method: 'POST', body: JSON.stringify({ id: newAgentId.trim(), name: newAgentName.trim(), kind: newAgentKind, config, workspace: newHerdrCwd.trim(), session_key: newHerdrSession.trim() }) });
-      newAgentId = ''; newAgentName = ''; newHerdrAgent = 'pi'; newHerdrSession = ''; newHerdrCwd = '';
+      resetAddFormState();
       mapPanelOpen = null;
       await Promise.all([loadAgents(), loadModels()]);
-    } catch (e) { alert(e.message); }
+      return true;
+    } catch (e) {
+      addError = e.message;
+      return false;
+    } finally {
+      addingAgent = false;
+    }
   }
   async function toggleAgent(id, enabled) {
     try {
@@ -1053,19 +1139,183 @@
   }
   function openMapAdd() {
     editingAgent = null;
+    exploreSeq++;
+    stopExplorePolling();
+    addMode = 'catalog';
+    catalogQuery = '';
+    catalogCategory = 'all';
+    resetAddFormState();
     mapPanelOpen = mapPanelOpen === 'add' ? null : 'add';
   }
   function openMapEdit(a) {
     startEditAgent(a);
     mapPanelOpen = 'edit';
   }
-  async function submitNewAgent() {
-    await registerAgent();
-    mapPanelOpen = null;
+  function pickCatalog(c) {
+    if (agents.some((a) => a.id === c.id)) return;
+    selectedCatalogId = c.id;
+    newAgentId = c.id;
+    newAgentName = c.name;
+    newAgentKind = c.kind;
+    newHerdrAgent = c.agent || 'pi';
+    newHerdrSession = '';
+    newHerdrCwd = '';
+    addError = '';
+  }
+  function cancelCatalogPick() {
+    selectedCatalogId = '';
+    newAgentId = '';
+    newAgentName = '';
+    newAgentKind = 'echo';
+    newHerdrAgent = 'pi';
+    newHerdrSession = '';
+    newHerdrCwd = '';
+    addError = '';
+  }
+  function editCandidate(c) {
+    addMode = 'custom';
+    newAgentId = c.id || '';
+    newAgentName = c.name || '';
+    newHerdrAgent = c.cli || 'pi';
+    newHerdrSession = '';
+    newHerdrCwd = '';
+    newAgentKind = c.kind || 'session';
+    addError = '';
+    selectedCatalogId = '';
+  }
+  async function quickAddCandidate(c) {
+    try {
+      const config = c.kind === 'session' ? { agent: c.cli } : {};
+      await api('/agents', { method: 'POST', body: JSON.stringify({ id: c.id, name: c.name, kind: c.kind, config, workspace: '', session_key: '' }) });
+      c.added = true;
+      c.addError = '';
+      await Promise.all([loadAgents(), loadModels()]);
+    } catch (e) {
+      c.addError = e.message;
+    }
   }
   function closeMapPanel() {
     mapPanelOpen = null;
     editingAgent = null;
+    exploreSeq++;
+    stopExplorePolling();
+  }
+  function stopExplorePolling() {
+    if (exploreTimer) { clearTimeout(exploreTimer); exploreTimer = null; }
+    exploreRunning = false;
+  }
+  async function startExplore() {
+    if (exploreRunning || !exploreAvailable.some((a) => a.id === exploreAgent)) return;
+    const seq = ++exploreSeq;
+    exploreRunning = true;
+    exploreTaskId = null;
+    exploreStatus = 'queued';
+    exploreCandidates = [];
+    exploreRaw = '';
+    exploreError = '';
+    exploreStartedAt = Date.now();
+    exploreElapsed = 0;
+    try {
+      const t = await api('/tasks', { method: 'POST', body: JSON.stringify({ agent: exploreAgent, input: EXPLORE_PROMPT }) });
+      if (seq !== exploreSeq) return;
+      exploreTaskId = t?.id || null;
+      pollExplore(seq);
+    } catch (e) {
+      if (seq !== exploreSeq) return;
+      exploreRunning = false;
+      exploreStatus = 'failed';
+      exploreError = e.message;
+    }
+  }
+  function pollExplore(seq) {
+    if (seq !== exploreSeq || !exploreTaskId) return;
+    const tickLoop = async () => {
+      if (seq !== exploreSeq || mapPanelOpen !== 'add') return;
+      exploreElapsed = Math.round((Date.now() - exploreStartedAt) / 1000);
+      let t = null;
+      try {
+        t = await api('/tasks/' + exploreTaskId);
+      } catch (e) {
+        if (seq !== exploreSeq) return;
+        exploreRunning = false;
+        exploreStatus = 'failed';
+        exploreError = e.message;
+        return;
+      }
+      if (seq !== exploreSeq || mapPanelOpen !== 'add') return;
+      exploreStatus = t?.status || 'running';
+      if (t?.status === 'completed') {
+        exploreRaw = String(t.result || '');
+        exploreCandidates = parseDiscoverCandidates(exploreRaw);
+        exploreRunning = false;
+        return;
+      }
+      if (t?.status === 'failed' || t?.status === 'cancelled' || t?.status === 'interrupted') {
+        exploreRunning = false;
+        exploreError = t.error || ('探索任务' + (t.status === 'cancelled' ? '已取消' : t.status === 'interrupted' ? '已中断' : '失败'));
+        return;
+      }
+      if (Date.now() - exploreStartedAt > 4 * 60 * 1000) {
+        exploreRunning = false;
+        exploreStatus = 'failed';
+        exploreError = '探索超时（4 分钟），可重试或换个 Agent';
+        return;
+      }
+      exploreTimer = setTimeout(tickLoop, 2500);
+    };
+    exploreTimer = setTimeout(tickLoop, 2500);
+  }
+  function parseDiscoverCandidates(raw) {
+    const text = String(raw || '');
+    const known = new Set(EXPLORE_CLIS);
+    const seen = new Set();
+    const out = [];
+    const push = (cand) => {
+      if (!cand || !cand.id || seen.has(cand.id) || out.length >= 8) return;
+      if (agents.some((a) => a.id === cand.id)) return;
+      seen.add(cand.id);
+      out.push({ ...cand, added: false, addError: '' });
+    };
+    const mkCand = (cliRaw, nameRaw, idRaw, whyRaw) => {
+      const cli = String(cliRaw || '').trim().toLowerCase();
+      if (!cli) return null;
+      const id = String(idRaw || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
+        || cli.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+      if (!/^[a-z0-9_-]{1,40}$/.test(id)) return null;
+      const kind = cli === 'hermes' ? 'hermes' : cli === 'pi' ? 'pi' : 'session';
+      const name = String(nameRaw || '').trim() || (AGENT_CATALOG.find((c) => c.agent === cli || c.id === id)?.name) || cli;
+      const cand = { id, name, cli, kind, why: String(whyRaw || '').trim(), inferred: false };
+      if (kind === 'session') cand.config = { agent: cli };
+      return cand;
+    };
+    const stripped = text.replace(/```[a-zA-Z]*\s*([\s\S]*?)```/g, (_m, inner) => inner);
+    const start = stripped.indexOf('[');
+    const end = stripped.lastIndexOf(']');
+    if (start !== -1 && end > start) {
+      try {
+        const parsed = JSON.parse(stripped.slice(start, end + 1));
+        const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.candidates) ? parsed.candidates : null);
+        if (arr) {
+          for (const item of arr) {
+            if (!item || typeof item !== 'object') continue;
+            if (item.installed === false) continue;
+            const cand = mkCand(item.cli, item.name, item.id, item.why);
+            if (cand) push(cand);
+          }
+          if (out.length) return out;
+        }
+      } catch { /* fall through to heuristic */ }
+    }
+    for (const cli of EXPLORE_CLIS) {
+      const re = new RegExp('(^|[^a-z0-9_-])' + cli.replace(/[-]/g, '\\-') + '($|[^a-z0-9_-])', 'i');
+      const nearInstall = /已安装|installed|found|✓|✔|\/(?:usr|opt|home|Users)\/[^\s"']*|~\/\.[a-z]/i;
+      if (re.test(text) && nearInstall.test(text)) {
+        const cat = AGENT_CATALOG.find((c) => c.agent === cli || c.id === cli);
+        const cand = mkCand(cli, cat?.name, cat?.id || cli, '根据回复推断已安装');
+        if (cand) { cand.inferred = true; push(cand); }
+      }
+    }
+    return out;
   }
   async function saveAgentEdit(id) {
     try {
@@ -2305,54 +2555,229 @@
               <span class="maf-head-icon"><IconRobot size={16} /></span>
               <div class="maf-head-text">
                 <div class="maf-title">新增 Agent</div>
-                <div class="maf-subtitle">注册一个可被调度的 Agent，id 创建后不可修改</div>
+                <div class="maf-subtitle">从推荐目录选择、手动注册，或让已接入 Agent 自主探索本机</div>
               </div>
               <button class="maf-close" onclick={closeMapPanel} title="关闭" aria-label="关闭"><IconX size={16} /></button>
             </div>
-            <div class="maf-grid">
-              <label class="maf-field">
-                <span class="maf-label">Agent ID <span class="maf-hint">小写，如 coder</span></span>
-                <Input class="maf-input maf-input-mono" bind:value={newAgentId} placeholder="coder" />
-              </label>
-              <label class="maf-field">
-                <span class="maf-label">名称</span>
-                <Input class="maf-input" bind:value={newAgentName} placeholder="显示名称" />
-              </label>
-              <label class="maf-field">
-                <span class="maf-label">类型</span>
-                <select class="maf-select" bind:value={newAgentKind}>
-                  <option value="echo">测试回声 (echo)</option>
-                  <option value="hermes">Hermes Agent</option>
-                  <option value="pi">Pi（直接任务）</option>
-                  <option value="session">Herdr（终端 Agent）</option>
-                </select>
-              </label>
+            <div class="maf-tabs" role="tablist">
+              <button class="maf-tab" class:active={addMode === 'catalog'} onclick={() => { addMode = 'catalog'; }} role="tab"><IconSparkles size={14} /> 推荐目录</button>
+              <button class="maf-tab" class:active={addMode === 'custom'} onclick={() => { addMode = 'custom'; }} role="tab"><IconWand size={14} /> 自定义添加</button>
+              <button class="maf-tab" class:active={addMode === 'explore'} onclick={() => { addMode = 'explore'; }} role="tab"><IconSearch size={14} /> 让 Agent 自主探索</button>
             </div>
-            {#if newAgentKind === 'session' || newAgentKind === 'herdr'}
-              <div class="maf-subcard">
-                <div class="maf-subcard-title">Herdr 终端配置</div>
-                <div class="maf-subgrid">
-                  <label class="maf-field">
-                    <span class="maf-label">终端 Agent</span>
-                    <Input class="maf-input maf-input-mono" bind:value={newHerdrAgent} list="harness-list" placeholder="pi / codex / claude" />
-                  </label>
-                  <label class="maf-field">
-                    <span class="maf-label">Session <span class="maf-hint">可选</span></span>
-                    <Input class="maf-input maf-input-mono" bind:value={newHerdrSession} placeholder="session id" />
-                  </label>
-                  <label class="maf-field">
-                    <span class="maf-label">工作目录 cwd <span class="maf-hint">可选</span></span>
-                    <Input class="maf-input maf-input-mono" bind:value={newHerdrCwd} placeholder="/path/to/project" />
-                  </label>
+            {#if addMode === 'catalog'}
+              <div class="maf-catalog-toolbar">
+                <span class="maf-cat-search-wrap">
+                  <IconSearch size={14} class="maf-cat-search-icon" />
+                  <Input class="maf-input maf-cat-search" bind:value={catalogQuery} placeholder="搜索 Agent，如 Claude / Codex / 开源" />
+                </span>
+                <span class="maf-filter-group">
+                  {#each [['all', '全部'], ['coding', '编程'], ['general', '通用'], ['builtin', '内置']] as [val, label]}
+                    <button class="maf-filter" class:active={catalogCategory === val} onclick={() => { catalogCategory = val; }}>{label}</button>
+                  {/each}
+                </span>
+              </div>
+              {#if catalogFiltered.length === 0}
+                <div class="maf-empty">
+                  <span>没有匹配的 Agent</span>
+                  <button class="maf-filter" onclick={() => { addMode = 'custom'; }}>切到自定义添加</button>
+                </div>
+              {:else}
+                <div class="maf-cat-grid">
+                  {#each catalogFiltered as c (c.id)}
+                    {@const exists = agents.some((a) => a.id === c.id)}
+                    <div class="maf-cat-card" class:selected={selectedCatalogId === c.id} class:exists role="button" tabindex="0" onclick={() => pickCatalog(c)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickCatalog(c); } }}>
+                      <div class="maf-cat-head">
+                        <span class="maf-cat-icon" style={c.accent ? `color:${c.accent}` : ''}>{c.kind === 'session' && c.agent ? c.agent[0].toUpperCase() : agentIcon(c.kind)}</span>
+                        <span class="maf-cat-name">{c.name}</span>
+                        {#if selectedCatalogId === c.id}<span class="maf-cat-picked">已选择</span>{/if}
+                      </div>
+                      <div class="maf-cat-tagline">{c.tagline}</div>
+                      <div class="maf-cat-tags">{#each c.tags as t}<span class="maf-tag">{t}</span>{/each}</div>
+                      <div class="maf-cat-foot">
+                        <span class="maf-cat-kind">{kindLabel(c.kind)}</span>
+                        {#if exists}
+                          <button class="maf-cat-add" disabled title="该 Agent 已添加">已添加</button>
+                        {:else}
+                          <button class="maf-cat-add" onclick={(e) => { e.stopPropagation(); pickCatalog(c); }}>选择</button>
+                        {/if}
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+              {#if selectedCatalog}
+                <div class="maf-subcard maf-catalog-confirm">
+                  <div class="maf-subcard-title">确认添加 · {selectedCatalog.name}</div>
+                  <div class="maf-info">将作为 <b>{kindLabel(selectedCatalog.kind)}</b> 接入{#if selectedCatalog.kind === 'session'} · 通过 Herdr 管理 <b class="maf-mono">{selectedCatalog.agent}</b> 终端会话，请确认本机已安装该 CLI{:else} · 由 Pans 直接调度{/if}</div>
+                  <div class="maf-fields">
+                    <label class="maf-field">
+                      <span class="maf-label">Agent ID</span>
+                      <span class="maf-field-hint">小写字母、数字、-或_，创建后不可修改</span>
+                      <Input class="maf-input maf-input-mono" bind:value={newAgentId} placeholder="claude-code" />
+                    </label>
+                    <label class="maf-field">
+                      <span class="maf-label">名称</span>
+                      <span class="maf-field-hint">显示名称</span>
+                      <Input class="maf-input" bind:value={newAgentName} placeholder="显示名称" />
+                    </label>
+                    {#if selectedCatalog.kind === 'session'}
+                      <label class="maf-field">
+                        <span class="maf-label">终端 CLI 命令</span>
+                        <span class="maf-field-hint">Herdr 启动的终端命令</span>
+                        <Input class="maf-input maf-input-mono" bind:value={newHerdrAgent} placeholder="claude" />
+                      </label>
+                      <label class="maf-field">
+                        <span class="maf-label">Session</span>
+                        <span class="maf-field-hint">可选，已有会话 id</span>
+                        <Input class="maf-input maf-input-mono" bind:value={newHerdrSession} placeholder="session id" />
+                      </label>
+                      <label class="maf-field maf-field-full">
+                        <span class="maf-label">工作目录 cwd</span>
+                        <span class="maf-field-hint">可选，Agent 默认工作目录</span>
+                        <Input class="maf-input maf-input-mono" bind:value={newHerdrCwd} placeholder="/path/to/project" />
+                      </label>
+                    {/if}
+                  </div>
+                  {#if catalogIdTaken}
+                    <div class="maf-error">Agent ID「{selectedCatalog.id}」已存在，请换一个 id</div>
+                  {/if}
+                  {#if addError}<div class="maf-error">{addError}</div>{/if}
+                  <div class="maf-actions">
+                    <Button type="button" size="lg" class="maf-submit" disabled={!catalogIdOk || addingAgent} onclick={() => commitNewAgent()}>{addingAgent ? '添加中…' : '确认添加'}</Button>
+                    <Button type="button" variant="ghost" size="lg" class="maf-cancel" onclick={cancelCatalogPick}><IconX size={15} /> 取消选择</Button>
+                    <span class="maf-foot-hint">id 创建后不可修改</span>
+                  </div>
+                </div>
+              {/if}
+            {:else if addMode === 'custom'}
+              <div class="maf-fields">
+                <label class="maf-field">
+                  <span class="maf-label">Agent ID</span>
+                  <span class="maf-field-hint">小写字母、数字、-或_，创建后不可修改</span>
+                  <Input class="maf-input maf-input-mono" bind:value={newAgentId} placeholder="coder" />
+                  {#if newAgentId.trim() && !customIdOk}<span class="maf-field-err">格式不正确（小写字母、数字、-或_，≤40）</span>{/if}
+                </label>
+                <label class="maf-field">
+                  <span class="maf-label">名称</span>
+                  <span class="maf-field-hint">显示名称，必填</span>
+                  <Input class="maf-input" bind:value={newAgentName} placeholder="显示名称" />
+                </label>
+                <label class="maf-field maf-field-full">
+                  <span class="maf-label">类型</span>
+                  <span class="maf-field-hint">决定 Pans 如何调度该 Agent</span>
+                  <select class="maf-select" bind:value={newAgentKind}>
+                    <option value="echo">测试回声 (echo)</option>
+                    <option value="hermes">Hermes Agent</option>
+                    <option value="pi">Pi（直接任务）</option>
+                    <option value="session">Herdr 终端 Agent (session)</option>
+                  </select>
+                </label>
+              </div>
+              {#if newAgentKind === 'session'}
+                <div class="maf-subcard">
+                  <div class="maf-subcard-title">Herdr 终端配置</div>
+                  <div class="maf-fields">
+                    <label class="maf-field">
+                      <span class="maf-label">终端 Agent</span>
+                      <span class="maf-field-hint">本机已安装的终端 CLI 命令，必填</span>
+                      <Input class="maf-input maf-input-mono" bind:value={newHerdrAgent} list="harness-list" placeholder="pi / codex / claude" />
+                      {#if !newHerdrAgent.trim()}<span class="maf-field-err">session 类型必须填写终端 CLI 命令</span>{/if}
+                    </label>
+                    <label class="maf-field">
+                      <span class="maf-label">Session</span>
+                      <span class="maf-field-hint">可选，已有会话 id</span>
+                      <Input class="maf-input maf-input-mono" bind:value={newHerdrSession} placeholder="session id" />
+                    </label>
+                    <label class="maf-field maf-field-full">
+                      <span class="maf-label">工作目录 cwd</span>
+                      <span class="maf-field-hint">可选，Agent 默认工作目录</span>
+                      <Input class="maf-input maf-input-mono" bind:value={newHerdrCwd} placeholder="/path/to/project" />
+                    </label>
+                  </div>
+                  <datalist id="harness-list">
+                    {#each ['pi', 'codex', 'claude', 'gemini', 'opencode', 'aider', 'goose', 'qwen', 'kimi', 'cline'] as h}<option value={h}></option>{/each}
+                  </datalist>
+                </div>
+              {/if}
+              {#if addError}<div class="maf-error">{addError}</div>{/if}
+              <div class="maf-actions">
+                <Button type="button" size="lg" class="maf-submit" disabled={!customValid || addingAgent} onclick={() => commitNewAgent()}>{addingAgent ? '添加中…' : '添加 Agent'}</Button>
+                <Button type="button" variant="ghost" size="lg" class="maf-cancel" onclick={() => { addError = ''; }}><IconX size={15} /> 清空</Button>
+                <span class="maf-foot-hint">id 创建后不可修改</span>
+              </div>
+            {:else}
+              <div class="maf-explore-card">
+                <span class="maf-explore-icon"><IconSparkles size={16} /></span>
+                <div>
+                  <div class="maf-explore-title">让 Agent 自主探索本机</div>
+                  <div class="maf-info">选一个已接入且启用的 Agent，它会检查本机 PATH 和常见配置，找出已安装、可注册的 Agent CLI，带回候选让你一键加入。探索期间不会修改文件或安装软件。</div>
                 </div>
               </div>
+              {#if exploreAvailable.length === 0}
+                <div class="maf-info">还没有已接入且启用的可用 Agent（echo 除外）。请先<button type="button" class="maf-link" onclick={() => { addMode = 'catalog'; }}>从推荐目录</button>或<button type="button" class="maf-link" onclick={() => { addMode = 'custom'; }}>自定义</button>添加一个。</div>
+              {:else}
+                <div class="maf-explore-row">
+                  <span class="maf-label" style="margin:0">探索者</span>
+                  <select class="maf-select maf-explore-select" bind:value={exploreAgent} disabled={exploreRunning}>
+                    {#each exploreAvailable as a (a.id)}
+                      <option value={a.id}>{a.name}（{a.id} · {kindLabel(a.kind)}）</option>
+                    {/each}
+                  </select>
+                  <Button type="button" size="lg" class="maf-submit maf-explore-btn" disabled={exploreRunning} onclick={startExplore}>
+                    {#if exploreRunning}<span class="maf-spinner"></span> 探索中…{:else}<IconSearch size={15} /> 开始探索{/if}
+                  </Button>
+                </div>
+                {#if exploreRunning || exploreTaskId}
+                  <div class="maf-explore-status">
+                    {#if exploreRunning}<span class="maf-spinner"></span>{/if}
+                    <span>
+                      {#if exploreRunning}
+                        {exploreStatus === 'queued' ? '已排队，等待 Agent 接单…' : 'Agent 正在探索本机…'}
+                        {exploreElapsed ? `（已 ${exploreElapsed}s）` : ''}
+                      {:else if exploreStatus === 'completed'}
+                        探索完成，发现 {exploreCandidates.length} 个候选
+                      {:else}
+                        探索失败：{exploreError || '未知原因'}
+                      {/if}
+                    </span>
+                  </div>
+                {/if}
+                {#if exploreError && !exploreRunning}<div class="maf-error">{exploreError}</div>{/if}
+                {#if exploreCandidates.length > 0}
+                  <div class="maf-cand-list">
+                    {#each exploreCandidates as c (c.id)}
+                      <div class="maf-cand">
+                        <span class="maf-cat-icon">{c.kind === 'session' ? c.cli[0].toUpperCase() : agentIcon(c.kind)}</span>
+                        <div class="maf-cand-main">
+                          <div class="maf-cand-name">{c.name} <span class="maf-cand-id">{c.id}</span>{#if c.inferred}<span class="maf-tag">推断</span>{/if}</div>
+                          <div class="maf-cand-sub">{c.cli} · {kindLabel(c.kind)}</div>
+                          {#if c.why}<div class="maf-cand-why">{c.why}</div>{/if}
+                          {#if c.addError}<div class="maf-error">{c.addError}</div>{/if}
+                        </div>
+                        <div class="maf-cand-actions">
+                          {#if c.added}
+                            <span class="maf-cand-added"><IconCheck size={14} /> 已加入</span>
+                          {:else if agents.some((a) => a.id === c.id)}
+                            <span class="maf-cand-added" style="color:#a4a4a4">已存在</span>
+                          {:else}
+                            <button class="maf-cand-btn" onclick={() => quickAddCandidate(c)}>一键加入</button>
+                            <button class="maf-cand-btn ghost" onclick={() => editCandidate(c)}>编辑后添加</button>
+                          {/if}
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                {:else if exploreStatus === 'completed'}
+                  <div class="maf-info">没有发现新的可接入 Agent。可以换个已接入 Agent 再试，或手动添加。</div>
+                {/if}
+                {#if exploreRaw}
+                  <details class="maf-raw">
+                    <summary>查看 Agent 原始回复</summary>
+                    <pre>{exploreRaw}</pre>
+                  </details>
+                {/if}
+              {/if}
             {/if}
-            <div class="maf-actions">
-              <Button type="button" size="lg" class="maf-submit" onclick={submitNewAgent}><IconPlus size={15} /> 添加 Agent</Button>
-              <Button type="button" variant="ghost" size="lg" class="maf-cancel" onclick={closeMapPanel}><IconX size={15} /> 取消</Button>
-              <span class="maf-foot-hint">id 创建后不可修改</span>
-            </div>
-            <datalist id="harness-list"><option value="pi"></option><option value="codex"></option><option value="claude"></option></datalist>
           {:else if mapPanelOpen === 'edit'}
             {@const ea = (agents || []).find((a) => a.id === editingAgent)}
             {#if ea}
