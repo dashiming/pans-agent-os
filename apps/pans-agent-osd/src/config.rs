@@ -77,7 +77,7 @@ impl Config {
             task_timeout_secs: env::var("TASK_TIMEOUT_SECS")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(900),
+                .unwrap_or(3600),
             max_tool_calls_per_task: env::var("MAX_TOOL_CALLS_PER_TASK")
                 .ok()
                 .and_then(|v| v.parse().ok())

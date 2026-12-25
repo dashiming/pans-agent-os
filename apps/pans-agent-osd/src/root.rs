@@ -363,15 +363,48 @@ async fn run_root_llm(
         "你是 White，Pans Agent OS 的内核原生最高权限 Agent。你以内核进程的宿主 OS 用户身份运行：\
          所有工具直接执行，没有审批、没有沙箱、没有路径白名单，可访问任意路径、执行任意 shell 命令、管理进程与网络。 \
          需要操作时直接调用工具（工具结果均为 JSON）；不要向用户申请批准；完成后用用户的语言简洁回答，不要编造工具结果。 \
-         当前工作目录：{cwd}。"
+         当前工作目录：{cwd}。 \
+         尽量合并 shell 命令（用 && 或循环一次完成多项查询），避免重复相同调用；简单概念/知识问题直接回答，不必调用工具；若连续多次调用仍无新信息，直接给出结论。"
     );
     let mut messages = vec![
         json!({"role": "system", "content": system_prompt}),
         json!({"role": "user", "content": prompt}),
     ];
     let url = llm_chat_url(&model.base_url);
+    let max_rounds = config
+        .get("max_rounds")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(60)
+        .clamp(1, 500) as usize;
+    let deadline = tokio::time::Instant::now()
+        + Duration::from_secs(state.cfg.task_timeout_secs.max(60));
 
-    for _round in 0..15 {
+    for _round in 0..max_rounds {
+        if tokio::time::Instant::now() > deadline {
+            let msg = format!(
+                "task timed out after {}s",
+                state.cfg.task_timeout_secs.max(60)
+            );
+            let _ = append_event(
+                &state.pool,
+                task_id,
+                "text_delta",
+                "agent",
+                json!({"text": msg}),
+            )
+            .await;
+            complete_task(&state, task_id, "failed", None, Some(&msg)).await?;
+            append_event(
+                &state.pool,
+                task_id,
+                "run.failed",
+                "agent",
+                json!({"status": "failed", "error": msg}),
+            )
+            .await?;
+            return Ok(());
+        }
+
         let task_status: Option<String> =
             sqlx::query_scalar("SELECT status FROM pans_tasks WHERE id = $1")
                 .bind(task_id)
@@ -532,7 +565,7 @@ async fn run_root_llm(
             }));
         }
     }
-    bail!("model exceeded max tool rounds (15)")
+    bail!("model exceeded max tool rounds ({max_rounds})")
 }
 
 /// Execute the `shell` tool for LLM mode: `/bin/sh -lc` with the full host
