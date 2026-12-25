@@ -1500,8 +1500,12 @@ mod tests {
     fn strip_ansi_removes_csi_and_osc() {
         assert_eq!(strip_ansi("\x1b[31mred\x1b[0m"), "red");
         assert_eq!(strip_ansi("\x1b[1;32mgreen\x1b[m plain"), "green plain");
-        // OSC sequences end at the ';' string terminator (terminated by BEL here).
-        assert_eq!(strip_ansi("\x1b]8;;http://x\x07link\x1b]8;;\x07"), "link");
+        // OSC payload (including ';' and URLs) is consumed until ST (BEL or ESC \).
+        assert_eq!(strip_ansi("\x1b]0;title\x07body"), "body");
+        assert_eq!(strip_ansi("\x1b]8;;http://x\x07link\x1b]8;;\x07done"), "linkdone");
+        assert_eq!(strip_ansi("\x1b]0;title\x1b\\body"), "body");
+        // A lone ESC (not ST) ends the OSC scan; the rest is treated as escape-free text.
+        assert_eq!(strip_ansi("\x1b]0;t\x1bxbody"), "");
         // Two-char escapes (ESC ( B) consume one more char.
         assert_eq!(strip_ansi("\x1b(Bplain"), "plain");
         assert_eq!(strip_ansi("no escapes"), "no escapes");
