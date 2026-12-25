@@ -88,8 +88,8 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
   - Pi：`session_id` → `--session-id <id> --session-dir <PI_SESSION_DIR>`，跨任务复用同一 session 文件；
   - Echo：无状态。
 - **历史渲染**：`GET /pans/api/tasks?session_id=&limit=100` 按创建时间升序渲染为气泡（用户消息 + 助手结果/错误/运行中），每 1.5s 轮询；运行中气泡附带最近事件提示（`tool.start / tool.call / status`）。
-- **控制台联动**：审批中心待审批数显示在「控制台」标签角标；任务详情面板每 1.5s 刷新事件时间线。
-- **Dashboard / 控制台分离**：顶部三个标签 `对话框 / Dashboard / 控制台`。Dashboard 只做总览（任务状态计数、待审批、记忆、工具调用、产物、Agent 连线数、接入 Agent 卡片、最近任务、运行健康）；控制台负责操作（Agent 协调地图、Agent Manager、新任务、任务列表、产物、审批中心、记忆、任务详情）。
+- **智能体联动**：审批中心待审批数显示在「智能体」标签角标；任务详情面板每 1.5s 刷新事件时间线。
+- **Dashboard / 智能体分离**：顶部三个标签 `对话框 / Dashboard / 智能体`。Dashboard 只做总览（任务状态计数、待审批、记忆、工具调用、产物、Agent 连线数、接入 Agent 卡片、最近任务、运行健康）；智能体负责操作（Agent 协调地图、Agent Manager、新任务、任务列表、产物、审批中心、记忆、任务详情）。
 - **对话框分派**：输入框上方 `分派给` Agent 胶囊（按 kind 画大图标），点击切换本次任务执行 Agent 并持久化到 localStorage；地图卡片上的「派任务」直接切到对话框并选中该 Agent；若当前 Agent 有下游连线则显示 `下游 → …` 提示。
 - **会话历史**：会话记录一直保存在 `pans_tasks.session_id`（不会因「＋ 新会话」删除）。`GET /pans/api/sessions` 按 `session_id` 聚合返回 `{session_id, title(首条 prompt), last_agent, last_status, task_count, created_at, last_activity}`，按最近活动倒序（最多 100 条）；对话框底部下拉框列出历史会话，可随时切回（切换会重置本地缓存并重新拉取该会话任务），点「＋ 新会话」只生成新的 `session_id` 并清空当前视图，旧会话仍在列表里。
 - **限制**：Phase 1 的对话是“任务式聊天”，不是 WebSocket 流式 token 推送；输出在任务完成后整段显示，运行中只显示状态与工具活动。
@@ -98,7 +98,7 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 
 - **数据表**：`pans_agent_links(id uuid, from_agent → pans_agent_profiles.id, to_agent → pans_agent_profiles.id, label, created_at)`，方向表示上游 → 下游，禁止自环，`(from_agent, to_agent)` 唯一；删除 Agent 级联删除连线。
 - **API**：`GET /pans/api/links` · `POST /pans/api/links {from_agent, to_agent, label?}`（重复对更新 label） · `DELETE /pans/api/links/{id}`；`GET /pans/api/stats` 增加 `agent_links` 计数。
-- **控制台地图（Console 页顶部）**：每个已注册 Agent 一张大图标卡片（E / H / π / ⇄，按 kind 着色），**左右各有一个小圆点端口**（左=输入、右=输出，悬停高亮放大），SVG 箭头连线；**点击连线**：点节点或任一端口即从右侧输出口拉出一条蓝色流动**虚线**跟随鼠标，点击目标 Agent 完成连线（方向 源→目标；点击同一节点/空白或按 Esc 取消，悬停目标高亮并显示「连线中：A → B」）；同时保留**拖拽连线**：拖动节点到另一 Agent 上松开建立连线（拖动中目标高亮，连线后节点弹回，已有同向连线跳过）；**拖到空白处**调整位置（localStorage `pans_agent_os_map_positions_v2` 存自定义坐标，默认 2×3 网格）；**点击连线取消**：每条连线有 18px 透明热区、悬停变红、点击删除；底部连线胶囊 × 也可删除；节点保留「派任务」按钮。
+- **智能体地图（Console 页顶部）**：每个已注册 Agent 一张大图标卡片（E / H / π / ⇄，按 kind 着色），**左右各有一个小圆点端口**（左=输入、右=输出，悬停高亮放大），SVG 箭头连线；**点击连线**：点节点或任一端口即从右侧输出口拉出一条蓝色流动**虚线**跟随鼠标，点击目标 Agent 完成连线（方向 源→目标；点击同一节点/空白或按 Esc 取消，悬停目标高亮并显示「连线中：A → B」）；同时保留**拖拽连线**：拖动节点到另一 Agent 上松开建立连线（拖动中目标高亮，连线后节点弹回，已有同向连线跳过）；**拖到空白处**调整位置（localStorage `pans_agent_os_map_positions_v2` 存自定义坐标，默认 2×3 网格）；**点击连线取消**：每条连线有 18px 透明热区、悬停变红、点击删除；底部连线胶囊 × 也可删除；节点保留「派任务」按钮。
 - **连线上状态流动**：地图连线根据上游 Agent 的 `status` 变色/动画（`working` 蓝色流动虚线，`blocked` 琥珀色，`idle` 暗色）。
 - **已实现自动串联**：任务 `completed` 后，`events::complete_task` 调用 `scheduler::enqueue_downstream`，按 `pans_agent_links` 出边（目标 `enabled=true` 且 `depth < MAX_CHAIN_DEPTH`，默认 3）创建下游任务：`status='queued'`、`parent_task_id`、`chain_depth`、`source_link_id`，prompt 带原始任务、上游结果（截断 6000 字符）和 link label；源任务追加 `chain.spawned`，下游记录 `task.created`（actor=scheduler）。后台 `run_chain_dispatcher` 每 800ms 按容量（`MAX_ACTIVE_TASKS`）认领并启动 queued 串联任务；禁用目标不入队；循环由深度上限截断；每个环节仍是独立 task，可审批/审计；`session_id` 沿用源任务，便于在对话框看到整条链。
 
@@ -106,7 +106,7 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 
 - Herdr 核心 = 上游 `herdr`（当前 0.9.5），二进制由 Agent OS 管理在 `<CODE_DIR>/bin/herdr-core`（env `HERDR_BIN`，socket `~/.config/herdr/herdr.sock`），server 运行中，fleet 有 3 个 idle agent：`pi`（w2:p1）、`codex`（w2:p2）、`claude`（w2:p3）。
 - 机制：herdr 管理终端窗格里的 coding agent，CLI 支持 `herdr agent list`、`agent prompt <name> "task" --wait`、`agent read`、`agent send-keys`、多 session（`--session`）与 workspace；适合作为外部「agent 执行池」。
-- **Pans Agent OS 把上游 herdr 核心整合为一等 `kind=session` 适配器**（见 §6）：通过核心 CLI 把任务派给终端 Agent 会话，读结果写 `pans_tasks` 审计；Mac 上原有 3 个常量 Agent 迁移为 `pi-session` / `codex-session` / `claude-session`（`kind=session`, config `{"agent":"pi"}` 等）并在控制台地图显示。`kind=session` 在 UI 显示「Herdr（终端 Agent）」；API 仍接受旧 `kind=herdr` 输入并归一为 `session`（不再存储），DB 迁移 0012 已把旧 `kind=herdr` 行归一为 `session`。不再使用自研常驻 PTY 引擎代码。
+- **Pans Agent OS 把上游 herdr 核心整合为一等 `kind=session` 适配器**（见 §6）：通过核心 CLI 把任务派给终端 Agent 会话，读结果写 `pans_tasks` 审计；Mac 上原有 3 个常量 Agent 迁移为 `pi-session` / `codex-session` / `claude-session`（`kind=session`, config `{"agent":"pi"}` 等）并在智能体地图显示。`kind=session` 在 UI 显示「Herdr（终端 Agent）」；API 仍接受旧 `kind=herdr` 输入并归一为 `session`（不再存储），DB 迁移 0012 已把旧 `kind=herdr` 行归一为 `session`。不再使用自研常驻 PTY 引擎代码。
 
 ## 6. Agent 适配器
 
@@ -133,9 +133,9 @@ Herdr 适配器细节：派发前检查目标核心 agent 必须 `idle/done`（`
 - **数据表**：`pans_model_endpoints`（`id, name, base_url UNIQUE, api_key, protocol, source manual|scan, status, latency_ms, models jsonb, active_requests, last_seen, last_error, created_at, updated_at`）；`pans_agent_profiles.model_endpoint_id / model_name`（`ON DELETE SET NULL`）。API 永远不返回 `api_key`。
 - **发现（`models.rs`）**：`POST /pans/api/models/scan` 扫描 `MODEL_SCAN_SUBNETS`（未设置时从本机 `ifconfig`/`ip` 取 RFC1918 网段按 /24）与 `MODEL_SCAN_HOSTS`（如 Tailscale 对端）上的 `MODEL_SCAN_PORTS`（默认 3425,8000,8081,8082,11434,64187 等）；先直接探测额外主机避免被局域网并发 TCP 扫描饿死，再用信号量并发 TCP 探测（280ms 超时）后对开放端口探测：① `GET {base}/v1/models`（OpenAI 兼容，解析 id/context_length/max_model_len 等）② 失败时回退 Ollama `/api/tags`；③ 活跃请求：Prometheus `/metrics` 聚合 `num_running_reqs`/`num_requests_running`/`requests_processing`/`request_running`，否则 llama.cpp `/slots` 统计 `is_processing`。`POST /models/refresh` 重探所有已保存端点；`POST/DELETE /models/endpoints` 手动增删并立即探测。
 - **机器自动识别（`resolve_machine_label`）**：扫描/刷新时对 `machine` 为空的端点自动推断机器名——优先级：`MODEL_MACHINE_LABELS=ip=label,...` 手工映射 → 本机 IP（127.0.0.1/localhost/ifconfig|ip 本地地址）→ `PANS_NODE_NAME` → `tailscale status --json`（匹配 `Self`/`Peer` 的 `TailscaleIPs` 与 `CurAddr` 局域网 IP 的对端 `HostName`，`*spark*` 归一为 `DGX Spark`、`*macbook*` → `Mac M5`、`*mac-mini*/hiscene` → `Mac mini`）→ 反向 DNS（`dig -x`/`host`/`getent`，忽略 PTR 仍是 IP 的结果）。已有手工 `machine` 不会被覆盖；无法推断时保持空，可在 UI「标注机器」或 `PATCH /models/endpoints/{id}` 修改。实测 Mac 扫描后 100.82.102.7 与 192.168.18.7 自动标为 `DGX Spark`，127.0.0.1:3425 为 `Mac M5`；Spark 本机/局域网/docker 网桥端点自动标为 `DGX Spark`；反向 DNS 无名的 `192.168.18.14:8081` 保持未标注（可手动或 env 标注）。
-- **“正在调用”与分配**：`GET /pans/api/models` 每个端点返回 `models`、`active_requests`（服务端指标）、`active_calls`（每条含 `task_id / agent_id / agent_host / model_name / status / prompt`）、`active_tasks` 计数以及 `assigned_agents`（id/status/host/model_name）；`PATCH /pans/api/models/endpoints/{id}` 可改 `machine`/`name` 机器标注。`POST /pans/api/agents/{id}/model {endpoint_id, model}` 校验模型在该端点的 `models` 列表中后写入分配；`endpoint_id=null` 清除。Agent 所属机器 `host` 来自 `PANS_NODE_NAME`（Mac=`Mac M5`，Spark=`DGX Spark`；启动时回填空值，注册时写入），并显示在控制台地图卡片、Dashboard、Agent Manager 与大模型分配行。
+- **“正在调用”与分配**：`GET /pans/api/models` 每个端点返回 `models`、`active_requests`（服务端指标）、`active_calls`（每条含 `task_id / agent_id / agent_host / model_name / status / prompt`）、`active_tasks` 计数以及 `assigned_agents`（id/status/host/model_name）；`PATCH /pans/api/models/endpoints/{id}` 可改 `machine`/`name` 机器标注。`POST /pans/api/agents/{id}/model {endpoint_id, model}` 校验模型在该端点的 `models` 列表中后写入分配；`endpoint_id=null` 清除。Agent 所属机器 `host` 来自 `PANS_NODE_NAME`（Mac=`Mac M5`，Spark=`DGX Spark`；启动时回填空值，注册时写入），并显示在智能体地图卡片、Dashboard、Agent Manager 与大模型分配行。
 - **应用**：`pi` 适配器在任务启动时读取 Agent 的分配：若是已发现端点，写入 `pi-agent/models.json` 的 `pans-<endpoint前8位>` provider（`api=openai-completions`、`baseUrl` 自动补 `/v1`、`apiKey` 空则 `none`、`contextWindow` 取端点 context_length 默认 131072、`maxTokens=32768`），并以 `--provider/--model` 启动 Pi；事件 `run.started` 记录 provider/model。`hermes`/`Herdr` 的模型由各自 harness 配置管理，内核只记录分配用于统计与后续编排；`echo` 无模型。
-- **前端（大模型 tab）**：顶部 6 个标签 `对话 / 控制台 / 纵览 / 大模型 / 插件 / 记忆`；大模型页含统计卡（端点数/在线/现存模型/正在调用）、扫描/刷新按钮、手动添加端点、**「正在调用（实时）」面板**（每条：机器标注 + 地址 + 模型 + Agent@机器 + 状态 + prompt 摘要；无内核调用时显示服务端 active_requests）、Agent 模型分配行（含机器 🖥 标注，每个 Agent 下拉框 + 清除）、端点卡片（机器标注胶囊/标注机器按钮、状态/延迟/来源、正在调用任务数/服务端活跃请求/已分配 Agent，模型行显示 ctx、`正在调用` 胶囊和分配 Agent 胶囊）。
+- **前端（大模型 tab）**：顶部 6 个标签 `对话 / 智能体 / 纵览 / 大模型 / 插件 / 记忆`；大模型页含统计卡（端点数/在线/现存模型/正在调用）、扫描/刷新按钮、手动添加端点、**「正在调用（实时）」面板**（每条：机器标注 + 地址 + 模型 + Agent@机器 + 状态 + prompt 摘要；无内核调用时显示服务端 active_requests）、Agent 模型分配行（含机器 🖥 标注，每个 Agent 下拉框 + 清除）、端点卡片（机器标注胶囊/标注机器按钮、状态/延迟/来源、正在调用任务数/服务端活跃请求/已分配 Agent，模型行显示 ctx、`正在调用` 胶囊和分配 Agent 胶囊）。
 
 ## 8. 部署与配置
 
@@ -151,7 +151,7 @@ Herdr 适配器细节：派发前检查目标核心 agent 必须 `idle/done`（`
 - `MAX_TOOL_CALLS_PER_TASK`（默认 50）：超出后工具返回 `tool call limit reached` 并记 `tool_calls(policy_decision=limit)`；每次工具调用记 `resource_usage(kind=tool_call)`，任务结束记 `duration_ms`。
 - 旧记忆补建：启动时若配置了 `EMBEDDING_API_URL`，后台为 `embedding IS NULL` 的记忆补写向量。
 - Phase 1 验收项：创建任务(API+Web)、Hermes 统一调度、第二种 Agent 不改内核（Echo + Pi）、实时事件（1.5s 轮询事件/工具活动）、权限拒绝、写入审批、并发/超时/工具量限制、记忆检索、审计追溯、重启恢复（interrupted）——均已实现。
-- 界面：顶部 6 个标签 `对话 / 控制台 / 纵览 / 大模型 / 插件 / 记忆`。纵览为总览（主机内存监控、任务/Agent/模型状态分布、关键指标、最近任务、运行健康）；控制台包含 Agent 协调地图（大图标/实时状态/主机/模型/连线动画/拖拽/派任务）、新任务、任务列表、产物、审批中心、记忆、任务详情/取消及部分共享状态图表；「插件」标签含 Herdr 核心 / Magpie 面板（版本检查/升级核心）。
+- 界面：顶部 6 个标签 `对话 / 智能体 / 纵览 / 大模型 / 插件 / 记忆`。纵览为总览（主机内存监控、任务/Agent/模型状态分布、关键指标、Agent 主机分布、产物大小、最近任务、运行健康）；智能体 tab 专注 Agent 协调地图（大图标/实时状态/主机/模型/连线动画/拖拽/派任务）；记忆 tab 含记忆管理面板与最近任务列表（点击行打开任务详情）；「插件」标签含 Herdr 核心 / Magpie 面板（版本检查/升级核心）。
 - 运行态与串联：`pans_agent_profiles.status` 实时显示 空闲/执行中/阻塞/异常；`MAX_CHAIN_DEPTH` 控制自动串联最大深度；`events::complete_task` 触发 `scheduler::enqueue_downstream`，`run_chain_dispatcher` 后台派发 queued 下游任务。
 
 ## 10. Phase 1 明确未包含
@@ -162,5 +162,5 @@ Qdrant/独立向量库 · HNSW/IVF 索引 · Redis/队列 · S3 · 多租户/RBA
 
 - `hosts.rs::HostMonitor`：本地节点（`PANS_NODE_NAME`）用便携 shell 探测（Linux 读 `/proc/meminfo`，macOS 读 `sysctl hw.memsize` + `vm_stat` + `vm.swapusage`），远端主机通过 SSH BatchMode 采样（`HOST_MONITORS=Name=user@host,...`，ConnectTimeout 4s）；每 3 秒并行采样一次，内存中保存 300 个历史点（约 15 分钟），`GET /pans/api/hosts/memory` 返回 `{name, online, total_bytes, used_bytes, available_bytes, swap_*, used_percent, history[]}`。
 - 图表组件（`frontend/src/lib/components/charts/`）：`Gauge` / `Donut` / `Spark` / `Bars` / `EChart`（ECharts 6 封装）+ `chartTheme.js` 统一调色板/状态色 token（CSS 变量 `--chart-*`）。
-- 纵览（`+page.svelte` dashboard tab）：每台主机内存 `Gauge` + 15 分钟 `Spark` 折线 + swap 条形（普通 HTML bar）；任务/Agent/模型环图（`Donut`）；关键指标、模型服务汇总、Magpie 用量、最近任务按 Agent、上下文极限等横向条形图（`Bars`）；运行健康 `Gauge`。控制台 tab 复用部分状态图表：Agent/任务 `Donut`、任务按 Agent / 主机分布 / 关键指标 / 产物大小 `Bars`。
+- 纵览（`+page.svelte` dashboard tab）：每台主机内存 `Gauge` + 15 分钟 `Spark` 折线 + swap 条形（普通 HTML bar）；任务/Agent/模型环图（`Donut`）；关键指标、模型服务汇总、Magpie 用量、最近任务按 Agent、Agent 主机分布、产物大小、上下文极限等横向条形图（`Bars`）；运行健康 `Gauge`。所有共享状态图表集中在纵览 tab，智能体 tab 只保留协调地图。
 - 运行时：Mac `HOST_MONITORS="DGX Spark=dashi@100.82.102.7"`；Spark `.env` 可配置反向监视 Mac（若 SSH 可达）。

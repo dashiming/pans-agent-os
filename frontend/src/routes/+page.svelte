@@ -1401,7 +1401,7 @@
 
   async function dispatchTo(a) {
     if (!a.enabled) {
-      alert('该 Agent 已停用，请先在控制台启用');
+      alert('该 Agent 已停用，请先在「智能体」中启用');
       return;
     }
     setChatAgent(a.id);
@@ -1562,7 +1562,7 @@
 
   async function refreshAll() {
     await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadPlugins(), loadHostMemory(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts(), loadAgentContext()]);
-    if (tab === 'console' || tab === 'dashboard') {
+    if (tab === 'console' || tab === 'dashboard' || tab === 'memory') {
       await loadTasks();
       if (tab === 'console' && selected) await openTask(selected);
     }
@@ -1573,11 +1573,11 @@
     if (next === 'chat') chatMounted = true;
     tab = next;
     try { localStorage.setItem(TAB_KEY, next); } catch { /* ignore */ }
-    if (next === 'console' || next === 'dashboard') {
+    if (next === 'console' || next === 'dashboard' || next === 'memory') {
       loadTasks();
       if (next === 'console' && selected) openTask(selected);
-      loadLinks();
     }
+    if (next === 'console' || next === 'dashboard') loadLinks();
     if (next === 'models') { loadModels(); loadAgents(); }
     if (next === 'memory') loadMined();
     if (next === 'dashboard') loadAgentContext();
@@ -1629,8 +1629,8 @@
       if (tab === 'plugins') loadPlugins();
       if (tab === 'dashboard') loadAgentContext();
       if (tab === 'dashboard') loadHostMemory();
+      if (tab === 'console' || tab === 'dashboard' || tab === 'memory') loadTasks();
       if (tab === 'console' || tab === 'dashboard') {
-        loadTasks();
         loadArtifacts();
         if (tab === 'console' && selected) openTask(selected);
       }
@@ -1653,7 +1653,7 @@
   <div class="tabs">
     <button class:active={tab === 'chat'} onclick={() => switchTab('chat')}>对话</button>
     <button class:active={tab === 'console'} onclick={() => switchTab('console')}>
-      控制台{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
+      智能体{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
     </button>
     <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>纵览</button>
     <button class:active={tab === 'models'} onclick={() => switchTab('models')}>大模型</button>
@@ -2123,6 +2123,24 @@
         </section>
 
         <section class="chart-card">
+          <h2>Agent 主机分布</h2>
+          {#if hostBars.length === 0}
+            <span class="muted">暂无 Agent</span>
+          {:else}
+            <Bars bars={hostBars} max={hostMax} />
+          {/if}
+        </section>
+
+        <section class="chart-card">
+          <h2>产物大小</h2>
+          {#if artifactsBars.length === 0}
+            <span class="muted">暂无产物</span>
+          {:else}
+            <Bars bars={artifactsBars} max={artifactsMax} format={(v) => fmtBytes(v)} />
+          {/if}
+        </section>
+
+        <section class="chart-card">
           <h2>运行健康</h2>
           <div class="health-rings">
             {#each healthRings as r (r.label)}
@@ -2419,7 +2437,7 @@
     <div class="dash">
       <section>
         <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-          <h2>记忆 <span class="muted map-sub">· 本地 PostgreSQL · pgvector 语义检索 / 全文检索回退</span></h2>
+          <h2>记忆 <span class="muted map-sub">· 本地 PostgreSQL · 向量 + 关键词混合检索（RRF 融合）</span></h2>
           <div class="row" style="gap:6px;flex-wrap:wrap">
             <span class="pill status-idle">共 {Number(stats?.memories || 0)} 条</span>
             <span class="pill">已向量化 {Number(stats?.memories_embedded || 0)}</span>
@@ -2448,7 +2466,7 @@
             </div>
             <div class="mem-results">
               {#if !memQuery.trim()}
-                <div class="mem-empty">输入后搜索。优先 pgvector 语义相似度，其次 PostgreSQL 全文检索，最后模糊匹配。</div>
+                <div class="mem-empty">输入后搜索：pgvector 语义 + 关键词（含中文 pg_trgm / ILIKE）混合检索，RRF 融合排序。</div>
               {:else if memResults.length === 0}
                 <div class="mem-empty">没有匹配的记忆。</div>
               {:else}
@@ -2531,6 +2549,40 @@
             {/if}
           </section>
         </div>
+      </section>
+      <section class="chart-card" style="margin-top:12px">
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <h2>最近任务</h2>
+          <span class="muted" style="font-size:12px">{allTasks.length} 条 · 点击行查看详情</span>
+        </div>
+        {#if allTasks.length === 0}
+          <span class="muted">暂无任务</span>
+        {:else}
+          <Table.Root>
+            <Table.Header>
+              <Table.Row>
+                <Table.Head>时间</Table.Head>
+                <Table.Head>Agent</Table.Head>
+                <Table.Head>状态</Table.Head>
+                <Table.Head>耗时</Table.Head>
+                <Table.Head>提问</Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
+              {#each allTasks.slice(0, 12) as tk (tk.id)}
+                <Table.Row class={selected === tk.id ? 'bg-muted' : ''} style="cursor:pointer" onclick={() => openTask(tk.id)}>
+                  <Table.Cell class="muted" style="font-size:12px;font-variant-numeric:tabular-nums">{fmtTime(tk.created_at)}</Table.Cell>
+                  <Table.Cell><b>{tk.agent_id}</b></Table.Cell>
+                  <Table.Cell>
+                    <span class="pill {tk.status === 'completed' ? 'status-idle' : tk.status === 'failed' ? 'status-error' : tk.status === 'cancelled' || tk.status === 'interrupted' ? 'status-blocked' : 'status-working'}">{tk.status}</span>
+                  </Table.Cell>
+                  <Table.Cell class="muted" style="font-size:12px">{tk.finished_at ? fmtWork(tk.created_at, tk.finished_at) : '—'}</Table.Cell>
+                  <Table.Cell style="max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title={tk.prompt}>{tk.prompt}</Table.Cell>
+                </Table.Row>
+              {/each}
+            </Table.Body>
+          </Table.Root>
+        {/if}
       </section>
     </div>
   </div>
@@ -2889,110 +2941,5 @@
       </div>
     </section>
 
-    <section class="chart-card" style="max-width:1200px;margin:0 auto 14px">
-      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-        <h2>最近任务</h2>
-        <span class="muted" style="font-size:12px">{allTasks.length} 条 · 点击行查看详情</span>
-      </div>
-      {#if allTasks.length === 0}
-        <span class="muted">暂无任务</span>
-      {:else}
-        <Table.Root>
-          <Table.Header>
-            <Table.Row>
-              <Table.Head>时间</Table.Head>
-              <Table.Head>Agent</Table.Head>
-              <Table.Head>状态</Table.Head>
-              <Table.Head>耗时</Table.Head>
-              <Table.Head>提问</Table.Head>
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {#each allTasks.slice(0, 12) as tk (tk.id)}
-              <Table.Row class={selected === tk.id ? 'bg-muted' : ''} style="cursor:pointer" onclick={() => openTask(tk.id)}>
-                <Table.Cell class="muted" style="font-size:12px;font-variant-numeric:tabular-nums">{fmtTime(tk.created_at)}</Table.Cell>
-                <Table.Cell><b>{tk.agent_id}</b></Table.Cell>
-                <Table.Cell>
-                  <span class="pill {tk.status === 'completed' ? 'status-idle' : tk.status === 'failed' ? 'status-error' : tk.status === 'cancelled' || tk.status === 'interrupted' ? 'status-blocked' : 'status-working'}">{tk.status}</span>
-                </Table.Cell>
-                <Table.Cell class="muted" style="font-size:12px">{tk.finished_at ? fmtWork(tk.created_at, tk.finished_at) : '—'}</Table.Cell>
-                <Table.Cell style="max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title={tk.prompt}>{tk.prompt}</Table.Cell>
-              </Table.Row>
-            {/each}
-          </Table.Body>
-        </Table.Root>
-      {/if}
-    </section>
-
-      <div class="chart-grid">
-        <section class="chart-card">
-          <h2>Agent 状态分布</h2>
-          <div class="chart-row">
-            <Donut segments={agentDonut} total={agents.length} label="Agent" />
-            <div class="chart-legend">
-              {#each agentDonut as seg (seg.label)}
-                <div class="legend-row"><span class="legend-dot" style="background:{seg.color}"></span><span class="legend-label">{seg.label}</span><span class="legend-val">{seg.value}</span><span class="muted">{seg.pct}%</span></div>
-              {/each}
-            </div>
-          </div>
-          <div class="agent-dots">
-            {#each agents as a (a.id)}
-              <button class="agent-dot" onclick={() => dispatchTo(a)} title={a.name + ' · ' + kindLabel(a.kind) + ' · ' + statusLabel(a)}>
-                <span class="agent-dot-ring" style="border-color:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}">{kindIcon(a.kind)}</span>
-                <span class="agent-dot-name">{a.id}</span>
-                <span class="agent-dot-bar"><span style="width:{a.status === 'working' ? 100 : a.status === 'blocked' ? 65 : a.status === 'error' ? 100 : 25}%;background:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}"></span></span>
-              </button>
-            {/each}
-          </div>
-        </section>
-
-        <section class="chart-card">
-          <h2>任务状态分布</h2>
-          {#if taskDonut.length === 0}
-            <span class="muted">暂无任务数据</span>
-          {:else}
-            <div class="chart-row">
-              <Donut segments={taskDonut} total={taskDonut.reduce((s, x) => s + x.value, 0)} label="任务" />
-              <div class="chart-legend">
-                {#each taskDonut as seg (seg.label)}
-                  <div class="legend-row"><span class="legend-dot" style="background:{seg.color}"></span><span class="legend-label">{seg.label}</span><span class="legend-val">{seg.value}</span><span class="muted">{seg.pct}%</span></div>
-                {/each}
-              </div>
-            </div>
-          {/if}
-        </section>
-
-        <section class="chart-card">
-          <h2>任务 · 按 Agent</h2>
-          {#if tasksByAgentBars.length === 0}
-            <span class="muted">暂无任务数据</span>
-          {:else}
-            <Bars bars={tasksByAgentBars} max={tasksByAgentMax} />
-          {/if}
-        </section>
-
-        <section class="chart-card">
-          <h2>Agent 主机分布</h2>
-          {#if hostBars.length === 0}
-            <span class="muted">暂无 Agent</span>
-          {:else}
-            <Bars bars={hostBars} max={hostMax} />
-          {/if}
-        </section>
-
-        <section class="chart-card">
-          <h2>关键指标</h2>
-          <Bars bars={metricBars} max={metricMax} />
-        </section>
-
-        <section class="chart-card">
-          <h2>产物大小</h2>
-          {#if artifactsBars.length === 0}
-            <span class="muted">暂无产物</span>
-          {:else}
-            <Bars bars={artifactsBars} max={artifactsMax} format={(v) => fmtBytes(v)} />
-          {/if}
-        </section>
-      </div>
   </div>
 {/if}
