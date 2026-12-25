@@ -15,11 +15,11 @@ pans-agent-osd (Rust · Axum · Tokio · SQLx)
   ├─ Agent 适配器  agent.rs: echo / hermes / pi / session (Herdr 终端 Agent)
   ├─ 策略 + 审批   mcp.rs: Allow / RequireApproval / Deny + approval_requests
   ├─ 事件日志      task_events 追加写 (task_id, seq 唯一)
-  └─ 记忆          embed_text → pgvector 余弦，回退 FTS + ILIKE
+  └─ 记忆          embed_text → pgvector 余弦 + 关键词（FTS/pg_trgm/ILIKE）→ RRF 融合
         │                    │                        │
         ▼                    ▼                        ▼
    PostgreSQL 17+pgvector   Embedding 服务 (Spark :8792)   Agent 进程
-   (8 张核心表)             Qwen3-Embedding-0.6B-Q         Hermes 隔离 profile / Pi RPC
+   (13 张表)                Qwen3-Embedding-0.6B-Q         Hermes 隔离 profile / Pi RPC
                             1024 维 · ONNX CPU · ~1.46GB   仅见 pans MCP 工具
 ```
 
@@ -61,22 +61,22 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 | `workspace_list` / `workspace_read` / `workspace_search` | Allow | `WORKSPACE_DIR`（cap-std 能力目录句柄 `Dir`，穿越/符号链接逃逸被句柄拒绝；`workspace_search` 字面子串，上限 100 行） |
 | `workspace_write` | **RequireApproval** | 仅 `WORKSPACE_DIR`；创建 `pans_approval_requests`+`tool_calls(pending_approval)`；人工批准后执行并登记 `artifacts.sha256` |
 | `code_list` / `code_read` / `code_search` | Allow（**只读**） | `CODE_DIR` 白名单子树，黑名单过滤，无写路径 |
-| `memory_search` / `memory_write` | Allow | `pans_memories` 表；pgvector 语义检索 + 关键词回退（embedding 可用时 pgvector 余弦，否则 FTS/ILIKE） |
-| `memory_recall` | Allow | 会话恢复：返回该 session 近期对话摘要（`source_session_id` 最近记忆拼接）+ 语义相关记忆 |
+| `memory_search` / `memory_write` | Allow | `pans_memories` 表；混合检索（pgvector 余弦 + 关键词 FTS/pg_trgm/ILIKE，RRF 融合取 top 20，见 §7） |
+| `memory_recall` | Allow | 会话恢复：返回该 session 近期对话摘要（`source_session_id` 最近记忆拼接）+ 相关记忆（同一混合检索，top 3） |
 | `shell_exec` | **Deny** | 一律拒绝并记 `tool_calls.status=denied` |
 
 工具调用全部落 `pans_tool_calls`（含 `policy_decision`、`status`、`task_id`），并追加 `pans_task_events`；未随调用传 `task_id` 时归属最新 `queued/running` 任务（Phase 1 单活跃任务假设）。
 
 ### 3.4 Agent 侧隔离
 
-- **Hermes 隔离 profile `pans-agent-os`**：全部内置 toolset 关闭（`platform_toolsets.cli/api_server = ["pans"]`），`mcp_servers.pans` 仅指向内核 `/pans/mcp`，`--no-builtin-tools` 等价配置，memory 关闭，`approvals.mode=manual`，profile `.env` 只保留模型 key + `API_SERVER_KEY`。工具面实测为 11 个 `mcp__pans__*`（+ Hermes 元工具 `tool_search/describe/call`）。
+- **Hermes 隔离 profile `pans-agent-os`**：全部内置 toolset 关闭（`platform_toolsets.cli/api_server = ["pans"]`），`mcp_servers.pans` 仅指向内核 `/pans/mcp`，`--no-builtin-tools` 等价配置，memory 关闭，`approvals.mode=manual`，profile `.env` 只保留模型 key + `API_SERVER_KEY`。工具面实测为 11 个工具（工具名即 `workspace_*`/`code_*`/`memory_*`/`shell_exec`，Hermes 侧显示名按网关配置带命名空间前缀）（+ Hermes 元工具 `tool_search/describe/call`）。
 - **Pi 隔离 `--agent-dir ~/pans-agent-os/pi-agent`**：`mcp.json` 只有 pans；启动参数 `--no-builtin-tools --no-skills --no-context-files --offline`（**不能加 `--no-extensions`**，会连 MCP 一起关掉）；每任务一个 `--mode rpc` 子进程，cancel 走 `{"type":"abort"}`。
 - 凭证分层：Agent 只拿模型 key；PG 密码、`KERNEL_*` token 只在 Kernel 的 `.env`（systemd `EnvironmentFile`，chmod 600）。
 - **工具面更新注意**：Hermes 网关在启动/首次发现时缓存 MCP 工具列表；内核新增工具后需触发重连（改 `mcp_servers.pans.url` 加 `?v=N`，网关 60s 内 reconcile），否则会继续只看到旧工具。Pi 每任务新进程，无需处理。
 
 ## 4. 数据模型（PostgreSQL）
 
-`pans_agent_profiles`（运行态：`status` idle/working/blocked/error、`current_task_id`、`last_heartbeat`、`workspace`、`session_key`、所在机器 `host`（`PANS_NODE_NAME`，注册时写入/启动回填）、模型分配 `model_endpoint_id`/`model_name`）· `pans_tasks`（含 `session_id`、`run_id`、`idempotency_key` 唯一，以及串联字段 `parent_task_id`、`chain_depth`、`source_link_id`）· `pans_task_events`（追加写，`(task_id, seq)` 唯一）· `pans_tool_calls` · `pans_approval_requests`（`external_id` 部分唯一索引去重）· `pans_memories`（`embedding vector` 无固定维度，另记 `embedding_model/dim/profile`）· `pans_artifacts` · `pans_resource_usage` · `pans_agent_links`（有向连线：`from_agent → to_agent`，`(from_agent, to_agent)` 唯一，`ON DELETE CASCADE`）· `pans_model_endpoints`（LLM 端点：`base_url` 唯一、`api_key`、`machine` 机器标注、`protocol`、`source` manual/scan、`status`、`latency_ms`、`models jsonb`、`active_requests`、`last_seen`、`last_error`；`ON DELETE` 时 Agent 的 `model_endpoint_id` 置 NULL）。
+`pans_agent_profiles`（运行态：`status` idle/working/blocked/error、`current_task_id`、`last_heartbeat`、`workspace`、`session_key`、所在机器 `host`（`PANS_NODE_NAME`，注册时写入/启动回填）、模型分配 `model_endpoint_id`/`model_name`）· `pans_tasks`（含 `session_id`、`run_id`、`idempotency_key` 唯一，以及串联字段 `parent_task_id`、`chain_depth`、`source_link_id`）· `pans_task_events`（追加写，`(task_id, seq)` 唯一）· `pans_tool_calls` · `pans_approval_requests`（`external_id` 部分唯一索引去重）· `pans_memories`（`embedding vector` 无固定维度，另记 `embedding_model/dim/profile`）· `pans_artifacts` · `pans_resource_usage` · `pans_agent_links`（有向连线：`from_agent → to_agent`，`(from_agent, to_agent)` 唯一，`ON DELETE CASCADE`）· `pans_model_endpoints`（LLM 端点：`base_url` 唯一、`api_key`、`machine` 机器标注、`protocol`、`source` manual/scan、`status`、`latency_ms`、`models jsonb`、`active_requests`、`last_seen`、`last_error`；`ON DELETE` 时 Agent 的 `model_endpoint_id` 置 NULL）· `pans_plugins`（内置插件注册：herdr / magpie）· `pans_sessions`（会话标题缓存）· `pans_mine_state`（记忆挖掘游标状态）。
 
 原则：**PG 存原始记录，向量是派生索引**；`pans_memories.embedding` 可随时重建。pgvector 索引暂未建（精确扫描），规模增大再加 HNSW。开启 embedding 前写入的旧记忆在启动时自动补建向量（`embedding IS NULL` 的后台回填）。
 
@@ -125,7 +125,7 @@ Herdr 适配器细节：派发前检查目标核心 agent 必须 `idle/done`（`
 ## 7. 记忆与检索
 
 - 写入：`memory_write` / `POST /pans/api/memories` → `embed_text`（OpenAI 兼容 `/v1/embeddings`）→ 存 `embedding vector` + 元数据；无 embedding 服务时存 NULL。
-- 检索：`memory_search` / `GET /pans/api/memories/search` → 有 embedding 时 `ORDER BY embedding <=> query LIMIT 20`（返回 `similarity`），否则 `to_tsvector/websearch_to_tsquery`，再否则 `ILIKE`。
+- 检索（混合，`api.rs::search_memories_value`；MCP `memory_search` 与 REST `GET /pans/api/memories/search` 共用；`memory_recall` 的相关记忆也走它取 top 3）：两路候选**始终并行执行**——① 向量路：配置了 embedding 端点时 `embed_text` 后 `ORDER BY embedding <=> query LIMIT 40`（余弦）；② 关键词路：`simple` 配置的 FTS（`websearch_to_tsquery` + `ts_rank`，适合英文/标识符）∪ `pg_trgm`（`similarity > 0.05` / `%` 操作符，迁移 0014：`pg_trgm` 扩展 + `pans_memories.content` GIN trigram 索引）∪ `ILIKE` 子串（中文），各取 top 40。两路结果按 **Reciprocal Rank Fusion**（k=60，`rrf` 分数返回）融合排序，取 **top 20**；无 embedding 时直接返回关键词路 top 20。扩展缺失等异常时关键词路防御性退化为纯 ILIKE。
 - Embedding 服务：`deploy/embed-server.py` + `deploy/pans-agent-embed.service`，模型 `Qwen/Qwen3-Embedding-0.6B-Q`（1024 维 int8，CPU/ONNX，RSS ~1.46GB）。FastEmbed 0.10 不支持 `BAAI/bge-m3`；Spark 上 HF 走 `HF_ENDPOINT=https://hf-mirror.com`。
 
 ### 7.1 大模型适配器（局域网模型发现与分配）

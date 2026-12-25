@@ -1847,7 +1847,7 @@
               {:else if t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted'}
                 <div class="msg assistant">
                   <div>
-                    <div class="bubble error">{t.error || t.status}</div>
+                    <div class="msg-error">{t.error || t.status}</div>
                     <div class="msg-foot">
                       <span class="meta">{t.agent_id} · {t.status}</span>
                       <span class="msg-actions">
