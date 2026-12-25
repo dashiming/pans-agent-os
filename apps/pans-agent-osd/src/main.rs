@@ -154,7 +154,14 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("memories trigram search")?;
-    let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = ''")
+    let local_label = crate::models::local_machine_label(&cfg);
+    let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = '' OR host = $2")
+        .bind(&local_label)
+        .bind(&cfg.node_name)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("UPDATE pans_model_endpoints SET machine = $1 WHERE machine = '' OR machine = $2")
+        .bind(&local_label)
         .bind(&cfg.node_name)
         .execute(&pool)
         .await;
@@ -180,7 +187,7 @@ async fn main() -> anyhow::Result<()> {
     .execute(&pool)
     .await;
 
-    let host_monitor = crate::hosts::HostMonitor::new(cfg.node_name.clone(), cfg.host_monitors.clone());
+    let host_monitor = crate::hosts::HostMonitor::new(local_label.clone(), cfg.host_monitors.clone());
     host_monitor.spawn_sampler();
     let state = AppState {
         cfg: Arc::new(cfg.clone()),

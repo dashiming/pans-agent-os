@@ -400,7 +400,7 @@ pub async fn register_agent(
     .bind(enabled)
     .bind(&workspace)
     .bind(&session_key)
-    .bind(&state.cfg.node_name)
+    .bind(&crate::models::local_machine_label(&state.cfg))
     .execute(&state.pool)
     .await?;
     let row: Option<Value> = sqlx::query_scalar(

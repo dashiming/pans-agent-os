@@ -156,8 +156,12 @@ fn reverse_dns_name(ip: &str) -> Option<String> {
 }
 
 fn friendly_machine(raw: &str, fallback_node: &str) -> String {
-    let host = raw.trim().trim_end_matches('.').split('.').next().unwrap_or("").trim();
+    let trimmed = raw.trim().trim_end_matches('.');
+    let host = trimmed.split('.').next().unwrap_or("").trim();
     if host.is_empty() {
+        return fallback_node.to_string();
+    }
+    if trimmed.parse::<std::net::IpAddr>().is_ok() {
         return fallback_node.to_string();
     }
     let lower = host.to_lowercase();
@@ -167,10 +171,56 @@ fn friendly_machine(raw: &str, fallback_node: &str) -> String {
     if lower.contains("macbook") {
         return "Mac M5".to_string();
     }
-    if lower.contains("mac-mini") || lower.contains("macmin") || lower.contains("hiscene") {
+    if lower.contains("mac mini") || lower.contains("mac-mini") || lower.contains("macmin") || lower.contains("hiscene") {
         return "Mac mini".to_string();
     }
     host.to_string()
+}
+
+/// Human label for this machine, as it should appear in host/machine columns.
+pub fn local_machine_label(cfg: &crate::config::Config) -> String {
+    let node = cfg.node_name.trim();
+    if node.parse::<std::net::IpAddr>().is_ok() {
+        if let Some(name) = os_computer_name() {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() && trimmed.parse::<std::net::IpAddr>().is_err() {
+                return friendly_machine(trimmed, node);
+            }
+        }
+    }
+    friendly_machine(node, node)
+}
+
+#[cfg(target_os = "macos")]
+fn os_computer_name() -> Option<String> {
+    let out = std::process::Command::new("scutil")
+        .arg("--get")
+        .arg("ComputerName")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if name.is_empty() {
+        let fallback = std::process::Command::new("scutil")
+            .arg("--get")
+            .arg("LocalHostName")
+            .output()
+            .ok()?;
+        if fallback.status.success() {
+            let h = String::from_utf8_lossy(&fallback.stdout).trim().to_string();
+            if !h.is_empty() {
+                return Some(h);
+            }
+        }
+    }
+    Some(name)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn os_computer_name() -> Option<String> {
+    std::fs::read_to_string("/etc/hostname").ok()
 }
 
 /// Auto-detect a human machine label for a model server host.
@@ -188,7 +238,7 @@ pub fn resolve_machine_label(state: &AppState, host: &str) -> String {
         }
     }
     if h == "127.0.0.1" || h == "localhost" || h == "::1" || local_ipv4s().contains(h) {
-        return state.cfg.node_name.clone();
+        return local_machine_label(&state.cfg);
     }
     if let Some(hn) = tailscale_hostname_for(h) {
         return friendly_machine(&hn, &state.cfg.node_name);
@@ -1033,4 +1083,23 @@ pub fn validate_url(raw: &str) -> Result<String, anyhow::Error> {
         return Err(anyhow!("base_url is empty"));
     }
     Ok(truncate(&u, 200))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::friendly_machine;
+
+    #[test]
+    fn friendly_machine_maps_known_hosts() {
+        assert_eq!(friendly_machine("DGX-SPARK-01", "fb"), "DGX Spark");
+        assert_eq!(friendly_machine("MacBook-Pro.local", "fb"), "Mac M5");
+        assert_eq!(friendly_machine("mac-mini-1", "fb"), "Mac mini");
+        assert_eq!(friendly_machine("Mac mini", "fb"), "Mac mini");
+        assert_eq!(friendly_machine("hiscene-node", "fb"), "Mac mini");
+        assert_eq!(friendly_machine("macmini.local", "fb"), "Mac mini");
+        assert_eq!(friendly_machine("workstation", "fb"), "workstation");
+        assert_eq!(friendly_machine("", "fallback"), "fallback");
+        assert_eq!(friendly_machine("192.168.18.18", "fallback"), "fallback");
+        assert_eq!(friendly_machine("192.168.18.18", "192.168.18.18"), "192.168.18.18");
+    }
 }
