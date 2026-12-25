@@ -1210,12 +1210,18 @@ pub async fn search_memories(
     Ok(Json(rows))
 }
 
-/// Shared by REST and the MCP `memory_search` tool: pgvector cosine when the query
-/// embeds, else Postgres FTS, else ILIKE.
+/// Shared by REST and the MCP `memory_search` tool. Hybrid search: pgvector cosine
+/// candidates + keyword candidates (FTS / pg_trgm / ILIKE) fused with Reciprocal Rank
+/// Fusion, so keyword hits survive even when embeddings exist.
 pub(crate) async fn search_memories_value(state: &AppState, query: &str) -> ApiResult<Value> {
-    let limit = 20_i64;
-    // Semantic path when an embedding endpoint is configured.
-    if let Some(vec) = embed_text(query).await {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(json!([]));
+    }
+    let like = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+
+    // Semantic leg (only when an embedding endpoint is configured).
+    let vec_rows: Vec<Value> = if let Some(vec) = embed_text(query).await {
         let vec_lit = format!(
             "[{}]",
             vec.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
@@ -1225,43 +1231,109 @@ pub(crate) async fn search_memories_value(state: &AppState, query: &str) -> ApiR
                 SELECT id, content, memory_type, metadata, created_at, \
                        1 - (embedding <=> $1::vector) AS similarity \
                 FROM pans_memories WHERE embedding IS NOT NULL \
-                ORDER BY embedding <=> $1::vector LIMIT $2) t",
+                ORDER BY embedding <=> $1::vector LIMIT 40) t",
         )
         .bind(&vec_lit)
-        .bind(limit)
         .fetch_one(&state.pool)
         .await?;
-        if rows.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
-            return Ok(rows);
+        rows.as_array().cloned().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    // Keyword leg: always run. FTS for English/identifiers, pg_trgm + ILIKE for
+    // Chinese substring/fuzzy matches.
+    let kw_sql = "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+        SELECT id, content, memory_type, metadata, created_at, \
+               GREATEST( \
+                 ts_rank(to_tsvector('simple', content), websearch_to_tsquery('simple', $1)), \
+                 similarity(content, $1), \
+                 CASE WHEN content ILIKE $2 ESCAPE '\\' THEN 0.5 ELSE 0 END \
+               ) AS similarity \
+        FROM pans_memories \
+        WHERE to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $1) \
+           OR content % $1 \
+           OR similarity(content, $1) > 0.05 \
+           OR content ILIKE $2 ESCAPE '\\' \
+        ORDER BY similarity DESC, created_at DESC LIMIT 40) t";
+    let kw_rows: Value = match sqlx::query_scalar(kw_sql)
+        .bind(query)
+        .bind(&like)
+        .fetch_one(&state.pool)
+        .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            // Defensive fallback: plain ILIKE if trgm/FTS expression fails (e.g. missing extension).
+            sqlx::query_scalar(
+                "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+                    SELECT id, content, memory_type, metadata, created_at, 0.5 AS similarity \
+                    FROM pans_memories WHERE content ILIKE $1 ESCAPE '\\' \
+                    ORDER BY created_at DESC LIMIT 40) t",
+            )
+            .bind(&like)
+            .fetch_one(&state.pool)
+            .await?
+        }
+    };
+    let mut kw_rows: Vec<Value> = kw_rows.as_array().cloned().unwrap_or_default();
+
+    if vec_rows.is_empty() {
+        kw_rows.truncate(20);
+        return Ok(Value::Array(kw_rows));
+    }
+
+    // RRF fusion: score = sum over lists of 1/(60 + 1-based rank).
+    use std::collections::HashMap;
+    let mut fused: HashMap<Uuid, (Value, f64)> = HashMap::new();
+    for (i, v) in vec_rows.iter().enumerate() {
+        let id = v.get("id").and_then(|x| x.as_str()).and_then(|s| Uuid::parse_str(s).ok());
+        if let Some(id) = id {
+            fused.insert(id, (v.clone(), 1.0 / (60.0 + i as f64 + 1.0)));
         }
     }
-    // Full-text fallback.
-    let rows: Value = sqlx::query_scalar(
-        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
-            SELECT id, content, memory_type, metadata, created_at, \
-                   ts_rank(to_tsvector('simple', content), websearch_to_tsquery('simple', $1)) AS rank \
-            FROM pans_memories \
-            WHERE to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $1) \
-            ORDER BY rank DESC LIMIT $2) t",
-    )
-    .bind(query)
-    .bind(limit)
-    .fetch_one(&state.pool)
-    .await?;
-    if rows.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
-        return Ok(rows);
+    for (i, k) in kw_rows.iter().enumerate() {
+        let id = k.get("id").and_then(|x| x.as_str()).and_then(|s| Uuid::parse_str(s).ok());
+        let Some(id) = id else { continue };
+        let rank_score = 1.0 / (60.0 + i as f64 + 1.0);
+        match fused.get_mut(&id) {
+            Some((obj, score)) => {
+                *score += rank_score;
+                if obj.get("similarity").and_then(|s| s.as_f64()).is_none() {
+                    if let Some(sim) = k.get("similarity").cloned() {
+                        obj.as_object_mut().map(|m| m.insert("similarity".into(), sim));
+                    }
+                }
+            }
+            None => {
+                let mut obj = k.clone();
+                // Keyword-only items borrow vector-style similarity for the UI bar.
+                if obj.get("similarity").and_then(|s| s.as_f64()).is_none() {
+                    obj.as_object_mut()
+                        .map(|m| m.insert("similarity".into(), json!(0.5)));
+                }
+                fused.insert(id, (obj, rank_score));
+            }
+        }
     }
-    let like = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
-    let rows: Value = sqlx::query_scalar(
-        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
-            SELECT id, content, memory_type, metadata, created_at \
-            FROM pans_memories WHERE content ILIKE $1 ESCAPE '\\' ORDER BY created_at DESC LIMIT $2) t",
-    )
-    .bind(&like)
-    .bind(limit)
-    .fetch_one(&state.pool)
-    .await?;
-    Ok(rows)
+    let mut merged: Vec<(f64, Value)> = fused
+        .into_values()
+        .map(|(mut obj, score)| {
+            if let Some(sim) = obj.get("similarity").and_then(|s| s.as_f64()) {
+                obj.as_object_mut().map(|m| {
+                    m.insert("similarity".into(), json!(sim.clamp(0.0, 1.0)));
+                });
+            } else {
+                obj.as_object_mut()
+                    .map(|m| m.insert("similarity".into(), json!(0.5)));
+            }
+            obj.as_object_mut().map(|m| m.insert("rrf".into(), json!(score)));
+            (score, obj)
+        })
+        .collect();
+    merged.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    merged.truncate(20);
+    Ok(Value::Array(merged.into_iter().map(|(_, v)| v).collect()))
 }
 
 pub async fn list_artifacts(State(state): State<AppState>) -> ApiResult<Json<Value>> {

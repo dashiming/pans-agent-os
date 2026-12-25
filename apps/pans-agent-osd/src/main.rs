@@ -150,6 +150,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("rename still approval kind")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0014_memories_trgm.sql"))
+        .execute(&pool)
+        .await
+        .context("memories trigram search")?;
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = ''")
         .bind(&cfg.node_name)
         .execute(&pool)
