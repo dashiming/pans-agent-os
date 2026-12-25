@@ -59,7 +59,7 @@
     { id: 'pi', name: 'Pi', tagline: 'Pans 内置 pi 协议直接调度 · 全权限', kind: 'pi', category: 'builtin', tags: ['内置', '直接任务', '全权限'], desc: 'Pans 内置 pi 协议：直接调度所选模型执行任务，全权限（内置工具、技能、项目上下文、MCP 全开）。' },
     { id: 'hermes', name: 'Hermes Agent', tagline: 'Hermes 本机 CLI 直连（hermes -z，--yolo 全权限）', kind: 'cli', command: 'hermes', args_template: '--yolo -z {prompt}', env: '', install: '参见 https://hermes-agent.nousresearch.com/docs 安装说明', category: 'general', tags: ['CLI', '自主编排'], desc: 'Hermes 自主 Agent：本机 CLI 直连（hermes -z，--yolo 全权限），不经过 Hermes 桌面 App / HTTP API。' },
     { id: 'echo', name: '测试回声', tagline: '不调用模型的回声 Agent', kind: 'echo', category: 'builtin', tags: ['内置', '调试'], desc: '不调用模型的回声 Agent，用于连通性测试。' },
-    { id: 'root', name: 'Root 终极 Agent', tagline: 'Rust 原生 · 完全系统权限', kind: 'root', category: 'builtin', tags: ['Rust', '内核', '全权限'], desc: '内核原生 Rust 特权 Agent：直接以 Agent OS 进程权限执行任意 shell / 文件读写 / 进程 / 网络操作，无审批、无路径白名单、无沙箱。输入可直接是 shell 命令，或 JSON 指令（op=exec/read/write/append/delete/list/stat/mkdir/copy/move/chmod/env/http）。' },
+    { id: 'white', name: 'White', tagline: 'Rust 原生 · 完全系统权限', kind: 'root', category: 'builtin', tags: ['Rust', '内核', '全权限'], desc: 'White：内核原生 Rust 特权 Agent，直接以 Agent OS 进程权限执行任意 shell / 文件读写 / 进程 / 网络操作，无审批、无路径白名单、无沙箱。输入可直接是 shell 命令，或 JSON 指令（op=exec/read/write/append/delete/list/stat/mkdir/copy/move/chmod/env/http）。' },
   ];
 
   const EXPLORE_CLIS = ['claude', 'codex', 'gemini', 'opencode', 'aider', 'goose', 'qwen', 'kimi', 'cline', 'crush', 'cursor-agent', 'pi', 'hermes'];
@@ -2777,7 +2777,7 @@
                     </optgroup>
                     <optgroup label="图鉴 · 内置">
                       <option value="pi">Pi（直接任务）</option>
-                      <option value="root">Root 终极 Agent（顶级权限）</option>
+                      <option value="white">White（顶级权限）</option>
                       <option value="echo">测试回声</option>
                     </optgroup>
                     <optgroup label="其他">
@@ -2874,7 +2874,7 @@
                 </div>
               {:else if newAgentKind === 'root'}
                 <div class="maf-mech">
-                  <div class="maf-mech-title"><IconRobot size={14} /> 接入机制 · Rust 内核原生 · 顶级权限</div>
+                  <div class="maf-mech-title"><IconRobot size={14} /> 接入机制 · White · Rust 内核原生 · 顶级权限</div>
                   <div class="maf-mech-desc">以内核进程的 OS 用户权限直接执行，无审批 / 无路径白名单 / 无沙箱；输入直接作为 shell 命令（<code class="maf-code">/bin/sh -lc</code>）执行，或传 JSON 指令如 <code class="maf-code">{'{op: "read", path: "/etc/hosts"}'}</code>；完整操作：exec / read / write / append / delete / list / stat / mkdir / copy / move / chmod / env / http；结果返回 JSON。</div>
                 </div>
               {:else}
@@ -2997,7 +2997,7 @@
                     <option value="echo">测试回声 (echo)</option>
                     <option value="hermes">Hermes Agent</option>
                     <option value="pi">Pi（直接任务）</option>
-                    <option value="root">Root 终极 Agent（顶级权限）</option>
+                    <option value="root">White（顶级权限）</option>
                     <option value="session">Herdr（终端 Agent）</option>
                     <option value="cli">本机 CLI (cli)</option>
                   </select>
@@ -3024,8 +3024,8 @@
               {/if}
               {#if editKind === 'root'}
                 <div class="maf-mech">
-                  <div class="maf-mech-title"><IconRobot size={14} /> 接入机制 · Rust 内核原生 · 顶级权限</div>
-                  <div class="maf-mech-desc">内核原生特权 Agent，无需接入参数；输入为 shell 命令或 JSON 指令。</div>
+                  <div class="maf-mech-title"><IconRobot size={14} /> 接入机制 · White · Rust 内核原生 · 顶级权限</div>
+                  <div class="maf-mech-desc">White 是内核原生特权 Agent，无需接入参数；输入为 shell 命令或 JSON 指令。</div>
                 </div>
               {/if}
               {#if editKind === 'cli'}
