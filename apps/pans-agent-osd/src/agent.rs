@@ -729,8 +729,9 @@ async fn herdr_session_watch(
 
 // ---------------------------------------------------------------------------
 // Pi coding agent adapter: `pi --mode rpc` speaking JSONL over stdio.
-// Pi is restricted to kernel MCP tools (--no-builtin-tools) and runs with an
-// isolated --agent-dir whose mcp.json contains only the kernel server.
+// Pi runs with full permissions (built-in tools, skills, context files,
+// project trust via --approve) while still using the isolated agent-dir for
+// provider models + kernel MCP.
 // ---------------------------------------------------------------------------
 
 fn abs_dir(p: &str) -> anyhow::Result<PathBuf> {
@@ -826,8 +827,8 @@ async fn start_pi(
         .arg(&provider)
         .arg("--model")
         .arg(&model)
-        // NOTE: do NOT pass --no-extensions: it also removes MCP tools.
-        .args(["--no-builtin-tools", "--no-skills", "--no-context-files", "--offline"])
+        // Full permissions: keep extensions/MCP, trust project-local files.
+        .arg("--approve")
         .current_dir(&workspace)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

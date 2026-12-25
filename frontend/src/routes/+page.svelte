@@ -56,8 +56,8 @@
     { id: 'qwen-code', name: 'Qwen Code', tagline: '通义千问开源终端编程 Agent', kind: 'cli', command: 'qwen', args_template: '-p {prompt}', env: '', install: 'npm install -g @qwen-code/qwen-code', category: 'coding', tags: ['开源', '中文'], desc: '通义千问开源终端编程 Agent。' },
     { id: 'kimi-cli', name: 'Kimi CLI', tagline: '月之暗面 Kimi 终端 Agent', kind: 'cli', command: 'kimi', args_template: '--print {prompt}', env: '', install: 'pip install kimi-cli', category: 'coding', tags: ['中文'], desc: '月之暗面 Kimi 终端 Agent，中文友好。' },
     { id: 'cline', name: 'Cline', tagline: '开源编程 Agent，逐步可确认', kind: 'cli', command: 'cline', args_template: '{prompt} --auto-approve false --timeout 300', env: 'CLINE_TRUST_WORKSPACE=1', install: 'npm install -g cline', category: 'coding', tags: ['开源'], desc: '开源编程 Agent，每一步操作可人工确认。' },
-    { id: 'pi', name: 'Pi', tagline: 'Pans 内置 pi 协议直接调度', kind: 'pi', category: 'builtin', tags: ['内置', '直接任务'], desc: 'Pans 内置 pi 协议：直接调度所选模型执行任务。' },
-    { id: 'hermes', name: 'Hermes Agent', tagline: 'Hermes 自主 Agent', kind: 'hermes', category: 'builtin', tags: ['内置', '自主编排'], desc: 'Hermes 自主 Agent：MCP 工具、记忆、长任务编排。' },
+    { id: 'pi', name: 'Pi', tagline: 'Pans 内置 pi 协议直接调度 · 全权限', kind: 'pi', category: 'builtin', tags: ['内置', '直接任务', '全权限'], desc: 'Pans 内置 pi 协议：直接调度所选模型执行任务，全权限（内置工具、技能、项目上下文、MCP 全开）。' },
+    { id: 'hermes', name: 'Hermes Agent', tagline: 'Hermes 本机 CLI 直连（hermes -z，--yolo 全权限）', kind: 'cli', command: 'hermes', args_template: '--yolo -z {prompt}', env: '', install: '参见 https://hermes-agent.nousresearch.com/docs 安装说明', category: 'general', tags: ['CLI', '自主编排'], desc: 'Hermes 自主 Agent：本机 CLI 直连（hermes -z，--yolo 全权限），不经过 Hermes 桌面 App / HTTP API。' },
     { id: 'echo', name: '测试回声', tagline: '不调用模型的回声 Agent', kind: 'echo', category: 'builtin', tags: ['内置', '调试'], desc: '不调用模型的回声 Agent，用于连通性测试。' },
   ];
 
@@ -155,7 +155,6 @@
   let addMode = $state('catalog');
   let catalogQuery = $state('');
   let catalogCategory = $state('all');
-  let selectedCatalogId = $state('');
   let addError = $state('');
   let addingAgent = $state(false);
   let newAgentName = $state('');
@@ -1093,7 +1092,6 @@
     newHerdrAgent = 'pi';
     newHerdrSession = '';
     newHerdrCwd = '';
-    selectedCatalogId = '';
     newAgentType = 'claude-code';
     newCliCommand = '';
     newCliArgs = '{prompt}';
@@ -1130,7 +1128,6 @@
     newAgentType = typeId;
     const c = AGENT_CATALOG.find((x) => x.id === typeId);
     addError = '';
-    selectedCatalogId = '';
     cliProbeSeq++;
     if (typeId === '__custom_cli') {
       newAgentKind = 'cli';
@@ -1183,7 +1180,6 @@
   }
   function openCustomWithType(typeId) {
     addMode = 'custom';
-    selectedCatalogId = '';
     applyAgentType(typeId);
     tick().then(() => document.querySelector('.map-agent-panel')?.scrollIntoView({ block: 'nearest' }));
   }
@@ -1265,7 +1261,6 @@
   function editCandidate(c) {
     const found = AGENT_CATALOG.find((x) => x.command === c.cli || x.id === c.id);
     addMode = 'custom';
-    selectedCatalogId = '';
     if (c.kind === 'cli' && found) {
       applyAgentType(found.id);
     } else if (c.kind === 'cli') {
@@ -1386,10 +1381,10 @@
         || cli.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
       if (!/^[a-z0-9_-]{1,40}$/.test(id)) return null;
       const cat = AGENT_CATALOG.find((c) => c.command === cli || c.id === cli || c.id === id);
-      const kind = cli === 'hermes' ? 'hermes' : cli === 'pi' ? 'pi' : 'cli';
+      const kind = cli === 'pi' ? 'pi' : 'cli';
       const name = String(nameRaw || '').trim() || cat?.name || cli;
       const cand = { id, name, cli, kind, why: String(whyRaw || '').trim(), inferred: false };
-      if (kind === 'cli') cand.config = { command: cli, args_template: cat?.args_template || '{prompt}', env: cat?.env || '' };
+      if (kind === 'cli') cand.config = { command: cli, args_template: cat?.args_template || (cli === 'hermes' ? '--yolo -z {prompt}' : '{prompt}'), env: cat?.env || '' };
       return cand;
     };
     const stripped = text.replace(/```[a-zA-Z]*\s*([\s\S]*?)```/g, (_m, inner) => inner);
@@ -2745,11 +2740,10 @@
                 <div class="maf-cat-grid">
                   {#each catalogFiltered as c (c.id)}
                     {@const exists = agents.some((a) => a.id === c.id)}
-                    <div class="maf-cat-card" class:selected={selectedCatalogId === c.id} class:exists role="button" tabindex="0" onclick={() => { if (!exists) openCustomWithType(c.id); }} onkeydown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && !exists) { e.preventDefault(); openCustomWithType(c.id); } }}>
+                    <div class="maf-cat-card" class:exists role="button" tabindex="0" onclick={() => { if (!exists) openCustomWithType(c.id); }} onkeydown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && !exists) { e.preventDefault(); openCustomWithType(c.id); } }}>
                       <div class="maf-cat-head">
                         <span class="maf-cat-icon" style={c.accent ? `color:${c.accent}` : ''}>{c.kind === 'cli' && c.command ? c.command[0].toUpperCase() : kindIcon(c.kind)}</span>
                         <span class="maf-cat-name">{c.name}</span>
-                        {#if selectedCatalogId === c.id}<span class="maf-cat-picked">已选择</span>{/if}
                       </div>
                       <div class="maf-cat-tagline">{c.tagline}</div>
                       <div class="maf-cat-tags">{#each c.tags as t}<span class="maf-tag">{t}</span>{/each}</div>
@@ -2778,7 +2772,6 @@
                       <option value="__custom_cli">自定义 CLI 命令…</option>
                     </optgroup>
                     <optgroup label="图鉴 · 内置">
-                      <option value="hermes">Hermes Agent</option>
                       <option value="pi">Pi（直接任务）</option>
                       <option value="echo">测试回声</option>
                     </optgroup>
@@ -2878,7 +2871,7 @@
                 <div class="maf-mech">
                   <div class="maf-mech-title"><IconRobot size={14} /> 接入机制 · Pans 内置</div>
                   <div class="maf-mech-desc">
-                    {#if newAgentKind === 'hermes'}Hermes HTTP API（内核已配置 /v1/runs 隔离 profile），无需填写接入参数。
+                    {#if newAgentKind === 'hermes'}Hermes HTTP API（内核已配置 /v1/runs 隔离 profile），无需填写接入参数。Legacy 类型：推荐通过图鉴接入 Hermes 本机 CLI（hermes -z，--yolo）。
                     {:else if newAgentKind === 'pi'}Pi JSONL RPC 子进程（内核已配置 pi 路径与模型分配），无需填写接入参数。
                     {:else}测试回声：不调用模型，仅验证任务链路。
                     {/if}
