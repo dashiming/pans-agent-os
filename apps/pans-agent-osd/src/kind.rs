@@ -1,9 +1,9 @@
-pub const CANONICAL_KINDS: [&str; 6] = ["echo", "hermes", "pi", "session", "cli", "root"];
+pub const CANONICAL_KINDS: [&str; 5] = ["hermes", "pi", "session", "cli", "root"];
 
 /// Map legacy aliases + canonical names to the canonical kind.
 pub fn canonical_kind(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "echo" | "native" => Some("echo"),
+        "echo" | "native" => Some("root"),
         "hermes" => Some("hermes"),
         "pi" => Some("pi"),
         "session" | "herdr" => Some("session"),
@@ -14,7 +14,7 @@ pub fn canonical_kind(raw: &str) -> Option<&'static str> {
 }
 
 pub fn is_canonical_kind(raw: &str) -> bool {
-    matches!(raw, "echo" | "hermes" | "pi" | "session" | "cli" | "root")
+    matches!(raw, "hermes" | "pi" | "session" | "cli" | "root")
 }
 
 #[cfg(test)]
@@ -23,13 +23,14 @@ mod tests {
 
     #[test]
     fn legacy_aliases_map_to_canonical() {
-        assert_eq!(canonical_kind("native"), Some("echo"));
+        assert_eq!(canonical_kind("native"), Some("root"));
+        assert_eq!(canonical_kind("echo"), Some("root"));
         assert_eq!(canonical_kind("herdr"), Some("session"));
     }
 
     #[test]
     fn canonical_kinds_pass_through() {
-        assert_eq!(CANONICAL_KINDS.len(), 6);
+        assert_eq!(CANONICAL_KINDS.len(), 5);
         for k in CANONICAL_KINDS {
             assert_eq!(canonical_kind(k), Some(k));
         }
@@ -44,14 +45,14 @@ mod tests {
 
     #[test]
     fn uppercase_and_whitespace_normalized() {
-        assert_eq!(canonical_kind(" Native "), Some("echo"));
+        assert_eq!(canonical_kind(" Native "), Some("root"));
         assert_eq!(canonical_kind("HERDR"), Some("session"));
         assert_eq!(canonical_kind("Session"), Some("session"));
     }
 
     #[test]
     fn is_canonical_rejects_aliases() {
-        assert!(is_canonical_kind("echo"));
+        assert!(!is_canonical_kind("echo"));
         assert!(is_canonical_kind("session"));
         assert!(is_canonical_kind("cli"));
         assert!(is_canonical_kind("root"));

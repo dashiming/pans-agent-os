@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use uuid::Uuid;
 
-use crate::events::{append_event, complete_task, set_task_status};
+use crate::events::{append_event, complete_task};
 use crate::herdr;
 use crate::models;
 use crate::scheduler;
@@ -45,17 +45,6 @@ pub async fn start_task(
     let kind = crate::kind::canonical_kind(&kind_raw).unwrap_or(kind_raw.as_str());
     scheduler::set_agent_runtime(&state.pool, agent_id, "working", Some(task_id)).await;
     match kind {
-        "echo" => {
-            let st = state.clone();
-            let p = prompt.to_string();
-            let aid = agent_id.to_string();
-            tokio::spawn(async move {
-                if let Err(e) = run_echo(st, task_id, p, aid).await {
-                    tracing::error!("echo agent failed: {e:#}");
-                }
-            });
-            Ok(None)
-        }
         "hermes" => {
             let run_id = start_hermes(state, task_id, prompt, session_id).await?;
             Ok(Some(run_id))
@@ -96,38 +85,6 @@ pub async fn start_task(
         }
         other => bail!("unsupported agent kind: {other}"),
     }
-}
-
-async fn run_echo(state: AppState, task_id: Uuid, prompt: String, agent_id: String) -> anyhow::Result<()> {
-    set_task_status(&state.pool, task_id, "running").await?;
-    append_event(
-        &state.pool,
-        task_id,
-        "status",
-        "kernel",
-        json!({"status": "running", "agent": agent_id}),
-    )
-    .await?;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let reply = format!("echo: {prompt}");
-    append_event(
-        &state.pool,
-        task_id,
-        "text_delta",
-        "agent",
-        json!({"text": reply}),
-    )
-    .await?;
-    complete_task(&state, task_id, "completed", Some(&reply), None).await?;
-    append_event(
-        &state.pool,
-        task_id,
-        "run.completed",
-        "agent",
-        json!({"status": "completed", "output": reply}),
-    )
-    .await?;
-    Ok(())
 }
 
 async fn start_hermes(

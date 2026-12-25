@@ -12,7 +12,7 @@
 pans-agent-osd (Rust · Axum · Tokio · SQLx)
   ├─ API        /pans/api/tasks /pans/api/approvals /pans/api/memories /pans/api/artifacts /pans/api/stats
   ├─ MCP Server POST /pans/mcp  (Bearer PANS_MCP_TOKEN) — 11 个受管工具
-  ├─ Agent 适配器  agent.rs: echo / hermes / pi / session (Herdr 终端 Agent) / cli / root (Rust 原生顶级权限) / root.rs: root (最高权限执行器)
+  ├─ Agent 适配器  agent.rs: hermes / pi / session (Herdr 终端 Agent) / cli / root (Rust 原生顶级权限) / root.rs: root (最高权限执行器)
   ├─ 策略 + 审批   mcp.rs: Allow / RequireApproval / Deny + approval_requests（当前 11 个内置工具全部 Allow 自动批准）
   ├─ 事件日志      task_events 追加写 (task_id, seq 唯一)
   └─ 记忆          embed_text → pgvector 余弦 + 关键词（FTS/pg_trgm/ILIKE）→ RRF 融合
@@ -111,11 +111,12 @@ Agent 不可信；内核只暴露受管工具。当前策略为全放行（全�
 
 | agent | 接入方式 | 取消 | 会话连续 |
 |---|---|---|---|
-| `echo` | 进程内原生，测试用 | 直接置 cancelled | — |
 | `hermes` | `POST /v1/runs` + 轮询 `GET /v1/runs/{id}`，`Idempotency-Key=task_id`；审批经 `/approval` 回传（仅自动放行 `mcp_pans` 前缀，其余进审批中心） | `POST /stop` | 透传 `session_id` |
 | `pi` | `pi --mode rpc` JSONL：`prompt` → `message_update/text_delta`、`message_end`、`tool_execution_*`、`agent_settled` | 任务置 `cancelling` → watcher 发 `abort`，5s 后 kill | `--session-id` + `--session-dir` |
 | `session`（Herdr 终端 Agent，旧 `herdr` 输入归一为 `session`） | `herdr-core [--session s] agent prompt <target> <prompt>` → 轮询 `agent get`（`agent_status`/`completion_seq`/`state_change_seq`），完成后 `agent read --source recent-unwrapped` 取屏幕并按 prompt 回显截取答复 | 任务置 `cancelling` → watcher 发 `agent send-keys <target> ctrl+c` 并标 `cancelled` | 由 herdr 自身会话维持（内核 task 独立） |
 | `root`（Rust 原生最高权限执行器） | `root.rs`：任务直接在内核进程内以内核 OS 用户权限执行，无审批、无路径白名单、无沙箱。prompt 为 JSON 对象时按 `op` 分派（`exec`/`shell`/`read`/`write`/`append`/`delete`/`list`/`stat`/`mkdir`/`copy`/`move`/`chmod`/`env`/`http`），否则按原始 shell 处理（可带 `$ `/`! `/`shell:` 前缀，`/bin/sh -lc`，默认 300s）；路径支持 `~/` 展开与绝对路径，不限定目录 | 任务置 `cancelling` → watcher 轮询发现后 `kill` 子进程并标 `cancelled` | —（一次性执行） |
+
+共 5 种 canonical kind：`hermes` / `pi` / `session` / `cli` / `root`；API 仍接受旧别名并归一存储（`herdr` → `session`，`echo` / `native` → `root`，不再单独存储 echo）。`root` 是唯一的内置 Agent（`id=white`，显示名 White）。DB 迁移 0015 已把历史 `kind=echo` / `kind=native` 行归一为 `root`。
 
 启动恢复：重启时 `queued/running/waiting_approval/cancelling` → `interrupted`，不自动重放有副作用操作；同时把 Agent 运行态重置回 `idle`。
 
@@ -136,7 +137,7 @@ Herdr 适配器细节：派发前检查目标核心 agent 必须 `idle/done`（`
 - **发现（`models.rs`）**：`POST /pans/api/models/scan` 扫描 `MODEL_SCAN_SUBNETS`（未设置时从本机 `ifconfig`/`ip` 取 RFC1918 网段按 /24）与 `MODEL_SCAN_HOSTS`（如 Tailscale 对端）上的 `MODEL_SCAN_PORTS`（默认 3425,8000,8081,8082,11434,64187 等）；先直接探测额外主机避免被局域网并发 TCP 扫描饿死，再用信号量并发 TCP 探测（280ms 超时）后对开放端口探测：① `GET {base}/v1/models`（OpenAI 兼容，解析 id/context_length/max_model_len 等）② 失败时回退 Ollama `/api/tags`；③ 活跃请求：Prometheus `/metrics` 聚合 `num_running_reqs`/`num_requests_running`/`requests_processing`/`request_running`，否则 llama.cpp `/slots` 统计 `is_processing`。`POST /models/refresh` 重探所有已保存端点；`POST/DELETE /models/endpoints` 手动增删并立即探测。
 - **机器自动识别（`resolve_machine_label`）**：扫描/刷新时对 `machine` 为空的端点自动推断机器名——优先级：`MODEL_MACHINE_LABELS=ip=label,...` 手工映射 → 本机 IP（127.0.0.1/localhost/ifconfig|ip 本地地址）→ `PANS_NODE_NAME` → `tailscale status --json`（匹配 `Self`/`Peer` 的 `TailscaleIPs` 与 `CurAddr` 局域网 IP 的对端 `HostName`，`*spark*` 归一为 `DGX Spark`、`*macbook*` → `Mac M5`、`*mac-mini*/hiscene` → `Mac mini`）→ 反向 DNS（`dig -x`/`host`/`getent`，忽略 PTR 仍是 IP 的结果）。已有手工 `machine` 不会被覆盖；无法推断时保持空，可在 UI「标注机器」或 `PATCH /models/endpoints/{id}` 修改。实测 Mac 扫描后 100.82.102.7 与 192.168.18.7 自动标为 `DGX Spark`，127.0.0.1:3425 为 `Mac M5`；Spark 本机/局域网/docker 网桥端点自动标为 `DGX Spark`；反向 DNS 无名的 `192.168.18.14:8081` 保持未标注（可手动或 env 标注）。
 - **“正在调用”与分配**：`GET /pans/api/models` 每个端点返回 `models`、`active_requests`（服务端指标）、`active_calls`（每条含 `task_id / agent_id / agent_host / model_name / status / prompt`）、`active_tasks` 计数以及 `assigned_agents`（id/status/host/model_name）；`PATCH /pans/api/models/endpoints/{id}` 可改 `machine`/`name` 机器标注。`POST /pans/api/agents/{id}/model {endpoint_id, model}` 校验模型在该端点的 `models` 列表中后写入分配；`endpoint_id=null` 清除。Agent 所属机器 `host` 来自 `PANS_NODE_NAME`（Mac=`Mac M5`，Spark=`DGX Spark`；启动时回填空值，注册时写入），并显示在智能体地图卡片、Dashboard、Agent Manager 与大模型分配行。
-- **应用**：`pi` 适配器在任务启动时读取 Agent 的分配：若是已发现端点，写入 `pi-agent/models.json` 的 `pans-<endpoint前8位>` provider（`api=openai-completions`、`baseUrl` 自动补 `/v1`、`apiKey` 空则 `none`、`contextWindow` 取端点 context_length 默认 131072、`maxTokens=32768`），并以 `--provider/--model` 启动 Pi；事件 `run.started` 记录 provider/model。`hermes`/`Herdr` 的模型由各自 harness 配置管理，内核只记录分配用于统计与后续编排；`echo` 无模型。
+- **应用**：`pi` 适配器在任务启动时读取 Agent 的分配：若是已发现端点，写入 `pi-agent/models.json` 的 `pans-<endpoint前8位>` provider（`api=openai-completions`、`baseUrl` 自动补 `/v1`、`apiKey` 空则 `none`、`contextWindow` 取端点 context_length 默认 131072、`maxTokens=32768`），并以 `--provider/--model` 启动 Pi；事件 `run.started` 记录 provider/model。`hermes`/`Herdr` 的模型由各自 harness 配置管理，内核只记录分配用于统计与后续编排。
 - **前端（大模型 tab）**：顶部 6 个标签 `对话 / 智能体 / 纵览 / 大模型 / 插件 / 记忆`；大模型页含统计卡（端点数/在线/现存模型/正在调用）、扫描/刷新按钮、手动添加端点、**「正在调用（实时）」面板**（每条：机器标注 + 地址 + 模型 + Agent@机器 + 状态 + prompt 摘要；无内核调用时显示服务端 active_requests）、Agent 模型分配行（含机器 🖥 标注，每个 Agent 下拉框 + 清除）、端点卡片（机器标注胶囊/标注机器按钮、状态/延迟/来源、正在调用任务数/服务端活跃请求/已分配 Agent，模型行显示 ctx、`正在调用` 胶囊和分配 Agent 胶囊）。
 
 ## 8. 部署与配置

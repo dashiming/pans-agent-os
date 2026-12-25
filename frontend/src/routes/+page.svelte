@@ -58,7 +58,6 @@
     { id: 'cline', name: 'Cline', tagline: '开源编程 Agent，逐步可确认', kind: 'cli', command: 'cline', args_template: '{prompt} --auto-approve false --timeout 300', env: 'CLINE_TRUST_WORKSPACE=1', install: 'npm install -g cline', category: 'coding', tags: ['开源'], desc: '开源编程 Agent，每一步操作可人工确认。' },
     { id: 'pi', name: 'Pi', tagline: 'Pans 内置 pi 协议直接调度 · 全权限', kind: 'pi', category: 'builtin', tags: ['内置', '直接任务', '全权限'], desc: 'Pans 内置 pi 协议：直接调度所选模型执行任务，全权限（内置工具、技能、项目上下文、MCP 全开）。' },
     { id: 'hermes', name: 'Hermes Agent', tagline: 'Hermes 本机 CLI 直连（hermes -z，--yolo 全权限）', kind: 'cli', command: 'hermes', args_template: '--yolo -z {prompt}', env: '', install: '参见 https://hermes-agent.nousresearch.com/docs 安装说明', category: 'general', tags: ['CLI', '自主编排'], desc: 'Hermes 自主 Agent：本机 CLI 直连（hermes -z，--yolo 全权限），不经过 Hermes 桌面 App / HTTP API。' },
-    { id: 'echo', name: '测试回声', tagline: '不调用模型的回声 Agent', kind: 'echo', category: 'builtin', tags: ['内置', '调试'], desc: '不调用模型的回声 Agent，用于连通性测试。' },
     { id: 'white', name: 'White', tagline: 'Rust 原生 · 完全系统权限', kind: 'root', category: 'builtin', tags: ['Rust', '内核', '全权限'], desc: 'White：内核原生 Rust 特权 Agent，直接以 Agent OS 进程权限执行任意 shell / 文件读写 / 进程 / 网络操作，无审批、无路径白名单、无沙箱。输入可直接是 shell 命令，或 JSON 指令（op=exec/read/write/append/delete/list/stat/mkdir/copy/move/chmod/env/http）。' },
   ];
 
@@ -91,7 +90,7 @@
   let collapsedAgents = $state({});
   let hiddenNew = $state({});
   let chatInput = $state('');
-  let chatAgent = $state('echo');
+  let chatAgent = $state('white');
   let sending = $state(false);
   let stopping = $state(false);
   let chatViewport = $state(null);
@@ -138,12 +137,12 @@
   let artifacts = $state([]);
   let chatActivity = $state('');
   let newAgentId = $state('');
-  let newAgentKind = $state('echo');
+  let newAgentKind = $state('root');
   let newHerdrAgent = $state('pi');
   let editingAgent = $state(null);
   let mapPanelOpen = $state(null);
   let editName = $state('');
-  let editKind = $state('echo');
+  let editKind = $state('root');
   let editSessionAgent = $state('pi');
   let editSession = $state('');
   let editCwd = $state('');
@@ -189,7 +188,7 @@
   }));
   let selectedCatalog = $derived(AGENT_CATALOG.find((c) => c.id === newAgentType) || null);
   let isCli = $derived(newAgentKind === 'cli');
-  let exploreAvailable = $derived(enabledAgents.filter((a) => a.kind !== 'echo'));
+  let exploreAvailable = $derived(enabledAgents);
   let idOk = $derived(/^[a-z0-9_-]{1,40}$/.test(newAgentId.trim()));
   let customValid = $derived(idOk && !!newAgentName.trim() && (newAgentKind === 'session' ? !!newHerdrAgent.trim() : newAgentKind === 'cli' ? (cliProbe.status === 'ok' && !!newCliCommand.trim()) : true));
 
@@ -256,7 +255,7 @@
       if (!seen.has(a.id) && by[a.id]?.length) { seen.add(a.id); ordered.push({ agent: a, items: by[a.id] || [] }); }
     }
     for (const id of Object.keys(by)) {
-      if (!seen.has(id)) ordered.push({ agent: { id, name: id, kind: 'echo', status: 'idle', enabled: true }, items: by[id] });
+      if (!seen.has(id)) ordered.push({ agent: { id, name: id, kind: 'root', status: 'idle', enabled: true }, items: by[id] });
     }
     return ordered.filter((g) => g.items.length > 0);
   })());
@@ -564,7 +563,7 @@
       agents = await api('/agents');
       ensurePositions(agents);
       if (!enabledAgents.some((a) => a.id === chatAgent)) {
-        chatAgent = localStorage.getItem(AGENT_KEY) || (enabledAgents.some((a) => a.id === 'hermes') ? 'hermes' : (enabledAgents[0]?.id || 'echo'));
+        chatAgent = localStorage.getItem(AGENT_KEY) || (enabledAgents.some((a) => a.id === 'hermes') ? 'hermes' : (enabledAgents[0]?.id || 'white'));
       }
     } catch { /* token not set yet */ }
   }
@@ -1090,7 +1089,7 @@
   function resetAddFormState() {
     newAgentId = '';
     newAgentName = '';
-    newAgentKind = 'echo';
+    newAgentKind = 'root';
     newHerdrAgent = 'pi';
     newHerdrSession = '';
     newHerdrCwd = '';
@@ -1256,7 +1255,7 @@
   }
   function openCustomTab() {
     addMode = 'custom';
-    if (newAgentKind === 'echo' && !newAgentId && !newCliCommand && newAgentType === 'claude-code') {
+    if (newAgentKind === 'root' && !newAgentId && !newCliCommand && newAgentType === 'claude-code') {
       applyAgentType('claude-code');
     }
   }
@@ -2389,7 +2388,7 @@
                     <div class="agent-icon sm kind-{a.kind}">{kindIcon(a.kind)}</div>
                     <div>
                       <b>{a.id}</b>
-                      <div class="muted" style="font-size:12px">{a.name} · {kindLabel(a.kind)}{#if a.host} · <IconDeviceDesktop class="host-icon" /> {a.host}{/if}{#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'} · 记录用{/if}</div>
+                      <div class="muted" style="font-size:12px">{a.name} · {kindLabel(a.kind)}{#if a.host} · <IconDeviceDesktop class="host-icon" /> {a.host}{/if}{#if a.kind !== 'pi' && a.kind !== 'root'} · 记录用{/if}</div>
                     </div>
                   </div>
                 </Table.Cell>
@@ -2415,7 +2414,7 @@
             {/each}
           </Table.Body>
         </Table.Root>
-        <div class="muted" style="font-size:12px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；echo 无模型；hermes / Herdr 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
+        <div class="muted" style="font-size:12px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；White（root）是内核原生执行器，无模型；hermes / Herdr 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
       </section>
 
       <section class="chart-card">
@@ -2778,7 +2777,6 @@
                     <optgroup label="图鉴 · 内置">
                       <option value="pi">Pi（直接任务）</option>
                       <option value="white">White（顶级权限）</option>
-                      <option value="echo">测试回声</option>
                     </optgroup>
                     <optgroup label="其他">
                       <option value="__herdr">Herdr 终端会话（需已在 Herdr 中运行）</option>
@@ -2883,7 +2881,7 @@
                   <div class="maf-mech-desc">
                     {#if newAgentKind === 'hermes'}Hermes HTTP API（内核已配置 /v1/runs 隔离 profile），无需填写接入参数。Legacy 类型：推荐通过图鉴接入 Hermes 本机 CLI（hermes -z，--yolo）。
                     {:else if newAgentKind === 'pi'}Pi JSONL RPC 子进程（内核已配置 pi 路径与模型分配），无需填写接入参数。
-                    {:else}测试回声：不调用模型，仅验证任务链路。
+                    {:else}该 Agent 无需额外接入参数。
                     {/if}
                   </div>
                 </div>
@@ -2903,7 +2901,7 @@
                 </div>
               </div>
               {#if exploreAvailable.length === 0}
-                <div class="maf-info">还没有已接入且启用的可用 Agent（echo 除外）。请先<button type="button" class="maf-link" onclick={() => { addMode = 'catalog'; }}>从推荐目录</button>或<button type="button" class="maf-link" onclick={() => { addMode = 'custom'; }}>自定义</button>添加一个。</div>
+                <div class="maf-info">还没有已接入且启用的可用 Agent。请先<button type="button" class="maf-link" onclick={() => { addMode = 'catalog'; }}>从推荐目录</button>或<button type="button" class="maf-link" onclick={() => { addMode = 'custom'; }}>自定义</button>添加一个。</div>
               {:else}
                 <div class="maf-explore-row">
                   <span class="maf-label" style="margin:0">探索者</span>
@@ -2994,7 +2992,6 @@
                 <label class="maf-field">
                   <span class="maf-label">类型</span>
                   <select class="maf-select" bind:value={editKind}>
-                    <option value="echo">测试回声 (echo)</option>
                     <option value="hermes">Hermes Agent</option>
                     <option value="pi">Pi（直接任务）</option>
                     <option value="root">White（顶级权限）</option>

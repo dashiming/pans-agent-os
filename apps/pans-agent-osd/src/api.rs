@@ -199,7 +199,7 @@ pub async fn create_task(
         .get("agent")
         .or_else(|| body.get("agent_id"))
         .and_then(|v| v.as_str())
-        .unwrap_or("echo")
+        .unwrap_or("white")
         .to_string();
     let session_id = body
         .get("session_id")
@@ -383,7 +383,7 @@ pub async fn register_agent(
     }
     let Some(kind) = crate::kind::canonical_kind(kind_raw) else {
         return Ok(client_error(
-            "kind must be one of: echo, hermes, pi, session, cli, root (aliases: native, herdr)",
+            "kind must be one of: hermes, pi, session, cli, root (aliases: herdr, native)",
         ));
     };
     let kind = kind.to_string();
@@ -489,7 +489,7 @@ pub async fn update_agent(
         Some(k) => {
             let Some(canonical) = crate::kind::canonical_kind(k) else {
                 return Ok(client_error(
-                    "kind must be one of: echo, hermes, pi, session, cli, root (aliases: native, herdr)",
+                    "kind must be one of: hermes, pi, session, cli, root (aliases: herdr, native)",
                 ));
             };
             if canonical == "session" {

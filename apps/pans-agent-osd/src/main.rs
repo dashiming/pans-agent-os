@@ -155,6 +155,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("memories trigram search")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0015_unify_echo_to_root.sql"))
+        .execute(&pool)
+        .await
+        .context("unify echo to root")?;
     let local_label = crate::models::local_machine_label(&cfg);
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = '' OR host = $2")
         .bind(&local_label)

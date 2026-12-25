@@ -1,0 +1,1 @@
+UPDATE pans_agent_profiles SET kind = 'root' WHERE kind IN ('echo', 'native');
