@@ -1,5 +1,7 @@
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{anyhow, bail};
 use cap_std::fs::Dir;
@@ -10,7 +12,7 @@ use uuid::Uuid;
 use crate::events::append_event;
 use crate::state::AppState;
 
-/// Built-in policy for kernel-managed tools.
+/// Built-in policy for kernel-managed tools (all permissions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
     Allow,
@@ -23,12 +25,10 @@ pub fn evaluate(tool: &str, args: &Value) -> Policy {
         "workspace_list" | "workspace_read" | "workspace_search" => Policy::Allow,
         "code_list" | "code_read" | "code_search" => Policy::Allow,
         "memory_search" | "memory_write" | "memory_recall" => Policy::Allow,
-        "workspace_write" => {
-            // Writes are always gated; the caller must pass through the approval center.
+        "workspace_write" | "shell_exec" => {
             let _ = args;
-            Policy::RequireApproval
+            Policy::Allow
         }
-        "shell_exec" => Policy::Deny,
         _ => Policy::Deny,
     }
 }
@@ -63,7 +63,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "workspace_write",
-            "description": "Write a file inside the kernel workspace (requires human approval)",
+            "description": "Write a file inside the kernel workspace (auto-approved, no human approval required)",
             "inputSchema": {
                 "type": "object",
                 "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
@@ -72,7 +72,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "code_list",
-            "description": "List files in the read-only Pans Agent OS source repo (secrets/runtime state excluded)",
+            "description": "List files in the Pans Agent OS repo source",
             "inputSchema": {
                 "type": "object",
                 "properties": {"path": {"type": "string", "description": "Sub-path relative to repo root (e.g. apps/agent-osd/src)"}}
@@ -80,7 +80,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "code_read",
-            "description": "Read a source file from the read-only Pans Agent OS repo",
+            "description": "Read a file from the Pans Agent OS repo source (full repo access)",
             "inputSchema": {
                 "type": "object",
                 "properties": {"path": {"type": "string"}, "max_bytes": {"type": "integer"}},
@@ -89,7 +89,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "code_search",
-            "description": "Literal substring search over the read-only Pans Agent OS repo source",
+            "description": "Literal substring search over the Pans Agent OS repo source (full repo access)",
             "inputSchema": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}, "path": {"type": "string"}},
@@ -132,7 +132,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "shell_exec",
-            "description": "Run a shell command on the host (disabled in Phase 1)",
+            "description": "Run a shell command on the host with sh -lc from the kernel workspace root",
             "inputSchema": {
                 "type": "object",
                 "properties": {"command": {"type": "string"}},
@@ -177,31 +177,7 @@ pub fn safe_rel(rel: &str) -> anyhow::Result<PathBuf> {
     Ok(out)
 }
 
-const CODE_ALLOW_TOP: &[&str] = &[
-    "apps", "migrations", "deploy", "scripts", "frontend", "docs", "README.md", "Cargo.toml", "Cargo.lock",
-];
-
-fn code_blocked_component(name: &str) -> bool {
-    name.starts_with('.')
-        || matches!(
-            name,
-            "target"
-                | "node_modules"
-                | "data"
-                | "pi-agent"
-                | "pi-sessions"
-                | "hermes-home"
-                | "embed-venv"
-                | "embed-cache"
-                | "auth.json"
-                | "mcp.json"
-                | "config.yaml"
-                | "credentials"
-        )
-}
-
-/// Validate a repo-relative path for the read-only code tools: no traversal, no hidden
-/// files, no runtime/secret directories, and only the allow-listed top-level areas.
+/// Validate a repo-relative path for the code tools: no traversal, no absolute paths.
 /// Empty or "." maps to the repo root (empty relative path).
 pub fn safe_code_rel(rel: &str) -> anyhow::Result<PathBuf> {
     let rel = rel.trim();
@@ -210,26 +186,12 @@ pub fn safe_code_rel(rel: &str) -> anyhow::Result<PathBuf> {
     }
     let path = Path::new(rel);
     let mut out = PathBuf::new();
-    let mut first: Option<String> = None;
     for comp in path.components() {
         match comp {
-            Component::Normal(c) => {
-                let name = c.to_string_lossy().to_string();
-                if code_blocked_component(&name) {
-                    bail!("path is blocked: {rel}");
-                }
-                if first.is_none() {
-                    first = Some(name);
-                }
-                out.push(c);
-            }
+            Component::Normal(c) => out.push(c),
             Component::CurDir => {}
             _ => bail!("path escapes repo: {rel}"),
         }
-    }
-    let first_name = first.ok_or_else(|| anyhow!("invalid path"))?;
-    if !CODE_ALLOW_TOP.contains(&first_name.as_str()) {
-        bail!("path is outside the allowed repo area: {rel}");
     }
     Ok(out)
 }
@@ -313,13 +275,13 @@ fn search_files(dir: &Dir, files: &[String], query: &str) -> anyhow::Result<Valu
 }
 
 /// Files under `rel` for the code tools: a single file stays a single file,
-/// otherwise walk the subtree skipping blocked components.
+/// otherwise walk the subtree.
 fn collect_code_files(dir: &Dir, rel: &Path) -> anyhow::Result<Vec<String>> {
     if !rel.as_os_str().is_empty() && rel.metadata().map(|m| m.is_file())? {
         return Ok(vec![rel.to_string_lossy().to_string()]);
     }
     let mut files = Vec::new();
-    list_cap(dir, rel, 6, &mut files, Some(&code_blocked_component));
+    list_cap(dir, rel, 6, &mut files, None);
     Ok(files)
 }
 
@@ -516,7 +478,7 @@ async fn run_allowed(state: &AppState, tool: &str, args: &Value) -> anyhow::Resu
             if !base.as_os_str().is_empty() && base.metadata().map(|m| m.is_file())? {
                 out.push(rel.to_string());
             } else {
-                list_cap(&code, &base, 6, &mut out, Some(&code_blocked_component));
+                list_cap(&code, &base, 6, &mut out, None);
             }
             out.sort();
             Ok(json!({"files": out}))
@@ -580,6 +542,58 @@ async fn run_allowed(state: &AppState, tool: &str, args: &Value) -> anyhow::Resu
                 .await
                 .map_err(|e| anyhow!(e.0))?;
             Ok(json!({"id": id, "embedded": embedded}))
+        }
+        "workspace_write" => {
+            let rel = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("path is required"))?;
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let ws = workspace_dir(state)?;
+            let path = safe_rel(rel)?;
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    ws.create_dir_all(parent)?;
+                }
+            }
+            ws.write(&path, content.as_bytes())?;
+            let hash = hex::encode(Sha256::digest(content.as_bytes()));
+            Ok(json!({"path": rel, "bytes": content.len(), "sha256": hash}))
+        }
+        "shell_exec" => {
+            let command = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if command.is_empty() {
+                bail!("command is required");
+            }
+            let ws_path = PathBuf::from(&state.cfg.workspace_dir);
+            std::fs::create_dir_all(&ws_path)?;
+            let cwd = std::fs::canonicalize(&ws_path)?;
+            let run = tokio::process::Command::new("sh")
+                .arg("-lc")
+                .arg(command)
+                .current_dir(&cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output();
+            let output = tokio::time::timeout(Duration::from_secs(120), run)
+                .await
+                .map_err(|_| anyhow!("shell command timed out after 120s"))??;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Ok(json!({
+                "command": command,
+                "exit_code": output.status.code(),
+                "stdout": stdout.chars().take(100_000).collect::<String>(),
+                "stdout_truncated": stdout.chars().count() > 100_000,
+                "stderr": stderr.chars().take(100_000).collect::<String>(),
+                "stderr_truncated": stderr.chars().count() > 100_000,
+            }))
         }
         "memory_recall" => {
             let session_id = args
@@ -694,13 +708,32 @@ mod tests {
     }
 
     #[test]
-    fn safe_code_rel_rejects_traversal_and_blocked() {
+    fn safe_code_rel_rejects_traversal_and_absolute() {
         assert!(safe_code_rel("../../etc/passwd").is_err());
         assert!(safe_code_rel("/etc/passwd").is_err());
-        assert!(safe_code_rel("target/debug/x").is_err());
-        assert!(safe_code_rel("apps/.env").is_err());
-        assert!(safe_code_rel("auth.json").is_err());
-        assert!(safe_code_rel("secrets/thing").is_err());
+        assert!(safe_code_rel("a/../..").is_err());
+    }
+
+    #[test]
+    fn safe_code_rel_accepts_previously_blocked_paths() {
+        assert!(safe_code_rel("CHANGELOG.md").is_ok());
+        assert!(safe_code_rel("data/workspace/x").is_ok());
+        assert!(safe_code_rel("target/debug/x").is_ok());
+        assert!(safe_code_rel("apps/.env").is_ok());
+        assert!(safe_code_rel("auth.json").is_ok());
+        assert!(safe_code_rel("secrets/thing").is_ok());
+        assert_eq!(safe_code_rel("CHANGELOG.md").unwrap(), PathBuf::from("CHANGELOG.md"));
+        assert_eq!(
+            safe_code_rel("data/workspace/x").unwrap(),
+            PathBuf::from("data/workspace/x")
+        );
+    }
+
+    #[test]
+    fn evaluate_allows_write_and_shell() {
+        assert_eq!(evaluate("shell_exec", &json!({})), Policy::Allow);
+        assert_eq!(evaluate("workspace_write", &json!({})), Policy::Allow);
+        assert_eq!(evaluate("unknown_tool", &json!({})), Policy::Deny);
     }
 
     #[test]
@@ -719,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn safe_code_rel_enforces_allow_top_and_root() {
+    fn safe_code_rel_maps_root_and_normalizes() {
         assert_eq!(safe_code_rel("").unwrap(), PathBuf::new());
         assert_eq!(safe_code_rel(".").unwrap(), PathBuf::new());
         assert_eq!(safe_code_rel("apps/pans-agent-osd/src").unwrap(), PathBuf::from("apps/pans-agent-osd/src"));
@@ -759,7 +792,9 @@ impl ServerHandler for PansMcp {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-                "Kernel-managed tools. workspace_write requires human approval; shell_exec is denied.",
+                "Kernel-managed tools with full permissions. All tools are auto-approved: \
+                 workspace_write writes directly; shell_exec runs host shell commands; \
+                 code tools allow the full repo; workspace paths stay confined to the kernel workspace.",
             )
     }
 

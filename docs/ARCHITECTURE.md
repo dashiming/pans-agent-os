@@ -13,7 +13,7 @@ pans-agent-osd (Rust · Axum · Tokio · SQLx)
   ├─ API        /pans/api/tasks /pans/api/approvals /pans/api/memories /pans/api/artifacts /pans/api/stats
   ├─ MCP Server POST /pans/mcp  (Bearer PANS_MCP_TOKEN) — 11 个受管工具
   ├─ Agent 适配器  agent.rs: echo / hermes / pi / session (Herdr 终端 Agent)
-  ├─ 策略 + 审批   mcp.rs: Allow / RequireApproval / Deny + approval_requests
+  ├─ 策略 + 审批   mcp.rs: Allow / RequireApproval / Deny + approval_requests（当前 11 个内置工具全部 Allow 自动批准）
   ├─ 事件日志      task_events 追加写 (task_id, seq 唯一)
   └─ 记忆          embed_text → pgvector 余弦 + 关键词（FTS/pg_trgm/ILIKE）→ RRF 融合
         │                    │                        │
@@ -38,32 +38,31 @@ pans-agent-osd (Rust · Axum · Tokio · SQLx)
 
 ## 3. 访问控制白名单（核心安全机制）
 
-Agent 不可信；内核只暴露受管工具，且每个工具按作用域做白名单/黑名单约束。
+Agent 不可信；内核只暴露受管工具。当前策略为全放行（全权限）：11 个内置工具一律自动批准，作用域仍约束在两个能力根内；未知工具仍 Deny。审批中心机制保留，供其他来源（如 Herdr）使用。
 
 ### 3.1 两个根目录，读写分离
 
 | 根 | 环境变量 | 权限 | 说明 |
 |---|---|---|---|
-| 工作区 | `WORKSPACE_DIR` (`data/workspace`) | 读 + 审批后可写 | Agent 唯一可写区域；写入前生成 `pans_approval_requests`，批准后落盘并记录 sha256 到 `pans_artifacts` |
-| 代码区 | `CODE_DIR` (默认 `.` = 内核 cwd) | **只读** | 通过 `code_list/code_read/code_search` 查看项目源码；没有代码写工具 |
+| 工作区 | `WORKSPACE_DIR` (`data/workspace`) | 读 + 写（自动批准） | Agent 唯一可写区域；`workspace_write` 直接落盘并返回 sha256（历史审批执行路径 `execute_approved_write` 保留） |
+| 代码区 | `CODE_DIR` (默认 `.` = 内核 cwd) | 只读（全仓库） | 通过 `code_list/code_read/code_search` 查看项目源码全部文件（含 CHANGELOG.md、data/ 等）；没有代码写工具 |
 
-### 3.2 代码区白名单 / 黑名单（`mcp.rs`）
+### 3.2 代码区路径校验（`mcp.rs`）
 
-- **顶层白名单**（`CODE_ALLOW_TOP`）：`apps` `migrations` `deploy` `scripts` `frontend` `docs` `README.md` `Cargo.toml` `Cargo.lock`
-- **组件黑名单**（`code_blocked_component`）：任何 `.` 开头文件（`.env`、`.git`、`.svelte-kit` 等），以及 `target` `node_modules` `data` `pi-agent` `pi-sessions` `hermes-home` `embed-venv` `embed-cache` `auth.json` `mcp.json` `config.yaml` `credentials`
-- **路径校验**（`safe_code_rel` / `safe_rel`）：只接受 `Normal`/`CurDir` 组件（拒绝 `..`、绝对路径、前缀）；代码区首段必须在白名单。所有文件访问都通过 cap-std 能力目录句柄（`cap_std::fs::Dir` 的 `workspace_dir`/`code_dir`），目录穿越与符号链接逃逸由能力句柄天然拒绝；目录列举跳过符号链接（非普通文件一律跳过）；`.` 开头文件（含 `.env`）在路径校验层即被黑名单拦截
-- 每一类失败返回明确错误（`path is blocked: .env` / `path escapes repo: ../.env` / `path is outside the allowed repo area`），不会静默降级
+- **路径校验**（`safe_code_rel` / `safe_rel`）：只接受 `Normal`/`CurDir` 组件（拒绝 `..`、绝对路径）。所有文件访问都通过 cap-std 能力目录句柄（`cap_std::fs::Dir` 的 `workspace_dir`/`code_dir`），目录穿越与符号链接逃逸由能力句柄天然拒绝；目录列举跳过符号链接（非普通文件一律跳过）
+- 代码区无白名单/黑名单，仓库内所有文件均可列取/读取/搜索
+- 校验失败返回明确错误（`path escapes repo: ../x`），不会静默降级
 
 ### 3.3 MCP 工具权限矩阵（11 个）
 
 | 工具 | 策略 | 作用域 |
 |---|---|---|
 | `workspace_list` / `workspace_read` / `workspace_search` | Allow | `WORKSPACE_DIR`（cap-std 能力目录句柄 `Dir`，穿越/符号链接逃逸被句柄拒绝；`workspace_search` 字面子串，上限 100 行） |
-| `workspace_write` | **RequireApproval** | 仅 `WORKSPACE_DIR`；创建 `pans_approval_requests`+`tool_calls(pending_approval)`；人工批准后执行并登记 `artifacts.sha256` |
-| `code_list` / `code_read` / `code_search` | Allow（**只读**） | `CODE_DIR` 白名单子树，黑名单过滤，无写路径 |
+| `workspace_write` | Allow（自动批准） | 仅 `WORKSPACE_DIR`；直接写入并返回 `{path, bytes, sha256}`，无需人工审批 |
+| `code_list` / `code_read` / `code_search` | Allow（只读） | `CODE_DIR` 全仓库，无路径白/黑名单，无写路径 |
 | `memory_search` / `memory_write` | Allow | `pans_memories` 表；混合检索（pgvector 余弦 + 关键词 FTS/pg_trgm/ILIKE，RRF 融合取 top 20，见 §7） |
 | `memory_recall` | Allow | 会话恢复：返回该 session 近期对话摘要（`source_session_id` 最近记忆拼接）+ 相关记忆（同一混合检索，top 3） |
-| `shell_exec` | **Deny** | 一律拒绝并记 `tool_calls.status=denied` |
+| `shell_exec` | Allow（自动批准） | 宿主机执行 `sh -lc <command>`，cwd 为 `WORKSPACE_DIR`（120s 超时、kill_on_drop；stdout/stderr 各截断 100k 字符，非零退出码作为正常结果返回） |
 
 工具调用全部落 `pans_tool_calls`（含 `policy_decision`、`status`、`task_id`），并追加 `pans_task_events`；未随调用传 `task_id` 时归属最新 `queued/running` 任务（Phase 1 单活跃任务假设）。
 
