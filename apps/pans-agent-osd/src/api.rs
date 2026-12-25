@@ -311,6 +311,48 @@ pub async fn create_task(
     Ok((StatusCode::CREATED, Json(t.unwrap_or_else(|| json!({"id": id})))).into_response())
 }
 
+/// Validate + normalize a `cli` agent config: required resolvable `command`,
+/// `args_template` defaulting to `{prompt}`, optional `env` and existing `cwd`.
+pub(crate) fn validate_cli_config(config: &mut Value) -> Result<(), String> {
+    if !config.is_object() {
+        return Err("cli config must be an object".into());
+    }
+    let command = config
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if command.is_empty() {
+        return Err("cli config requires 'command'".into());
+    }
+    if agent::resolve_command(&command).is_none() {
+        return Err(format!("command not found: {command} (check PATH or install it first)"));
+    }
+    config["command"] = serde_json::json!(command);
+    let args_template = config
+        .get("args_template")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("{prompt}")
+        .to_string();
+    config["args_template"] = serde_json::json!(args_template);
+    if let Some(env) = config.get("env").and_then(|v| v.as_str()) {
+        config["env"] = serde_json::json!(env.trim());
+    }
+    if let Some(cwd) = config.get("cwd").and_then(|v| v.as_str()) {
+        let cwd = cwd.trim();
+        if !cwd.is_empty() {
+            if !std::path::Path::new(cwd).is_dir() {
+                return Err(format!("cwd is not a directory: {cwd}"));
+            }
+            config["cwd"] = serde_json::json!(cwd);
+        }
+    }
+    Ok(())
+}
+
 pub async fn register_agent(
     State(state): State<AppState>,
     Json(body): Json<Value>,
@@ -341,13 +383,18 @@ pub async fn register_agent(
     }
     let Some(kind) = crate::kind::canonical_kind(kind_raw) else {
         return Ok(client_error(
-            "kind must be one of: echo, hermes, pi, session (aliases: native, herdr)",
+            "kind must be one of: echo, hermes, pi, session, cli (aliases: native, herdr)",
         ));
     };
     let kind = kind.to_string();
     let mut config = body.get("config").cloned().unwrap_or_else(|| json!({}));
     if !config.is_object() {
         config = json!({});
+    }
+    if kind == "cli" {
+        if let Err(msg) = validate_cli_config(&mut config) {
+            return Ok(client_error(msg));
+        }
     }
     let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
     if kind == "session" {
@@ -434,11 +481,15 @@ pub async fn update_agent(
             "nothing to update (enabled/name/kind/config/workspace/session_key)",
         ));
     }
+    let existing_kind: Option<String> = sqlx::query_scalar("SELECT kind FROM pans_agent_profiles WHERE id = $1 AND deleted_at IS NULL")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?;
     let kind = match kind_raw {
         Some(k) => {
             let Some(canonical) = crate::kind::canonical_kind(k) else {
                 return Ok(client_error(
-                    "kind must be one of: echo, hermes, pi, session (aliases: native, herdr)",
+                    "kind must be one of: echo, hermes, pi, session, cli (aliases: native, herdr)",
                 ));
             };
             if canonical == "session" {
@@ -460,9 +511,29 @@ pub async fn update_agent(
                 cfg["agent"] = json!(target);
                 config = Some(cfg);
             }
+            if canonical == "cli" {
+                let mut cfg = config.take().unwrap_or_else(|| json!({}));
+                if !cfg.is_object() {
+                    cfg = json!({});
+                }
+                if let Err(msg) = validate_cli_config(&mut cfg) {
+                    return Ok(client_error(msg));
+                }
+                config = Some(cfg);
+            }
             Some(canonical)
         }
-        None => None,
+        None => {
+            // Config-only update: keep an existing cli agent's config valid.
+            if existing_kind.as_deref() == Some("cli") {
+                if let Some(cfg) = config.as_mut() {
+                    if let Err(msg) = validate_cli_config(cfg) {
+                        return Ok(client_error(msg));
+                    }
+                }
+            }
+            None
+        }
     };
     let updated = sqlx::query(
         "UPDATE pans_agent_profiles SET \
@@ -547,6 +618,76 @@ pub async fn delete_agent(
             .await?;
     }
     Ok(Json(json!({"deleted": id, "soft": soft})).into_response())
+}
+
+/// POST /agents/probe — resolve a locally installed CLI agent command and try
+/// `--version` (read-only; no prompt is sent). Always HTTP 200; the verdict is
+/// in the body's `ok`/`error` fields.
+pub async fn probe_agent_command(
+    State(_state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let command = body
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if command.is_empty() {
+        return Ok(Json(json!({
+            "ok": false,
+            "command": command,
+            "path": null,
+            "version": null,
+            "error": "command is required"
+        })));
+    }
+    let Some(path) = agent::resolve_command(&command) else {
+        return Ok(Json(json!({
+            "ok": false,
+            "command": command,
+            "path": null,
+            "version": null,
+            "error": "command not found in PATH"
+        })));
+    };
+    let mut cmd = tokio::process::Command::new(&path);
+    cmd.arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let (version, error) = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        cmd.output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => {
+            let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+            if text.trim().is_empty() {
+                text = String::from_utf8_lossy(&out.stderr).to_string();
+            }
+            let line = text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect::<String>();
+            (Some(line), None)
+        }
+        Ok(Err(_)) => (None, Some("version check failed".to_string())),
+        Err(_) => (None, Some("version check timed out".to_string())),
+    };
+    Ok(Json(json!({
+        "ok": true,
+        "command": command,
+        "path": path,
+        "version": version,
+        "error": error
+    })))
 }
 
 pub async fn host_memory(State(state): State<AppState>) -> ApiResult<Json<Value>> {
@@ -931,6 +1072,16 @@ pub async fn cancel_task(
     } else if kind == "session" {
         if run_id.is_some() {
             // The Herdr watcher polls task status, sends ctrl+c and completes the task.
+            sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")
+                .bind(id)
+                .execute(&state.pool)
+                .await?;
+        } else {
+            complete_task(&state, id, "cancelled", None, Some("cancelled by user")).await?;
+        }
+    } else if kind == "cli" {
+        if run_id.is_some() {
+            // The cli watcher polls task status, kills the process and completes the task.
             sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")
                 .bind(id)
                 .execute(&state.pool)

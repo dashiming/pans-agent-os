@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use uuid::Uuid;
 
@@ -85,6 +85,10 @@ pub async fn start_task(
         "session" => {
             let run_id = start_herdr_session(state, task_id, prompt, &config).await?;
             Ok(run_id)
+        }
+        "cli" => {
+            start_cli(state, task_id, prompt, &config).await?;
+            Ok(None)
         }
         other => bail!("unsupported agent kind: {other}"),
     }
@@ -1103,4 +1107,417 @@ async fn pi_watch(
     )
     .await?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// CLI adapter: run a locally installed CLI agent (claude, codex, cline, ...)
+// non-interactively: `cmd <args from template> <prompt>`, capture stdout as the
+// reply. One-shot, no session continuity.
+// ---------------------------------------------------------------------------
+
+/// Resolve a command name or path to an executable file path.
+/// Accepts a path containing '/', or searches PATH plus common fallback dirs.
+pub fn resolve_command(command: &str) -> Option<String> {
+    let command = command.trim();
+    if command.is_empty() {
+        return None;
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if command.contains('/') {
+        candidates.push(PathBuf::from(command));
+    } else {
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                candidates.push(dir.join(command));
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let home = PathBuf::from(home);
+            candidates.push(home.join(".local/bin").join(command));
+            candidates.push(home.join(".npm-global/bin").join(command));
+        }
+        candidates.push(PathBuf::from("/opt/homebrew/bin").join(command));
+        candidates.push(PathBuf::from("/usr/local/bin").join(command));
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_file() && is_executable(p))
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+#[cfg(unix)]
+fn is_executable(p: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata()
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(p: &std::path::Path) -> bool {
+    p.is_file()
+}
+
+/// Expand an args template into CLI argv. `{prompt}` inside a token is replaced
+/// (that token becomes a single argv entry); without a placeholder the prompt is
+/// appended as the final argument.
+fn parse_args_template(template: &str, prompt: &str) -> Vec<String> {
+    let tokens: Vec<String> = template.split_whitespace().map(str::to_string).collect();
+    if tokens.is_empty() {
+        return vec![prompt.to_string()];
+    }
+    if tokens.iter().any(|t| t.contains("{prompt}")) {
+        tokens
+            .iter()
+            .map(|t| t.replace("{prompt}", prompt))
+            .collect()
+    } else {
+        let mut out = tokens;
+        out.push(prompt.to_string());
+        out
+    }
+}
+
+/// Parse `KEY=VAL` pairs separated by newlines and/or commas. Blank lines and
+/// `#` comments are ignored; entries without `=` or with an empty key are skipped.
+fn parse_env(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in raw.split(['\n', ',']) {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let k = k.trim();
+            if k.is_empty() {
+                continue;
+            }
+            out.push((k.to_string(), v.trim().to_string()));
+        }
+    }
+    out
+}
+
+/// Strip ANSI CSI/OSC escape sequences so colored CLI output stays clean.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            // CSI: ESC [ params intermediates final(0x40..=0x7E)
+            Some('[') => loop {
+                match it.next() {
+                    Some(f) if ('\x40'..='\x7E').contains(&f) => break,
+                    Some(_) => {}
+                    None => break,
+                }
+            },
+            // OSC / DCS / SOS / PM / APC: payload runs until ST — BEL, ESC \,
+            // or a lone 0x9C. Everything else (':' ';' letters, e.g. a URL)
+            // is string data and must be ignored.
+            Some(']') | Some('P') | Some('X') | Some('^') | Some('_') => loop {
+                match it.next() {
+                    Some('\x07') => break,
+                    Some('\u{9C}') => break,
+                    Some('\x1b') if it.peek() == Some(&'\\') => {
+                        it.next();
+                        break;
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            },
+            // Other ESC sequences (e.g. ESC ( B designating charset): consume
+            // the next char, plus an optional third (intermediate/final).
+            Some(_) => {
+                if it.peek().is_some() {
+                    it.next();
+                    if it
+                        .peek()
+                        .map(|c| ('\x20'..='\x2F').contains(c))
+                        .unwrap_or(false)
+                    {
+                        it.next();
+                    }
+                }
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+async fn start_cli(
+    state: &AppState,
+    task_id: Uuid,
+    prompt: &str,
+    config: &Value,
+) -> anyhow::Result<()> {
+    let command = config
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if command.is_empty() {
+        bail!("cli config requires 'command'");
+    }
+    let Some(path) = resolve_command(&command) else {
+        bail!("command not found: {command} (check PATH or install it first)");
+    };
+    let args_template = config
+        .get("args_template")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("{prompt}")
+        .to_string();
+    let envs = parse_env(
+        config
+            .get("env")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    );
+    let cwd = config
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| PathBuf::from(&state.cfg.workspace_dir));
+
+    let args = parse_args_template(&args_template, prompt);
+    let mut cmd = Command::new(&path);
+    cmd.args(&args)
+        .envs(envs)
+        .current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let group = processkit::ProcessGroup::new()
+        .map_err(|e| anyhow!("create process group for cli: {e}"))?;
+    let mut child = group
+        .spawn(cmd)
+        .map_err(|e| anyhow!("failed to spawn cli ({path}): {e}"))?;
+    let pid = child.id().unwrap_or(0);
+    let stdout = child.stdout.take().ok_or_else(|| anyhow!("cli stdout unavailable"))?;
+    let stderr = child.stderr.take().ok_or_else(|| anyhow!("cli stderr unavailable"))?;
+
+    sqlx::query("UPDATE pans_tasks SET status = 'running', run_id = $2, updated_at = now() WHERE id = $1")
+        .bind(task_id)
+        .bind(format!("cli:{pid}"))
+        .execute(&state.pool)
+        .await?;
+    append_event(
+        &state.pool,
+        task_id,
+        "run.started",
+        "kernel",
+        json!({"agent": "cli", "command": command, "path": path, "pid": pid}),
+    )
+    .await?;
+
+    let st = state.clone();
+    let prompt_owned = prompt.to_string();
+    use tracing::Instrument as _;
+    tokio::spawn(async move {
+        let _proc_group = group; // keep process-tree containment alive; drop kills all descendants
+        if let Err(e) = cli_watch(st, task_id, prompt_owned, stdout, stderr, child, pid).await {
+            tracing::error!("cli adapter failed for task {task_id}: {e:#}");
+        }
+    }
+    .instrument(tracing::info_span!("agent.cli.run", task_id = %task_id)));
+    Ok(())
+}
+
+async fn cli_watch(
+    state: AppState,
+    task_id: Uuid,
+    _prompt: String,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    mut child: Child,
+    pid: u32,
+) -> anyhow::Result<()> {
+    // Concurrent capped readers so a chatty CLI can't block the child via full pipes.
+    const CAP: u64 = 4 * 1024 * 1024;
+    let out_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = stdout.take(CAP).read_to_end(&mut buf).await;
+        buf
+    });
+    let err_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = stderr.take(CAP).read_to_end(&mut buf).await;
+        buf
+    });
+
+    let started = tokio::time::Instant::now();
+    let timeout = Duration::from_secs(state.cfg.task_timeout_secs);
+    let exit_status;
+    loop {
+        let task_status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM pans_tasks WHERE id = $1")
+                .bind(task_id)
+                .fetch_optional(&state.pool)
+                .await?;
+        if matches!(task_status.as_deref(), Some("cancelling") | Some("cancelled")) {
+            let _ = child.kill().await;
+            complete_task(&state, task_id, "cancelled", None, Some("cancelled by user")).await?;
+            append_event(
+                &state.pool,
+                task_id,
+                "run.cancelled",
+                "agent",
+                json!({"status": "cancelled"}),
+            )
+            .await?;
+            return Ok(());
+        }
+        if started.elapsed() > timeout {
+            let _ = child.kill().await;
+            let msg = format!("task timed out after {}s", state.cfg.task_timeout_secs);
+            complete_task(&state, task_id, "failed", None, Some(&msg)).await?;
+            append_event(
+                &state.pool,
+                task_id,
+                "run.failed",
+                "agent",
+                json!({"status": "failed", "exit_code": Value::Null, "error": msg}),
+            )
+            .await?;
+            return Ok(());
+        }
+        if let Ok(Some(st)) = child.try_wait() {
+            exit_status = Some(st);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    let stdout_bytes = out_task.await.unwrap_or_default();
+    let stderr_bytes = err_task.await.unwrap_or_default();
+    let exit_code = exit_status.and_then(|s| s.code());
+    let stdout_text = strip_ansi(&String::from_utf8_lossy(&stdout_bytes)).trim().to_string();
+    let stderr_tail: String = {
+        let t = strip_ansi(&String::from_utf8_lossy(&stderr_bytes));
+        let t = t.trim();
+        let chars: Vec<char> = t.chars().collect();
+        if chars.len() > 2000 {
+            chars[chars.len() - 2000..].iter().collect()
+        } else {
+            t.to_string()
+        }
+    };
+
+    if exit_status.map(|s| s.success()).unwrap_or(false) {
+        let reply = if stdout_text.is_empty() {
+            "(空输出)".to_string()
+        } else {
+            stdout_text.clone()
+        };
+        append_event(
+            &state.pool,
+            task_id,
+            "text_delta",
+            "agent",
+            json!({"text": reply}),
+        )
+        .await?;
+        complete_task(&state, task_id, "completed", Some(&reply), None).await?;
+        append_event(
+            &state.pool,
+            task_id,
+            "run.completed",
+            "agent",
+            json!({"status": "completed", "exit_code": exit_code}),
+        )
+        .await?;
+    } else {
+        let detail = if !stderr_tail.is_empty() {
+            stderr_tail.clone()
+        } else {
+            let chars: Vec<char> = stdout_text.chars().collect();
+            if chars.len() > 500 {
+                chars[..500].iter().collect()
+            } else {
+                stdout_text.clone()
+            }
+        };
+        let error = match exit_status {
+            Some(s) => format!("cli exited with {s}{}", if detail.is_empty() { String::new() } else { format!(": {detail}") }),
+            None => format!("cli (pid {pid}) exited without status{}", if detail.is_empty() { String::new() } else { format!(": {detail}") }),
+        };
+        complete_task(&state, task_id, "failed", None, Some(&error)).await?;
+        append_event(
+            &state.pool,
+            task_id,
+            "run.failed",
+            "agent",
+            json!({"status": "failed", "exit_code": exit_code}),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_template_placeholder_inside_token() {
+        let args = parse_args_template("-p {prompt} --json", "hi");
+        assert_eq!(args, vec!["-p", "hi", "--json"]);
+    }
+
+    #[test]
+    fn args_template_missing_placeholder_appends_prompt() {
+        let args = parse_args_template("run --non-interactive", "do the thing");
+        assert_eq!(args, vec!["run", "--non-interactive", "do the thing"]);
+    }
+
+    #[test]
+    fn args_template_prompt_with_spaces_stays_single_arg() {
+        let args = parse_args_template("-p {prompt}", "hello world && rm -rf /");
+        assert_eq!(args, vec!["-p", "hello world && rm -rf /"]);
+    }
+
+    #[test]
+    fn args_template_empty_is_just_prompt() {
+        assert_eq!(parse_args_template("", "p"), vec!["p"]);
+        assert_eq!(parse_args_template("   ", "p"), vec!["p"]);
+    }
+
+    #[test]
+    fn strip_ansi_removes_csi_and_osc() {
+        assert_eq!(strip_ansi("\x1b[31mred\x1b[0m"), "red");
+        assert_eq!(strip_ansi("\x1b[1;32mgreen\x1b[m plain"), "green plain");
+        // OSC sequences end at the ';' string terminator (terminated by BEL here).
+        assert_eq!(strip_ansi("\x1b]8;;http://x\x07link\x1b]8;;\x07"), "link");
+        // Two-char escapes (ESC ( B) consume one more char.
+        assert_eq!(strip_ansi("\x1b(Bplain"), "plain");
+        assert_eq!(strip_ansi("no escapes"), "no escapes");
+    }
+
+    #[test]
+    fn parse_env_splits_pairs() {
+        let envs = parse_env("A=1\nB=two\n\n# comment\nC = three , D=4\n=nokey\n");
+        assert_eq!(
+            envs,
+            vec![
+                ("A".to_string(), "1".to_string()),
+                ("B".to_string(), "two".to_string()),
+                ("C".to_string(), "three".to_string()),
+                ("D".to_string(), "4".to_string()),
+            ]
+        );
+    }
 }

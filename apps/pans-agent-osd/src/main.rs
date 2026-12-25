@@ -265,6 +265,7 @@ async fn main() -> anyhow::Result<()> {
     let api_routes: Router<AppState> = Router::new()
         .route("/agents", get(api::list_agents).post(api::register_agent))
         .route("/agent-context", get(api::agent_context))
+        .route("/agents/probe", post(api::probe_agent_command))
         .route("/agents/{id}", patch(api::update_agent).delete(api::delete_agent))
         .route("/links", get(api::list_links).post(api::create_link))
         .route("/links/{id}", delete(api::delete_link))
