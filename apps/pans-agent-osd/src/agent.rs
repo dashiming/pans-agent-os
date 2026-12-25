@@ -90,6 +90,10 @@ pub async fn start_task(
             start_cli(state, task_id, prompt, &config).await?;
             Ok(None)
         }
+        "root" => {
+            crate::root::start_root(state, task_id, prompt.to_string(), &config).await?;
+            Ok(None)
+        }
         other => bail!("unsupported agent kind: {other}"),
     }
 }

@@ -383,7 +383,7 @@ pub async fn register_agent(
     }
     let Some(kind) = crate::kind::canonical_kind(kind_raw) else {
         return Ok(client_error(
-            "kind must be one of: echo, hermes, pi, session, cli (aliases: native, herdr)",
+            "kind must be one of: echo, hermes, pi, session, cli, root (aliases: native, herdr)",
         ));
     };
     let kind = kind.to_string();
@@ -489,7 +489,7 @@ pub async fn update_agent(
         Some(k) => {
             let Some(canonical) = crate::kind::canonical_kind(k) else {
                 return Ok(client_error(
-                    "kind must be one of: echo, hermes, pi, session, cli (aliases: native, herdr)",
+                    "kind must be one of: echo, hermes, pi, session, cli, root (aliases: native, herdr)",
                 ));
             };
             if canonical == "session" {
@@ -1082,6 +1082,16 @@ pub async fn cancel_task(
     } else if kind == "cli" {
         if run_id.is_some() {
             // The cli watcher polls task status, kills the process and completes the task.
+            sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")
+                .bind(id)
+                .execute(&state.pool)
+                .await?;
+        } else {
+            complete_task(&state, id, "cancelled", None, Some("cancelled by user")).await?;
+        }
+    } else if kind == "root" {
+        if run_id.is_some() {
+            // The root executor polls task status, kills the process and completes the task.
             sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")
                 .bind(id)
                 .execute(&state.pool)

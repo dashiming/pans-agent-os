@@ -12,7 +12,7 @@
 pans-agent-osd (Rust · Axum · Tokio · SQLx)
   ├─ API        /pans/api/tasks /pans/api/approvals /pans/api/memories /pans/api/artifacts /pans/api/stats
   ├─ MCP Server POST /pans/mcp  (Bearer PANS_MCP_TOKEN) — 11 个受管工具
-  ├─ Agent 适配器  agent.rs: echo / hermes / pi / session (Herdr 终端 Agent)
+  ├─ Agent 适配器  agent.rs: echo / hermes / pi / session (Herdr 终端 Agent) / cli / root (Rust 原生顶级权限) / root.rs: root (最高权限执行器)
   ├─ 策略 + 审批   mcp.rs: Allow / RequireApproval / Deny + approval_requests（当前 11 个内置工具全部 Allow 自动批准）
   ├─ 事件日志      task_events 追加写 (task_id, seq 唯一)
   └─ 记忆          embed_text → pgvector 余弦 + 关键词（FTS/pg_trgm/ILIKE）→ RRF 融合
@@ -115,8 +115,11 @@ Agent 不可信；内核只暴露受管工具。当前策略为全放行（全�
 | `hermes` | `POST /v1/runs` + 轮询 `GET /v1/runs/{id}`，`Idempotency-Key=task_id`；审批经 `/approval` 回传（仅自动放行 `mcp_pans` 前缀，其余进审批中心） | `POST /stop` | 透传 `session_id` |
 | `pi` | `pi --mode rpc` JSONL：`prompt` → `message_update/text_delta`、`message_end`、`tool_execution_*`、`agent_settled` | 任务置 `cancelling` → watcher 发 `abort`，5s 后 kill | `--session-id` + `--session-dir` |
 | `session`（Herdr 终端 Agent，旧 `herdr` 输入归一为 `session`） | `herdr-core [--session s] agent prompt <target> <prompt>` → 轮询 `agent get`（`agent_status`/`completion_seq`/`state_change_seq`），完成后 `agent read --source recent-unwrapped` 取屏幕并按 prompt 回显截取答复 | 任务置 `cancelling` → watcher 发 `agent send-keys <target> ctrl+c` 并标 `cancelled` | 由 herdr 自身会话维持（内核 task 独立） |
+| `root`（Rust 原生最高权限执行器） | `root.rs`：任务直接在内核进程内以内核 OS 用户权限执行，无审批、无路径白名单、无沙箱。prompt 为 JSON 对象时按 `op` 分派（`exec`/`shell`/`read`/`write`/`append`/`delete`/`list`/`stat`/`mkdir`/`copy`/`move`/`chmod`/`env`/`http`），否则按原始 shell 处理（可带 `$ `/`! `/`shell:` 前缀，`/bin/sh -lc`，默认 300s）；路径支持 `~/` 展开与绝对路径，不限定目录 | 任务置 `cancelling` → watcher 轮询发现后 `kill` 子进程并标 `cancelled` | —（一次性执行） |
 
 启动恢复：重启时 `queued/running/waiting_approval/cancelling` → `interrupted`，不自动重放有副作用操作；同时把 Agent 运行态重置回 `idle`。
+
+Root 适配器细节：`root.rs::start_root` 同步解析请求（非法 JSON / 缺 `op` 直接失败），spawn tokio 任务（span `agent.root.run`）执行；exec 用 `processkit::ProcessGroup` 派生 `/bin/sh -lc`（stdin null、stdout/stderr 管道、`kill_on_drop`），spawn 后写 `run_id='root:{pid}'` 并发 `run.started`；stdout/stderr 并发读取各限 4MB，结果文本截断 200k 字符；每 200ms 轮询任务状态处理取消/超时（`timeout_secs` 默认 300，上限 `TASK_TIMEOUT_SECS`）；exec 非零退出码 → 任务 `failed`（错误 `root command exited with code N`，输出保留在 result）。**权限边界即 OS 账户本身**：root agent 不能超越内核进程的 OS 用户权限，需要提权时在命令里用 `sudo`。
 
 Herdr 适配器细节：派发前检查目标核心 agent 必须 `idle/done`（`working/blocked` 直接失败，避免抢占）；watcher 每 800ms 刷新 Agent 心跳与 `working/blocked` 状态；检测到 `blocked` 时按 `state_change_seq` 幂等创建 `approval_requests(kind=herdr)`（payload 含 target/session/state_change_seq/屏幕摘要），审批通过由 `decide_approval` 发 `enter`，拒绝发 `esc` 并将任务标 `cancelled`；`prompt` 已接受但 15s 内没进入 working 判 `prompt stalled`；超时发 `ctrl+c`。`scheduler::refresh_herdr_agents` 每 6s 刷新空闲 Herdr Agent 的外部状态（`working/blocked/idle/error`）。
 - **Herdr 核心更新**：`herdr.rs::Herdr`（`HerdrCore`）调 `https://herdr.dev/latest.json`（支持环境代理/本地 7897 代理回退），插件统一路由 GET `/pans/api/plugins` 列插件、GET `/pans/api/plugins/{id}` 返回状态、POST `/pans/api/plugins/{id}/check` 拉取 manifest、POST `/pans/api/plugins/{id}/update` 按平台下载上游 release 资产、校验 sha256、运行 `--version` 验证、原子替换 `<CODE_DIR>/bin/herdr-core`（保留 `.prev`），不打断已运行会话；前端「插件」标签的「Herdr 核心」面板有 检查更新/升级核心 按钮。

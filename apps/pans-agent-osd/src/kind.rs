@@ -1,4 +1,4 @@
-pub const CANONICAL_KINDS: [&str; 5] = ["echo", "hermes", "pi", "session", "cli"];
+pub const CANONICAL_KINDS: [&str; 6] = ["echo", "hermes", "pi", "session", "cli", "root"];
 
 /// Map legacy aliases + canonical names to the canonical kind.
 pub fn canonical_kind(raw: &str) -> Option<&'static str> {
@@ -8,12 +8,13 @@ pub fn canonical_kind(raw: &str) -> Option<&'static str> {
         "pi" => Some("pi"),
         "session" | "herdr" => Some("session"),
         "cli" => Some("cli"),
+        "root" => Some("root"),
         _ => None,
     }
 }
 
 pub fn is_canonical_kind(raw: &str) -> bool {
-    matches!(raw, "echo" | "hermes" | "pi" | "session" | "cli")
+    matches!(raw, "echo" | "hermes" | "pi" | "session" | "cli" | "root")
 }
 
 #[cfg(test)]
@@ -28,7 +29,7 @@ mod tests {
 
     #[test]
     fn canonical_kinds_pass_through() {
-        assert_eq!(CANONICAL_KINDS.len(), 5);
+        assert_eq!(CANONICAL_KINDS.len(), 6);
         for k in CANONICAL_KINDS {
             assert_eq!(canonical_kind(k), Some(k));
         }
@@ -53,6 +54,7 @@ mod tests {
         assert!(is_canonical_kind("echo"));
         assert!(is_canonical_kind("session"));
         assert!(is_canonical_kind("cli"));
+        assert!(is_canonical_kind("root"));
         assert!(!is_canonical_kind("native"));
         assert!(!is_canonical_kind("herdr"));
         assert!(!is_canonical_kind("bogus"));

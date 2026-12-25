@@ -11,6 +11,7 @@ mod mine;
 mod plugins;
 mod mcp;
 mod models;
+mod root;
 mod scheduler;
 mod state;
 
