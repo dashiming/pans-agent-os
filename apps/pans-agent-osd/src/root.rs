@@ -20,18 +20,51 @@ use uuid::Uuid;
 use crate::events::{append_event, complete_task, set_task_status};
 use crate::state::AppState;
 
-/// Start a root task. The parse happens synchronously so malformed requests
-/// fail fast; execution continues on a spawned tokio task.
+/// OpenAI-compatible model endpoint used for the root agent's LLM mode.
+#[derive(Clone, Debug)]
+pub struct RootModel {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+/// Start a root task. With a model, the LLM tool-calling loop runs on a spawned
+/// tokio task; without one, the parse happens synchronously so malformed
+/// requests fail fast and execution continues on a spawned tokio task.
 pub async fn start_root(
     state: &AppState,
     task_id: Uuid,
     prompt: String,
     config: &Value,
+    model: Option<RootModel>,
 ) -> anyhow::Result<()> {
     set_task_status(&state.pool, task_id, "running").await?;
-    let request = parse_request(&prompt, config)?;
     let st = state.clone();
+    let config = config.clone();
     use tracing::Instrument as _;
+    if let Some(model) = model {
+        tokio::spawn(
+            async move {
+                if let Err(e) = run_root_llm(st.clone(), task_id, prompt, model, config).await
+                {
+                    tracing::error!("root agent failed for task {task_id}: {e:#}");
+                    let msg = format!("{e:#}");
+                    let _ = complete_task(&st, task_id, "failed", None, Some(&msg)).await;
+                    let _ = append_event(
+                        &st.pool,
+                        task_id,
+                        "run.failed",
+                        "agent",
+                        json!({"status": "failed", "error": msg}),
+                    )
+                    .await;
+                }
+            }
+            .instrument(tracing::info_span!("agent.root.llm", task_id = %task_id)),
+        );
+        return Ok(());
+    }
+    let request = parse_request(&prompt, &config)?;
     tokio::spawn(
         async move {
             if let Err(e) = run_root(st.clone(), task_id, request).await {
@@ -145,6 +178,420 @@ async fn run_root(state: AppState, task_id: Uuid, request: RootRequest) -> anyho
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// LLM mode: OpenAI-compatible tool-calling loop with full-permission tools
+// ---------------------------------------------------------------------------
+
+/// Normalize an OpenAI-compatible base URL to the chat completions endpoint.
+fn llm_chat_url(base: &str) -> String {
+    let b = base.trim_end_matches('/');
+    if b.ends_with("/v1") {
+        format!("{b}/chat/completions")
+    } else {
+        format!("{b}/v1/chat/completions")
+    }
+}
+
+fn llm_tool(name: &str, description: &str, params: Value, required: Vec<&str>) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": params,
+                "required": required,
+            },
+        },
+    })
+}
+
+fn llm_tools() -> Vec<Value> {
+    vec![
+        llm_tool(
+            "shell",
+            "Run a shell command via /bin/sh -lc with the full host OS user permissions: no sandbox, no approval. Returns JSON with exit_code, stdout and stderr.",
+            json!({
+                "command": {"type": "string", "description": "Shell command to run"},
+                "cwd": {"type": "string", "description": "Working directory; defaults to the task working directory"},
+                "timeout_secs": {"type": "integer", "description": "Timeout in seconds (default 120, capped to the task timeout)"},
+            }),
+            vec!["command"],
+        ),
+        llm_tool(
+            "read",
+            "Read a file from any path with full host permissions. Returns JSON with path, bytes, content and truncated flag.",
+            json!({
+                "path": {"type": "string", "description": "File path (~ is expanded)"},
+                "max_bytes": {"type": "integer", "description": "Maximum bytes to read (default 10000000)"},
+            }),
+            vec!["path"],
+        ),
+        llm_tool(
+            "write",
+            "Write a file at any path with full host permissions, creating parent directories as needed. Returns JSON with path, bytes and sha256.",
+            json!({
+                "path": {"type": "string", "description": "File path (~ is expanded)"},
+                "content": {"type": "string", "description": "Full file content to write"},
+            }),
+            vec!["path", "content"],
+        ),
+        llm_tool(
+            "append",
+            "Append content to a file at any path, creating it if missing. Returns JSON with path and bytes_appended.",
+            json!({
+                "path": {"type": "string", "description": "File path (~ is expanded)"},
+                "content": {"type": "string", "description": "Content to append"},
+            }),
+            vec!["path", "content"],
+        ),
+        llm_tool(
+            "delete",
+            "Delete a file or directory (recursively) at any path with full host permissions. Returns JSON with path and deleted flag.",
+            json!({
+                "path": {"type": "string", "description": "File or directory path (~ is expanded)"},
+            }),
+            vec!["path"],
+        ),
+        llm_tool(
+            "list",
+            "List directory entries (name, path, kind, size), optionally recursive. Returns JSON with entries and truncated flag.",
+            json!({
+                "path": {"type": "string", "description": "Directory path; defaults to the current directory"},
+                "recursive": {"type": "boolean", "description": "Recurse into subdirectories (default false)"},
+            }),
+            vec![],
+        ),
+        llm_tool(
+            "stat",
+            "Get file metadata (exists, kind, size, mode, modified, uid/gid, symlink target). Returns JSON.",
+            json!({
+                "path": {"type": "string", "description": "File path (~ is expanded)"},
+            }),
+            vec!["path"],
+        ),
+        llm_tool(
+            "mkdir",
+            "Create a directory, recursively by default. Returns JSON with path and created flag.",
+            json!({
+                "path": {"type": "string", "description": "Directory path (~ is expanded)"},
+                "recursive": {"type": "boolean", "description": "Create parents (default true)"},
+            }),
+            vec!["path"],
+        ),
+        llm_tool(
+            "copy",
+            "Copy a file or directory tree. Returns JSON with from, to and copied flag.",
+            json!({
+                "from": {"type": "string", "description": "Source path (~ is expanded)"},
+                "to": {"type": "string", "description": "Destination path (~ is expanded)"},
+            }),
+            vec!["from", "to"],
+        ),
+        llm_tool(
+            "move",
+            "Move (rename) a file or directory. Returns JSON with from, to and moved flag.",
+            json!({
+                "from": {"type": "string", "description": "Source path (~ is expanded)"},
+                "to": {"type": "string", "description": "Destination path (~ is expanded)"},
+            }),
+            vec!["from", "to"],
+        ),
+        llm_tool(
+            "chmod",
+            "Change file permissions with full host permissions. Returns JSON with path, mode and updated flag.",
+            json!({
+                "path": {"type": "string", "description": "File or directory path (~ is expanded)"},
+                "mode": {"description": "Numeric mode or octal string like \"755\""},
+                "recursive": {"type": "boolean", "description": "Apply recursively to directories (default false)"},
+            }),
+            vec!["path", "mode"],
+        ),
+        llm_tool(
+            "http",
+            "Send an HTTP request (GET/POST/PUT/PATCH/DELETE/HEAD) from this host. Returns JSON with status, ok, headers, body and body_truncated.",
+            json!({
+                "method": {"type": "string", "description": "HTTP method (default GET)"},
+                "url": {"type": "string", "description": "Request URL"},
+                "headers": {"type": "object", "description": "Request headers as string map"},
+                "body": {"type": "string", "description": "Request body (string)"},
+            }),
+            vec!["url"],
+        ),
+        llm_tool(
+            "env",
+            "List the kernel process environment variables. Takes no arguments. Returns JSON with a vars array.",
+            json!({}),
+            vec![],
+        ),
+    ]
+}
+
+/// Run the LLM tool-calling loop against the assigned model endpoint.
+async fn run_root_llm(
+    state: AppState,
+    task_id: Uuid,
+    prompt: String,
+    model: RootModel,
+    config: Value,
+) -> anyhow::Result<()> {
+    append_event(
+        &state.pool,
+        task_id,
+        "run.started",
+        "kernel",
+        json!({"agent": "root", "mode": "llm", "model": model.model, "endpoint": model.base_url}),
+    )
+    .await?;
+
+    let tools = llm_tools();
+    let cwd = {
+        let from_config = config
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(expand_tilde);
+        let dir = from_config
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        dir.to_string_lossy().into_owned()
+    };
+    let system_prompt = format!(
+        "你是 White，Pans Agent OS 的内核原生最高权限 Agent。你以内核进程的宿主 OS 用户身份运行：\
+         所有工具直接执行，没有审批、没有沙箱、没有路径白名单，可访问任意路径、执行任意 shell 命令、管理进程与网络。 \
+         需要操作时直接调用工具（工具结果均为 JSON）；不要向用户申请批准；完成后用用户的语言简洁回答，不要编造工具结果。 \
+         当前工作目录：{cwd}。"
+    );
+    let mut messages = vec![
+        json!({"role": "system", "content": system_prompt}),
+        json!({"role": "user", "content": prompt}),
+    ];
+    let url = llm_chat_url(&model.base_url);
+
+    for _round in 0..15 {
+        let task_status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM pans_tasks WHERE id = $1")
+                .bind(task_id)
+                .fetch_optional(&state.pool)
+                .await?;
+        if matches!(task_status.as_deref(), Some("cancelling") | Some("cancelled")) {
+            complete_task(&state, task_id, "cancelled", None, Some("cancelled by user")).await?;
+            append_event(
+                &state.pool,
+                task_id,
+                "run.cancelled",
+                "agent",
+                json!({"status": "cancelled"}),
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let mut req = state
+            .http
+            .post(&url)
+            .timeout(Duration::from_secs(180))
+            .json(&json!({
+                "model": model.model,
+                "messages": messages,
+                "tools": tools,
+                "tool_choice": "auto",
+                "temperature": 0.2,
+                "max_tokens": 4096,
+                "stream": false,
+            }));
+        if !model.api_key.is_empty() {
+            req = req.bearer_auth(&model.api_key);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| anyhow!("model endpoint request failed: {e}"))?;
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let preview: String = body_text.chars().take(500).collect();
+            bail!("model endpoint HTTP {}: {preview}", status.as_u16());
+        }
+        let val: Value = serde_json::from_str(&body_text)
+            .map_err(|e| anyhow!("model endpoint returned invalid JSON: {e}"))?;
+        let message = val["choices"][0]["message"].clone();
+        if message.is_null() {
+            bail!("model response missing choices[0].message");
+        }
+        let content = message["content"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let tool_calls = message["tool_calls"].as_array().cloned().unwrap_or_default();
+
+        if tool_calls.is_empty() {
+            let final_text = content;
+            let _ = append_event(
+                &state.pool,
+                task_id,
+                "text_delta",
+                "agent",
+                json!({"text": final_text}),
+            )
+            .await;
+            complete_task(&state, task_id, "completed", Some(&final_text), None).await?;
+            append_event(
+                &state.pool,
+                task_id,
+                "run.completed",
+                "agent",
+                json!({"status": "completed", "model": model.model, "output": final_text}),
+            )
+            .await?;
+            return Ok(());
+        }
+
+        if !content.is_empty() {
+            let _ = append_event(
+                &state.pool,
+                task_id,
+                "message",
+                "agent",
+                json!({"role": "assistant", "text": content}),
+            )
+            .await;
+        }
+
+        messages.push(json!({
+            "role": "assistant",
+            "content": if content.is_empty() { Value::Null } else { json!(content) },
+            "tool_calls": tool_calls,
+        }));
+
+        for (idx, call) in tool_calls.iter().enumerate() {
+            let id = call["id"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let id = if id.is_empty() {
+                format!("call_{idx}")
+            } else {
+                id
+            };
+            let name = call["function"]["name"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let args_str = call["function"]["arguments"].as_str().unwrap_or("");
+            let args: Value = serde_json::from_str(args_str).unwrap_or_else(|_| json!({"_raw": args_str}));
+            let _ = append_event(
+                &state.pool,
+                task_id,
+                "tool.start",
+                "agent",
+                json!({"tool": name, "args": args}),
+            )
+            .await;
+
+            let result = if name == "shell" || name == "exec" {
+                llm_shell(&state, &args, &config).await
+            } else if matches!(
+                name.as_str(),
+                "read" | "write" | "append" | "delete" | "list" | "stat" | "mkdir" | "copy"
+                    | "move" | "chmod" | "http" | "env"
+            ) {
+                execute_op(&state, &name, &args).await
+            } else {
+                Err(anyhow!("unknown tool: {name}"))
+            };
+            let result = match result {
+                Ok(v) => v,
+                Err(e) => json!({"error": format!("{e:#}")}),
+            };
+            let compact = serde_json::to_string(&result).unwrap_or_default();
+            let preview = match truncate_chars(&compact, 4000) {
+                (p, true) => format!("{p}…"),
+                (p, false) => p,
+            };
+            let _ = append_event(
+                &state.pool,
+                task_id,
+                "tool.call",
+                "agent",
+                json!({"tool": name, "args": args, "result": preview}),
+            )
+            .await;
+            let tool_content = match truncate_chars(&compact, 20_000) {
+                (t, true) => format!("{t}\n…(truncated)"),
+                (t, false) => t,
+            };
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": id,
+                "content": tool_content,
+            }));
+        }
+    }
+    bail!("model exceeded max tool rounds (15)")
+}
+
+/// Execute the `shell` tool for LLM mode: `/bin/sh -lc` with the full host
+/// permissions of the kernel process, bounded by the task timeout.
+async fn llm_shell(state: &AppState, args: &Value, config: &Value) -> anyhow::Result<Value> {
+    let command = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("shell tool requires \"command\""))?
+        .to_string();
+    let cwd = {
+        let from_request = args
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(expand_tilde);
+        let from_config = config
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(expand_tilde);
+        let dir = from_request
+            .or(from_config)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        anyhow::ensure!(dir.is_dir(), "cwd not a directory: {}", dir.display());
+        dir
+    };
+    let mut timeout_secs = args
+        .get("timeout_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(120)
+        .clamp(1, 300);
+    if state.cfg.task_timeout_secs > 0 {
+        timeout_secs = timeout_secs.min(state.cfg.task_timeout_secs.max(1));
+    }
+    let mut cmd = tokio::process::Command::new("/bin/sh");
+    cmd.arg("-lc")
+        .arg(&command)
+        .current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
+        .await
+        .map_err(|_| anyhow!("shell command timed out after {timeout_secs}s"))?
+        .map_err(|e| anyhow!("shell command failed: {e}"))?;
+    const OUT_CAP: usize = 100_000;
+    let (stdout, _) = truncate_chars(&String::from_utf8_lossy(&output.stdout), OUT_CAP);
+    let (stderr, _) = truncate_chars(&String::from_utf8_lossy(&output.stderr), OUT_CAP);
+    Ok(json!({
+        "exit_code": output.status.code(),
+        "stdout": stdout,
+        "stderr": stderr,
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -926,5 +1373,19 @@ mod tests {
         let (s, t) = truncate_chars("abc", 3);
         assert_eq!(s, "abc");
         assert!(!t);
+    }
+
+    #[test]
+    fn llm_chat_url_appends_v1_by_default() {
+        assert_eq!(
+            llm_chat_url("http://127.0.0.1:3425"),
+            "http://127.0.0.1:3425/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn llm_chat_url_respects_existing_v1_suffix() {
+        assert_eq!(llm_chat_url("http://x/v1/"), "http://x/v1/chat/completions");
+        assert_eq!(llm_chat_url("http://x/v1"), "http://x/v1/chat/completions");
     }
 }

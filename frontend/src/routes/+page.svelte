@@ -58,7 +58,7 @@
     { id: 'cline', name: 'Cline', tagline: '开源编程 Agent，逐步可确认', kind: 'cli', command: 'cline', args_template: '{prompt} --auto-approve false --timeout 300', env: 'CLINE_TRUST_WORKSPACE=1', install: 'npm install -g cline', category: 'coding', tags: ['开源'], desc: '开源编程 Agent，每一步操作可人工确认。' },
     { id: 'pi', name: 'Pi', tagline: 'Pans 内置 pi 协议直接调度 · 全权限', kind: 'pi', category: 'builtin', tags: ['内置', '直接任务', '全权限'], desc: 'Pans 内置 pi 协议：直接调度所选模型执行任务，全权限（内置工具、技能、项目上下文、MCP 全开）。' },
     { id: 'hermes', name: 'Hermes Agent', tagline: 'Hermes 本机 CLI 直连（hermes -z，--yolo 全权限）', kind: 'cli', command: 'hermes', args_template: '--yolo -z {prompt}', env: '', install: '参见 https://hermes-agent.nousresearch.com/docs 安装说明', category: 'general', tags: ['CLI', '自主编排'], desc: 'Hermes 自主 Agent：本机 CLI 直连（hermes -z，--yolo 全权限），不经过 Hermes 桌面 App / HTTP API。' },
-    { id: 'white', name: 'White', tagline: 'Rust 原生 · 完全系统权限', kind: 'root', category: 'builtin', tags: ['Rust', '内核', '全权限'], desc: 'White：内核原生 Rust 特权 Agent，直接以 Agent OS 进程权限执行任意 shell / 文件读写 / 进程 / 网络操作，无审批、无路径白名单、无沙箱。输入可直接是 shell 命令，或 JSON 指令（op=exec/read/write/append/delete/list/stat/mkdir/copy/move/chmod/env/http）。' },
+    { id: 'white', name: 'White', tagline: 'Rust 原生 · 完全系统权限', kind: 'root', category: 'builtin', tags: ['Rust', '内核', '全权限'], desc: 'White：内核原生 Rust 特权 Agent，直接以 Agent OS 进程权限执行任意 shell / 文件读写 / 进程 / 网络操作，无审批、无路径白名单、无沙箱。输入可直接是 shell 命令，或 JSON 指令（op=exec/read/write/append/delete/list/stat/mkdir/copy/move/chmod/env/http）。在「大模型」页给它分配模型（如 Qwen4）后会以同一顶级权限运行 LLM 工具循环对话。' },
   ];
 
   const EXPLORE_CLIS = ['claude', 'codex', 'gemini', 'opencode', 'aider', 'goose', 'qwen', 'kimi', 'cline', 'crush', 'cursor-agent', 'pi', 'hermes'];
@@ -2414,7 +2414,7 @@
             {/each}
           </Table.Body>
         </Table.Root>
-        <div class="muted" style="font-size:12px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；White（root）是内核原生执行器，无模型；hermes / Herdr 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
+        <div class="muted" style="font-size:12px;margin-top:8px">`pi` 类 Agent 每次任务启动时注入所选模型（写入 pi-agent/models.json 的 pans-* provider 并传 --provider/--model）；White（root）分配模型后进入 LLM 工具循环（当前 qwen4，全权限工具），未分配模型时是确定性 shell/JSON 执行器；hermes / Herdr 的模型由各自 harness 配置管理，这里仅记录分配用于统计和后续编排。</div>
       </section>
 
       <section class="chart-card">

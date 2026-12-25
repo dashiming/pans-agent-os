@@ -80,7 +80,20 @@ pub async fn start_task(
             Ok(None)
         }
         "root" => {
-            crate::root::start_root(state, task_id, prompt.to_string(), &config).await?;
+            let mut root_model = None;
+            let mname = model_name.trim();
+            if !mname.is_empty() {
+                if let Some(base) = base_url.as_deref() {
+                    if !base.trim().is_empty() {
+                        root_model = Some(crate::root::RootModel {
+                            base_url: base.trim().to_string(),
+                            api_key: api_key.clone().unwrap_or_default(),
+                            model: mname.to_string(),
+                        });
+                    }
+                }
+            }
+            crate::root::start_root(state, task_id, prompt.to_string(), &config, root_model).await?;
             Ok(None)
         }
         other => bail!("unsupported agent kind: {other}"),
