@@ -117,6 +117,7 @@
   let taskDetail = $state(null);
   let taskEvents = $state([]);
   let pendingApprovals = $state([]);
+  let decidingApprovalId = $state('');
   let memQuery = $state('');
   let memResults = $state([]);
   let minedInsights = $state([]);
@@ -1620,10 +1621,12 @@
     } catch { /* ignore */ }
   }
   async function decide(id, choice) {
+    if (decidingApprovalId) return;
+    decidingApprovalId = id;
     try {
       await api('/approvals/' + id + '/decide', { method: 'POST', body: JSON.stringify({ choice }) });
-      await loadApprovals();
-    } catch (e) { alert(e.message); }
+      await Promise.all([loadApprovals(), loadTasks(), loadStats(), loadArtifacts()]);
+    } catch (e) { alert(e.message); } finally { decidingApprovalId = ''; }
   }
 
   async function loadTasks() {
@@ -3099,6 +3102,36 @@
           {/each}
         {/if}
       </div>
+    </section>
+
+    <section class="chart-card approval-center">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h2>审批中心 {#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}</h2>
+        <button class="ghost mini" onclick={loadApprovals}>刷新</button>
+      </div>
+      {#if pendingApprovals.length === 0}
+        <span class="muted">暂无待审批记录</span>
+      {:else}
+        <div class="approval-list">
+          {#each pendingApprovals as a (a.id)}
+            {@const p = a.payload || {}}
+            {@const tool = p.tool || p.tool_name || p.agent || a.kind || 'approval'}
+            {@const args = p.arguments || p || {}}
+            {@const detail = args.path || (args.command ? String(args.command).slice(0,120) : JSON.stringify(args).slice(0,120))}
+            <div class="approval-row">
+              <div class="approval-info">
+                <span class="pill approval-tool">{tool}</span>
+                <span class="approval-detail" title={String(detail)}>{detail}</span>
+                <span class="muted approval-meta">{#if a.task_id}任务 {String(a.task_id).slice(0,8)} · {/if}{fmtTime(a.created_at)}</span>
+              </div>
+              <div class="approval-actions">
+                <button class="mini" disabled={decidingApprovalId === a.id} onclick={() => decide(a.id, 'approve')}>{decidingApprovalId === a.id ? '处理中…' : '批准'}</button>
+                <button class="ghost mini danger" disabled={decidingApprovalId === a.id} onclick={() => decide(a.id, 'deny')}>拒绝</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </section>
 
   </div>

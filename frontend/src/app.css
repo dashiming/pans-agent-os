@@ -234,6 +234,15 @@ button.ghost.mini:has(> .tabler-icon:only-child) { display: inline-flex; align-i
 .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
 .chart-card { border: 1px solid #333333; border-radius: 12px; background: #222222; padding: 12px; }
 .chart-card h2 { margin: 0 0 8px; font-size: var(--type-section); }
+.approval-center { margin-bottom: 14px; }
+.approval-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.approval-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #333333; border-radius: 10px; background: #121212; }
+.approval-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+.approval-tool { font-size: var(--type-caption); }
+.approval-detail { font-family: var(--font-mono); font-size: var(--type-caption); color: #e5e5e5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
+.approval-meta { font-size: var(--type-caption); }
+.approval-actions { display: flex; gap: 8px; flex-shrink: 0; }
+button.danger { color: #f45a52; }
 .chart-card .bar-label { width: 112px; }
 .chart-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .chart-donut { width: 128px; height: 128px; flex: 0 0 auto; }
