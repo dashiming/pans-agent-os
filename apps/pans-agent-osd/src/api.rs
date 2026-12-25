@@ -230,7 +230,7 @@ pub async fn create_task(
         }
     }
 
-    let enabled: Option<bool> = sqlx::query_scalar("SELECT enabled FROM pans_agent_profiles WHERE id = $1")
+    let enabled: Option<bool> = sqlx::query_scalar("SELECT enabled FROM pans_agent_profiles WHERE id = $1 AND deleted_at IS NULL")
         .bind(&agent_id)
         .fetch_optional(&state.pool)
         .await?;

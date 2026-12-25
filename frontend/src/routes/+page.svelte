@@ -563,7 +563,17 @@
       agents = await api('/agents');
       ensurePositions(agents);
       if (!enabledAgents.some((a) => a.id === chatAgent)) {
-        chatAgent = localStorage.getItem(AGENT_KEY) || (enabledAgents.some((a) => a.id === 'hermes') ? 'hermes' : (enabledAgents[0]?.id || 'white'));
+        const stored = localStorage.getItem(AGENT_KEY);
+        if (stored && enabledAgents.some((a) => a.id === stored)) {
+          chatAgent = stored;
+        } else if (enabledAgents.some((a) => a.id === 'white')) {
+          chatAgent = 'white';
+        } else if (enabledAgents.some((a) => a.id === 'hermes')) {
+          chatAgent = 'hermes';
+        } else {
+          chatAgent = enabledAgents[0]?.id || 'white';
+        }
+        try { localStorage.setItem(AGENT_KEY, chatAgent); } catch { /* ignore */ }
       }
     } catch { /* token not set yet */ }
   }

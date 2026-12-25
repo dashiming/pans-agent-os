@@ -35,7 +35,7 @@ pub async fn start_task(
     )> = sqlx::query_as(
         "SELECT p.kind, p.config, p.model_endpoint_id, p.model_name, e.base_url, e.api_key, e.models \
          FROM pans_agent_profiles p LEFT JOIN pans_model_endpoints e ON e.id = p.model_endpoint_id \
-         WHERE p.id = $1",
+         WHERE p.id = $1 AND p.deleted_at IS NULL",
     )
     .bind(agent_id)
     .fetch_optional(&state.pool)
