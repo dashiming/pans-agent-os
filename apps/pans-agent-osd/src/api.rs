@@ -327,7 +327,7 @@ pub async fn register_agent(
         .unwrap_or("")
         .trim()
         .to_string();
-    let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let kind_raw = body.get("kind").and_then(|v| v.as_str()).unwrap_or("");
     if id.is_empty()
         || !id
             .chars()
@@ -339,15 +339,18 @@ pub async fn register_agent(
     if name.is_empty() {
         return Ok(client_error("name is required"));
     }
-    if !matches!(kind, "echo" | "hermes" | "pi" | "herdr" | "session") {
-        return Ok(client_error("kind must be one of: echo, hermes, pi, session"));
-    }
+    let Some(kind) = crate::kind::canonical_kind(kind_raw) else {
+        return Ok(client_error(
+            "kind must be one of: echo, hermes, pi, session (aliases: native, herdr)",
+        ));
+    };
+    let kind = kind.to_string();
     let mut config = body.get("config").cloned().unwrap_or_else(|| json!({}));
     if !config.is_object() {
         config = json!({});
     }
     let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-    if kind == "herdr" || kind == "session" {
+    if kind == "session" {
         let target = config
             .get("agent")
             .or_else(|| config.get("harness"))
@@ -416,13 +419,13 @@ pub async fn update_agent(
 ) -> ApiResult<Response> {
     let enabled = body.get("enabled").and_then(|v| v.as_bool());
     let name = body.get("name").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
-    let kind = body.get("kind").and_then(|v| v.as_str());
+    let kind_raw = body.get("kind").and_then(|v| v.as_str());
     let mut config = body.get("config").cloned();
     let workspace = body.get("workspace").and_then(|v| v.as_str());
     let session_key = body.get("session_key").and_then(|v| v.as_str());
     if enabled.is_none()
         && name.is_none()
-        && kind.is_none()
+        && kind_raw.is_none()
         && config.is_none()
         && workspace.is_none()
         && session_key.is_none()
@@ -431,35 +434,36 @@ pub async fn update_agent(
             "nothing to update (enabled/name/kind/config/workspace/session_key)",
         ));
     }
-    if let Some(k) = kind {
-        if !matches!(k, "echo" | "hermes" | "pi" | "herdr" | "session") {
-            return Ok(client_error("kind must be one of: echo, hermes, pi, session"));
-        }
-        if k == "herdr" || k == "session" {
-            let Some(cfg) = config.as_ref() else {
+    let kind = match kind_raw {
+        Some(k) => {
+            let Some(canonical) = crate::kind::canonical_kind(k) else {
                 return Ok(client_error(
-                    "常驻会话 requires config.agent (terminal agent: pi / codex / claude)",
+                    "kind must be one of: echo, hermes, pi, session (aliases: native, herdr)",
                 ));
             };
-            let target = cfg
-                .get("agent")
-                .or_else(|| cfg.get("harness"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let Some(target) = target else {
-                return Ok(client_error(
-                    "常驻会话 requires config.agent (terminal agent: pi / codex / claude)",
-                ));
-            };
-            if let Some(c) = config.as_mut() {
-                if !c.is_object() {
-                    *c = json!({});
+            if canonical == "session" {
+                let mut cfg = config.take().unwrap_or_else(|| json!({}));
+                if !cfg.is_object() {
+                    cfg = json!({});
                 }
-                c["agent"] = json!(target);
+                let target = cfg
+                    .get("agent")
+                    .or_else(|| cfg.get("harness"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let Some(target) = target else {
+                    return Ok(client_error(
+                        "常驻会话 requires config.agent (terminal agent: pi / codex / claude)",
+                    ));
+                };
+                cfg["agent"] = json!(target);
+                config = Some(cfg);
             }
+            Some(canonical)
         }
-    }
+        None => None,
+    };
     let updated = sqlx::query(
         "UPDATE pans_agent_profiles SET \
            enabled = COALESCE($2, enabled), \
@@ -476,7 +480,7 @@ pub async fn update_agent(
     .bind(&config)
     .bind(&workspace)
     .bind(&session_key)
-    .bind(kind)
+    .bind(kind.map(|k| k.to_string()))
     .execute(&state.pool)
     .await?
     .rows_affected();
@@ -894,6 +898,8 @@ pub async fn cancel_task(
     if matches!(status.as_str(), "completed" | "failed" | "cancelled" | "interrupted") {
         return Ok(Json(task_json(&state, id).await?.unwrap_or(json!({}))).into_response());
     }
+    // COALESCE can yield agent_id (not a kind) for tasks without a profile; unknown kinds fall through to the default branch.
+    let kind = crate::kind::canonical_kind(&kind).unwrap_or(kind.as_str());
     if kind == "hermes" {
         if let Some(rid) = run_id {
             let base = state.cfg.hermes_api_url.trim_end_matches('/').to_string();
@@ -922,7 +928,7 @@ pub async fn cancel_task(
         } else {
             complete_task(&state, id, "cancelled", None, Some("cancelled by user")).await?;
         }
-    } else if kind == "herdr" || kind == "session" {
+    } else if kind == "session" {
         if run_id.is_some() {
             // The Still Agent watcher polls task status, sends ctrl+c and completes the task.
             sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")

@@ -16,6 +16,10 @@
   --fw-display: 400; --fw-light: 300; --fw-regular: 400; --fw-ui: 500; --fw-semibold: 600;
   --tracking-display: -1px; --tracking-ui: .01em; --tracking-chip: .04em; --tracking-caption: .06em;
   --line-ui: 1.25rem; --line-body: 1.4; --line-composer: 1.375rem; --line-meta: 1rem;
+  --kind-echo: #0662d3; --kind-echo-2: #2787f8;
+  --kind-hermes: #0052b4; --kind-hermes-2: #57a1f9;
+  --kind-pi: #c37827; --kind-pi-2: #f7b74e;
+  --kind-session: #6a22b5; --kind-session-2: #8a48cf;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -103,10 +107,10 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: var(-
 /* shared agent icon tiles */
 .agent-icon { width: 60px; height: 60px; border-radius: 17px; display: grid; place-items: center; font-size: 28px; font-weight: 800; color: #fff; flex: 0 0 auto; letter-spacing: .5px; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
 .agent-icon.sm { width: 34px; height: 34px; border-radius: 10px; font-size: 15px; }
-.kind-echo, .kind-native { background: linear-gradient(135deg, #0662d3, #2787f8); }
-.kind-hermes { background: linear-gradient(135deg, #0052b4, #57a1f9); }
-.kind-pi { background: linear-gradient(135deg, #c37827, #f7b74e); }
-.kind-herdr { background: linear-gradient(135deg, #6a22b5, #8a48cf); }
+.kind-echo, .kind-native { background: linear-gradient(135deg, var(--kind-echo), var(--kind-echo-2)); }
+.kind-hermes { background: linear-gradient(135deg, var(--kind-hermes), var(--kind-hermes-2)); }
+.kind-pi { background: linear-gradient(135deg, var(--kind-pi), var(--kind-pi-2)); }
+.kind-session, .kind-herdr { background: linear-gradient(135deg, var(--kind-session), var(--kind-session-2)); }
 
 /* dashboard */
 .dash { max-width: 1200px; margin: 0 auto; }

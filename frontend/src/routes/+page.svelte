@@ -17,6 +17,7 @@
   import Spark from '$lib/components/charts/Spark.svelte';
   import AgentMapChart from '$lib/components/charts/AgentMapChart.svelte';
   import { chartPalette, chartStatusColors, cssToken } from '$lib/chartTheme.js';
+  import { canonicalKind, kindLabel, kindIcon } from '$lib/agentKinds.js';
   import {
     IconSearch,
     IconMenu2,
@@ -542,16 +543,10 @@
     if (ev.key === 'Escape' && pendingFrom) cancelPending();
   }
 
-  function agentIcon(kind) {
-    return ({ echo: 'E', native: 'E', hermes: 'H', pi: 'π', herdr: '◉', session: '◉' })[kind] || 'AI';
-  }
   function agentColor(id) {
     let h = 0;
     for (const ch of String(id || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     return CHART_COLORS[h % CHART_COLORS.length];
-  }
-  function kindLabel(kind) {
-    return ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: 'Herdr（终端 Agent）', herdr: 'Herdr（终端 Agent）' })[kind] || kind;
   }
 
   async function loadAgents() {
@@ -1130,7 +1125,7 @@
   function startEditAgent(a) {
     editingAgent = a.id;
     editName = a.name || '';
-    editKind = (a.kind === 'herdr') ? 'session' : a.kind;
+    editKind = canonicalKind(a.kind);
     const cfg = a.config || {};
     editSessionAgent = cfg.agent || cfg.harness || 'pi';
     editSession = cfg.session || a.session_key || '';
@@ -1685,7 +1680,7 @@
         <div class="conv-group">
           <div class="conv-agent" role="button" tabindex="0" aria-expanded={!collapsedAgents[g.agent.id]} onclick={() => toggleAgentCollapse(g.agent.id)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAgentCollapse(g.agent.id); } }} title="点击展开/收起对话">
             <span class="conv-chevron">{#if collapsedAgents[g.agent.id]}<IconChevronRight class="size-3" />{:else}<IconChevronDown class="size-3" />{/if}</span>
-            <span class="agent-icon sm kind-{g.agent.kind}">{agentIcon(g.agent.kind)}</span>
+            <span class="agent-icon sm kind-{g.agent.kind}">{kindIcon(g.agent.kind)}</span>
             <div class="conv-agent-info">
               <b>{g.agent.id} <span class="conv-count">({g.items.length})</span></b>
               <span class="muted">{kindLabel(g.agent.kind)}{#if g.agent.host} · <IconDeviceDesktop class="host-icon" /> {g.agent.host}{/if}</span>
@@ -1772,7 +1767,7 @@
           {/each}
         </select>
         {#if chatAgentObj}
-          <span class="agent-icon sm kind-{chatAgentObj.kind}">{agentIcon(chatAgentObj.kind)}</span>
+          <span class="agent-icon sm kind-{chatAgentObj.kind}">{kindIcon(chatAgentObj.kind)}</span>
           <span class="pill {statusClass(chatAgentObj)}">{statusLabel(chatAgentObj)}</span>
           {#if chatAgentObj.host}<span class="muted host-muted" style="font-size:12px"><IconDeviceDesktop class="host-icon" /> {chatAgentObj.host}</span>{/if}
         {/if}
@@ -2037,7 +2032,7 @@
           <div class="agent-dots">
             {#each agents as a (a.id)}
               <button class="agent-dot" onclick={() => dispatchTo(a)} title={a.name + ' · ' + kindLabel(a.kind) + ' · ' + statusLabel(a)}>
-                <span class="agent-dot-ring" style="border-color:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}">{agentIcon(a.kind)}</span>
+                <span class="agent-dot-ring" style="border-color:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}">{kindIcon(a.kind)}</span>
                 <span class="agent-dot-name">{a.id}</span>
                 <span class="agent-dot-bar"><span style="width:{a.status === 'working' ? 100 : a.status === 'blocked' ? 65 : a.status === 'error' ? 100 : 25}%;background:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}"></span></span>
               </button>
@@ -2261,7 +2256,7 @@
               <Table.Row>
                 <Table.Cell>
                   <div class="assign-agent-cell">
-                    <div class="agent-icon sm kind-{a.kind}">{agentIcon(a.kind)}</div>
+                    <div class="agent-icon sm kind-{a.kind}">{kindIcon(a.kind)}</div>
                     <div>
                       <b>{a.id}</b>
                       <div class="muted" style="font-size:12px">{a.name} · {kindLabel(a.kind)}{#if a.host} · <IconDeviceDesktop class="host-icon" /> {a.host}{/if}{#if a.kind !== 'pi' && a.kind !== 'echo' && a.kind !== 'native'} · 记录用{/if}</div>
@@ -2587,7 +2582,7 @@
                     {@const exists = agents.some((a) => a.id === c.id)}
                     <div class="maf-cat-card" class:selected={selectedCatalogId === c.id} class:exists role="button" tabindex="0" onclick={() => pickCatalog(c)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickCatalog(c); } }}>
                       <div class="maf-cat-head">
-                        <span class="maf-cat-icon" style={c.accent ? `color:${c.accent}` : ''}>{c.kind === 'session' && c.agent ? c.agent[0].toUpperCase() : agentIcon(c.kind)}</span>
+                        <span class="maf-cat-icon" style={c.accent ? `color:${c.accent}` : ''}>{c.kind === 'session' && c.agent ? c.agent[0].toUpperCase() : kindIcon(c.kind)}</span>
                         <span class="maf-cat-name">{c.name}</span>
                         {#if selectedCatalogId === c.id}<span class="maf-cat-picked">已选择</span>{/if}
                       </div>
@@ -2747,7 +2742,7 @@
                   <div class="maf-cand-list">
                     {#each exploreCandidates as c (c.id)}
                       <div class="maf-cand">
-                        <span class="maf-cat-icon">{c.kind === 'session' ? c.cli[0].toUpperCase() : agentIcon(c.kind)}</span>
+                        <span class="maf-cat-icon">{c.kind === 'session' ? c.cli[0].toUpperCase() : kindIcon(c.kind)}</span>
                         <div class="maf-cand-main">
                           <div class="maf-cand-name">{c.name} <span class="maf-cand-id">{c.id}</span>{#if c.inferred}<span class="maf-tag">推断</span>{/if}</div>
                           <div class="maf-cand-sub">{c.cli} · {kindLabel(c.kind)}</div>
@@ -2864,7 +2859,7 @@
       {#if selectedAgentObj}
         <div class="map-selected-bar">
           <span class="muted" style="font-size:12px">已选 Agent</span>
-          <span class="agent-icon sm kind-{selectedAgentObj.kind}">{agentIcon(selectedAgentObj.kind)}</span>
+          <span class="agent-icon sm kind-{selectedAgentObj.kind}">{kindIcon(selectedAgentObj.kind)}</span>
           <b>{selectedAgentObj.id}</b>
           <span class="muted" style="font-size:12px">{selectedAgentObj.name}</span>
           <span class="pill">{kindLabel(selectedAgentObj.kind)}</span>
@@ -2943,7 +2938,7 @@
           <div class="agent-dots">
             {#each agents as a (a.id)}
               <button class="agent-dot" onclick={() => dispatchTo(a)} title={a.name + ' · ' + kindLabel(a.kind) + ' · ' + statusLabel(a)}>
-                <span class="agent-dot-ring" style="border-color:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}">{agentIcon(a.kind)}</span>
+                <span class="agent-dot-ring" style="border-color:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}">{kindIcon(a.kind)}</span>
                 <span class="agent-dot-name">{a.id}</span>
                 <span class="agent-dot-bar"><span style="width:{a.status === 'working' ? 100 : a.status === 'blocked' ? 65 : a.status === 'error' ? 100 : 25}%;background:{a.status === 'working' ? chartStatusColors().info : a.status === 'blocked' ? chartStatusColors().warning : a.status === 'error' ? chartStatusColors().danger : chartStatusColors().success}"></span></span>
               </button>

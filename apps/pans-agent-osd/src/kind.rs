@@ -1,0 +1,56 @@
+pub const CANONICAL_KINDS: [&str; 4] = ["echo", "hermes", "pi", "session"];
+
+/// Map legacy aliases + canonical names to the canonical kind.
+pub fn canonical_kind(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "echo" | "native" => Some("echo"),
+        "hermes" => Some("hermes"),
+        "pi" => Some("pi"),
+        "session" | "herdr" => Some("session"),
+        _ => None,
+    }
+}
+
+pub fn is_canonical_kind(raw: &str) -> bool {
+    matches!(raw, "echo" | "hermes" | "pi" | "session")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_aliases_map_to_canonical() {
+        assert_eq!(canonical_kind("native"), Some("echo"));
+        assert_eq!(canonical_kind("herdr"), Some("session"));
+    }
+
+    #[test]
+    fn canonical_kinds_pass_through() {
+        for k in CANONICAL_KINDS {
+            assert_eq!(canonical_kind(k), Some(k));
+        }
+    }
+
+    #[test]
+    fn invalid_kind_returns_none() {
+        assert_eq!(canonical_kind(""), None);
+        assert_eq!(canonical_kind("bogus"), None);
+        assert_eq!(canonical_kind("still"), None);
+    }
+
+    #[test]
+    fn uppercase_and_whitespace_normalized() {
+        assert_eq!(canonical_kind(" Native "), Some("echo"));
+        assert_eq!(canonical_kind("HERDR"), Some("session"));
+        assert_eq!(canonical_kind("Session"), Some("session"));
+    }
+
+    #[test]
+    fn is_canonical_rejects_aliases() {
+        assert!(is_canonical_kind("echo"));
+        assert!(is_canonical_kind("session"));
+        assert!(!is_canonical_kind("native"));
+        assert!(!is_canonical_kind("herdr"));
+    }
+}

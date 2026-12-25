@@ -40,11 +40,12 @@ pub async fn start_task(
     .bind(agent_id)
     .fetch_optional(&state.pool)
     .await?;
-    let (kind, config, model_ep, model_name, base_url, api_key, ep_models) =
+    let (kind_raw, config, model_ep, model_name, base_url, api_key, ep_models) =
         row.ok_or_else(|| anyhow!("unknown agent: {agent_id}"))?;
+    let kind = crate::kind::canonical_kind(&kind_raw).unwrap_or(kind_raw.as_str());
     scheduler::set_agent_runtime(&state.pool, agent_id, "working", Some(task_id)).await;
-    match kind.as_str() {
-        "echo" | "native" => {
+    match kind {
+        "echo" => {
             let st = state.clone();
             let p = prompt.to_string();
             let aid = agent_id.to_string();
@@ -81,7 +82,7 @@ pub async fn start_task(
             start_pi(state, task_id, prompt, session_id, override_model).await?;
             Ok(None)
         }
-        "herdr" | "session" => {
+        "session" => {
             let run_id = start_still_agent(state, task_id, prompt, &config).await?;
             Ok(run_id)
         }

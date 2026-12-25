@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
   import { registerChartTheme, cssToken } from '$lib/chartTheme.js';
+  import { kindColor, kindLabel } from '$lib/agentKinds.js';
 
   let {
     agents = [],
@@ -20,19 +21,6 @@
   // ECharts 内置 roundRect 的圆角是 min(w,h)/4 再按 symbol 非等比缩放（宽节点会拉成胶囊形），
   // 这里用 200x56、圆角 12 的自定义 path，缩放后仍是正常圆角矩形。
   const NODE_PATH = 'path://M 12 0 H 188 Q 200 0 200 12 V 44 Q 200 56 188 56 H 12 Q 0 56 0 44 V 12 Q 0 0 12 0 Z';
-  // Cerberus kind colors — darker tones keep white node labels readable
-  function kindColor(k) {
-    const map = {
-      echo: cssToken('--kind-echo', '#0662d3'),
-      native: cssToken('--kind-echo', '#0662d3'),
-      hermes: cssToken('--kind-hermes', '#0052b4'),
-      pi: cssToken('--kind-pi', '#c37827'),
-      session: cssToken('--kind-session', '#6a22b5'),
-      herdr: cssToken('--kind-session', '#6a22b5'),
-    };
-    return map[k] || cssToken('--kind-hermes', '#0662d3');
-  }
-  const kindLabel = (k) => ({ echo: '测试回声', native: '测试回声', hermes: 'Hermes Agent', pi: 'Pi（直接任务）', session: 'Herdr（终端 Agent）', herdr: 'Herdr（终端 Agent）' })[k] || k;
   const statusLabel = (a) => {
     if (!a.enabled) return '停用';
     return ({ idle: '空闲', working: '执行中', blocked: '阻塞', error: '异常', offline: '离线' })[a.status] || (a.status || '空闲');

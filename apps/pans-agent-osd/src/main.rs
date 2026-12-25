@@ -5,6 +5,7 @@ mod events;
 mod hosts;
 mod herdr;
 mod ingest;
+mod kind;
 mod mine;
 mod plugins;
 mod mcp;
@@ -140,6 +141,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("run session titles migration")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0012_normalize_agent_kinds.sql"))
+        .execute(&pool)
+        .await
+        .context("normalize agent kinds")?;
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = ''")
         .bind(&cfg.node_name)
         .execute(&pool)
