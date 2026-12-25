@@ -11,8 +11,8 @@
         ▼
 pans-agent-osd (Rust · Axum · Tokio · SQLx)
   ├─ API        /pans/api/tasks /pans/api/approvals /pans/api/memories /pans/api/artifacts /pans/api/stats
-  ├─ MCP Server POST /pans/mcp  (Bearer PANS_MCP_TOKEN) — 10 个受管工具
-  ├─ Agent 适配器  agent.rs: echo(原生) / hermes(HTTP /v1/runs) / pi(RPC 子进程)
+  ├─ MCP Server POST /pans/mcp  (Bearer PANS_MCP_TOKEN) — 11 个受管工具
+  ├─ Agent 适配器  agent.rs: echo / hermes / pi / session (Herdr 终端 Agent)
   ├─ 策略 + 审批   mcp.rs: Allow / RequireApproval / Deny + approval_requests
   ├─ 事件日志      task_events 追加写 (task_id, seq 唯一)
   └─ 记忆          embed_text → pgvector 余弦，回退 FTS + ILIKE
@@ -51,24 +51,25 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 
 - **顶层白名单**（`CODE_ALLOW_TOP`）：`apps` `migrations` `deploy` `scripts` `frontend` `docs` `README.md` `Cargo.toml` `Cargo.lock`
 - **组件黑名单**（`code_blocked_component`）：任何 `.` 开头文件（`.env`、`.git`、`.svelte-kit` 等），以及 `target` `node_modules` `data` `pi-agent` `pi-sessions` `hermes-home` `embed-venv` `embed-cache` `auth.json` `mcp.json` `config.yaml` `credentials`
-- **路径校验**（`safe_code_join`）：只接受 `Normal`/`CurDir` 组件（拒绝 `..`、绝对路径、前缀）；首段必须在白名单；`canonicalize` 后必须以代码根为前缀（防符号链接逃逸）；不存在则拒绝读取
+- **路径校验**（`safe_code_rel` / `safe_rel`）：只接受 `Normal`/`CurDir` 组件（拒绝 `..`、绝对路径、前缀）；代码区首段必须在白名单。所有文件访问都通过 cap-std 能力目录句柄（`cap_std::fs::Dir` 的 `workspace_dir`/`code_dir`），目录穿越与符号链接逃逸由能力句柄天然拒绝；目录列举跳过符号链接（非普通文件一律跳过）；`.` 开头文件（含 `.env`）在路径校验层即被黑名单拦截
 - 每一类失败返回明确错误（`path is blocked: .env` / `path escapes repo: ../.env` / `path is outside the allowed repo area`），不会静默降级
 
-### 3.3 MCP 工具权限矩阵（10 个）
+### 3.3 MCP 工具权限矩阵（11 个）
 
 | 工具 | 策略 | 作用域 |
 |---|---|---|
-| `workspace_list` / `workspace_read` / `workspace_search` | Allow | `WORKSPACE_DIR`（`canonicalize` + 前缀校验；`workspace_search` 字面子串，上限 100 行） |
+| `workspace_list` / `workspace_read` / `workspace_search` | Allow | `WORKSPACE_DIR`（cap-std 能力目录句柄 `Dir`，穿越/符号链接逃逸被句柄拒绝；`workspace_search` 字面子串，上限 100 行） |
 | `workspace_write` | **RequireApproval** | 仅 `WORKSPACE_DIR`；创建 `pans_approval_requests`+`tool_calls(pending_approval)`；人工批准后执行并登记 `artifacts.sha256` |
 | `code_list` / `code_read` / `code_search` | Allow（**只读**） | `CODE_DIR` 白名单子树，黑名单过滤，无写路径 |
-| `memory_search` / `memory_write` | Allow | `pans_memories` 表；embedding 可用时走 pgvector 余弦，否则 FTS/ILIKE |
+| `memory_search` / `memory_write` | Allow | `pans_memories` 表；pgvector 语义检索 + 关键词回退（embedding 可用时 pgvector 余弦，否则 FTS/ILIKE） |
+| `memory_recall` | Allow | 会话恢复：返回该 session 近期对话摘要（`source_session_id` 最近记忆拼接）+ 语义相关记忆 |
 | `shell_exec` | **Deny** | 一律拒绝并记 `tool_calls.status=denied` |
 
 工具调用全部落 `pans_tool_calls`（含 `policy_decision`、`status`、`task_id`），并追加 `pans_task_events`；未随调用传 `task_id` 时归属最新 `queued/running` 任务（Phase 1 单活跃任务假设）。
 
 ### 3.4 Agent 侧隔离
 
-- **Hermes 隔离 profile `pans-agent-os`**：全部内置 toolset 关闭（`platform_toolsets.cli/api_server = ["pans"]`），`mcp_servers.pans` 仅指向内核 `/pans/mcp`，`--no-builtin-tools` 等价配置，memory 关闭，`approvals.mode=manual`，profile `.env` 只保留模型 key + `API_SERVER_KEY`。工具面实测为 10 个 `mcp__pans__*`（+ Hermes 元工具 `tool_search/describe/call`）。
+- **Hermes 隔离 profile `pans-agent-os`**：全部内置 toolset 关闭（`platform_toolsets.cli/api_server = ["pans"]`），`mcp_servers.pans` 仅指向内核 `/pans/mcp`，`--no-builtin-tools` 等价配置，memory 关闭，`approvals.mode=manual`，profile `.env` 只保留模型 key + `API_SERVER_KEY`。工具面实测为 11 个 `mcp__pans__*`（+ Hermes 元工具 `tool_search/describe/call`）。
 - **Pi 隔离 `--agent-dir ~/pans-agent-os/pi-agent`**：`mcp.json` 只有 pans；启动参数 `--no-builtin-tools --no-skills --no-context-files --offline`（**不能加 `--no-extensions`**，会连 MCP 一起关掉）；每任务一个 `--mode rpc` 子进程，cancel 走 `{"type":"abort"}`。
 - 凭证分层：Agent 只拿模型 key；PG 密码、`KERNEL_*` token 只在 Kernel 的 `.env`（systemd `EnvironmentFile`，chmod 600）。
 - **工具面更新注意**：Hermes 网关在启动/首次发现时缓存 MCP 工具列表；内核新增工具后需触发重连（改 `mcp_servers.pans.url` 加 `?v=N`，网关 60s 内 reconcile），否则会继续只看到旧工具。Pi 每任务新进程，无需处理。
@@ -101,11 +102,11 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 - **连线上状态流动**：地图连线根据上游 Agent 的 `status` 变色/动画（`working` 蓝色流动虚线，`blocked` 琥珀色，`idle` 暗色）。
 - **已实现自动串联**：任务 `completed` 后，`events::complete_task` 调用 `scheduler::enqueue_downstream`，按 `pans_agent_links` 出边（目标 `enabled=true` 且 `depth < MAX_CHAIN_DEPTH`，默认 3）创建下游任务：`status='queued'`、`parent_task_id`、`chain_depth`、`source_link_id`，prompt 带原始任务、上游结果（截断 6000 字符）和 link label；源任务追加 `chain.spawned`，下游记录 `task.created`（actor=scheduler）。后台 `run_chain_dispatcher` 每 800ms 按容量（`MAX_ACTIVE_TASKS`）认领并启动 queued 串联任务；禁用目标不入队；循环由深度上限截断；每个环节仍是独立 task，可审批/审计；`session_id` 沿用源任务，便于在对话框看到整条链。
 
-### 5.2 Still Agent 机制（上游 herdr 核心，改名整合）
+### 5.2 Herdr 终端核心（上游 herdr）
 
-- Still Agent 核心 = 上游最新 `herdr` release（当前 0.9.5）改名为 `Still Agent`，二进制由 Agent OS 管理在 `<CODE_DIR>/bin/still-agent-core`（`STILL_AGENT_BIN`，socket `~/.config/herdr/herdr.sock`），server 运行中，fleet 有 3 个 idle agent：`pi`（w2:p1）、`codex`（w2:p2）、`claude`（w2:p3）。
+- Herdr 核心 = 上游 `herdr`（当前 0.9.5），二进制由 Agent OS 管理在 `<CODE_DIR>/bin/herdr-core`（env `HERDR_BIN`，socket `~/.config/herdr/herdr.sock`），server 运行中，fleet 有 3 个 idle agent：`pi`（w2:p1）、`codex`（w2:p2）、`claude`（w2:p3）。
 - 机制：herdr 管理终端窗格里的 coding agent，CLI 支持 `herdr agent list`、`agent prompt <name> "task" --wait`、`agent read`、`agent send-keys`、多 session（`--session`）与 workspace；适合作为外部「agent 执行池」。
-- **Pans Agent OS 将上游 herdr 核心整合为 Still Agent，并作为一等 `kind=session`（UI 显示「Still Agent」）适配器**（见 §6）：通过核心 CLI 把任务派给终端 Agent 会话，读结果写 `pans_tasks` 审计；Mac 上原有 3 个常量 Agent 迁移为 `pi-session` / `codex-session` / `claude-session`（`kind=session`, config `{"agent":"pi"}` 等）并在控制台地图显示；旧 `kind=herdr` 仍兼容。不再使用自研常驻 PTY 引擎代码。
+- **Pans Agent OS 把上游 herdr 核心整合为一等 `kind=session` 适配器**（见 §6）：通过核心 CLI 把任务派给终端 Agent 会话，读结果写 `pans_tasks` 审计；Mac 上原有 3 个常量 Agent 迁移为 `pi-session` / `codex-session` / `claude-session`（`kind=session`, config `{"agent":"pi"}` 等）并在控制台地图显示。`kind=session` 在 UI 显示「Herdr（终端 Agent）」；API 仍接受旧 `kind=herdr` 输入并归一为 `session`（不再存储），DB 迁移 0012 已把旧 `kind=herdr` 行归一为 `session`。不再使用自研常驻 PTY 引擎代码。
 
 ## 6. Agent 适配器
 
@@ -114,12 +115,12 @@ Agent 不可信；内核只暴露受管工具，且每个工具按作用域做�
 | `echo` | 进程内原生，测试用 | 直接置 cancelled | — |
 | `hermes` | `POST /v1/runs` + 轮询 `GET /v1/runs/{id}`，`Idempotency-Key=task_id`；审批经 `/approval` 回传（仅自动放行 `mcp_pans` 前缀，其余进审批中心） | `POST /stop` | 透传 `session_id` |
 | `pi` | `pi --mode rpc` JSONL：`prompt` → `message_update/text_delta`、`message_end`、`tool_execution_*`、`agent_settled` | 任务置 `cancelling` → watcher 发 `abort`，5s 后 kill | `--session-id` + `--session-dir` |
-| `session`（Still Agent，旧 `herdr` 兼容） | `still-agent-core [--session s] agent prompt <target> <prompt>` → 轮询 `agent get`（`agent_status`/`completion_seq`/`state_change_seq`），完成后 `agent read --source recent-unwrapped` 取屏幕并按 prompt 回显截取答复 | 任务置 `cancelling` → watcher 发 `agent send-keys <target> ctrl+c` 并标 `cancelled` | 由 herdr 自身会话维持（内核 task 独立） |
+| `session`（Herdr 终端 Agent，旧 `herdr` 输入归一为 `session`） | `herdr-core [--session s] agent prompt <target> <prompt>` → 轮询 `agent get`（`agent_status`/`completion_seq`/`state_change_seq`），完成后 `agent read --source recent-unwrapped` 取屏幕并按 prompt 回显截取答复 | 任务置 `cancelling` → watcher 发 `agent send-keys <target> ctrl+c` 并标 `cancelled` | 由 herdr 自身会话维持（内核 task 独立） |
 
 启动恢复：重启时 `queued/running/waiting_approval/cancelling` → `interrupted`，不自动重放有副作用操作；同时把 Agent 运行态重置回 `idle`。
 
-Still Agent 适配器细节：派发前检查目标核心 agent 必须 `idle/done`（`working/blocked` 直接失败，避免抢占）；watcher 每 800ms 刷新 Agent 心跳与 `working/blocked` 状态；检测到 `blocked` 时按 `state_change_seq` 幂等创建 `approval_requests(kind=still)`（payload 含 target/session/state_change_seq/屏幕摘要），审批通过由 `decide_approval` 发 `enter`，拒绝发 `esc` 并将任务标 `cancelled`；`prompt` 已接受但 15s 内没进入 working 判 `prompt stalled`；超时发 `ctrl+c`。`scheduler::refresh_still_agents` 每 6s 刷新空闲 Still Agent 的外部状态（`working/blocked/idle/error`）。
-- **Still Agent 核心更新**：`still.rs::StillAgent` 调 `https://herdr.dev/latest.json`（支持环境代理/本地 7897 代理回退），GET `/pans/api/still` 返回核心版本/最新版本/可更新/路径；POST `/pans/api/still/check` 拉取 manifest；POST `/pans/api/still/update` 按平台下载上游 release 资产、校验 sha256、运行 `--version` 验证、原子替换 `<CODE_DIR>/bin/still-agent-core`（保留 `.prev`），不打断已运行会话；控制台「Still Agent 核心」区有 检查更新/更新核心 按钮。
+Herdr 适配器细节：派发前检查目标核心 agent 必须 `idle/done`（`working/blocked` 直接失败，避免抢占）；watcher 每 800ms 刷新 Agent 心跳与 `working/blocked` 状态；检测到 `blocked` 时按 `state_change_seq` 幂等创建 `approval_requests(kind=herdr)`（payload 含 target/session/state_change_seq/屏幕摘要），审批通过由 `decide_approval` 发 `enter`，拒绝发 `esc` 并将任务标 `cancelled`；`prompt` 已接受但 15s 内没进入 working 判 `prompt stalled`；超时发 `ctrl+c`。`scheduler::refresh_herdr_agents` 每 6s 刷新空闲 Herdr Agent 的外部状态（`working/blocked/idle/error`）。
+- **Herdr 核心更新**：`herdr.rs::Herdr`（`HerdrCore`）调 `https://herdr.dev/latest.json`（支持环境代理/本地 7897 代理回退），插件统一路由 GET `/pans/api/plugins` 列插件、GET `/pans/api/plugins/{id}` 返回状态、POST `/pans/api/plugins/{id}/check` 拉取 manifest、POST `/pans/api/plugins/{id}/update` 按平台下载上游 release 资产、校验 sha256、运行 `--version` 验证、原子替换 `<CODE_DIR>/bin/herdr-core`（保留 `.prev`），不打断已运行会话；前端「插件」标签的「Herdr 核心」面板有 检查更新/升级核心 按钮。
 
 ## 7. 记忆与检索
 
@@ -133,12 +134,12 @@ Still Agent 适配器细节：派发前检查目标核心 agent 必须 `idle/don
 - **发现（`models.rs`）**：`POST /pans/api/models/scan` 扫描 `MODEL_SCAN_SUBNETS`（未设置时从本机 `ifconfig`/`ip` 取 RFC1918 网段按 /24）与 `MODEL_SCAN_HOSTS`（如 Tailscale 对端）上的 `MODEL_SCAN_PORTS`（默认 3425,8000,8081,8082,11434,64187 等）；先直接探测额外主机避免被局域网并发 TCP 扫描饿死，再用信号量并发 TCP 探测（280ms 超时）后对开放端口探测：① `GET {base}/v1/models`（OpenAI 兼容，解析 id/context_length/max_model_len 等）② 失败时回退 Ollama `/api/tags`；③ 活跃请求：Prometheus `/metrics` 聚合 `num_running_reqs`/`num_requests_running`/`requests_processing`/`request_running`，否则 llama.cpp `/slots` 统计 `is_processing`。`POST /models/refresh` 重探所有已保存端点；`POST/DELETE /models/endpoints` 手动增删并立即探测。
 - **机器自动识别（`resolve_machine_label`）**：扫描/刷新时对 `machine` 为空的端点自动推断机器名——优先级：`MODEL_MACHINE_LABELS=ip=label,...` 手工映射 → 本机 IP（127.0.0.1/localhost/ifconfig|ip 本地地址）→ `PANS_NODE_NAME` → `tailscale status --json`（匹配 `Self`/`Peer` 的 `TailscaleIPs` 与 `CurAddr` 局域网 IP 的对端 `HostName`，`*spark*` 归一为 `DGX Spark`、`*macbook*` → `Mac M5`、`*mac-mini*/hiscene` → `Mac mini`）→ 反向 DNS（`dig -x`/`host`/`getent`，忽略 PTR 仍是 IP 的结果）。已有手工 `machine` 不会被覆盖；无法推断时保持空，可在 UI「标注机器」或 `PATCH /models/endpoints/{id}` 修改。实测 Mac 扫描后 100.82.102.7 与 192.168.18.7 自动标为 `DGX Spark`，127.0.0.1:3425 为 `Mac M5`；Spark 本机/局域网/docker 网桥端点自动标为 `DGX Spark`；反向 DNS 无名的 `192.168.18.14:8081` 保持未标注（可手动或 env 标注）。
 - **“正在调用”与分配**：`GET /pans/api/models` 每个端点返回 `models`、`active_requests`（服务端指标）、`active_calls`（每条含 `task_id / agent_id / agent_host / model_name / status / prompt`）、`active_tasks` 计数以及 `assigned_agents`（id/status/host/model_name）；`PATCH /pans/api/models/endpoints/{id}` 可改 `machine`/`name` 机器标注。`POST /pans/api/agents/{id}/model {endpoint_id, model}` 校验模型在该端点的 `models` 列表中后写入分配；`endpoint_id=null` 清除。Agent 所属机器 `host` 来自 `PANS_NODE_NAME`（Mac=`Mac M5`，Spark=`DGX Spark`；启动时回填空值，注册时写入），并显示在控制台地图卡片、Dashboard、Agent Manager 与大模型分配行。
-- **应用**：`pi` 适配器在任务启动时读取 Agent 的分配：若是已发现端点，写入 `pi-agent/models.json` 的 `pans-<endpoint前8位>` provider（`api=openai-completions`、`baseUrl` 自动补 `/v1`、`apiKey` 空则 `none`、`contextWindow` 取端点 context_length 默认 131072、`maxTokens=32768`），并以 `--provider/--model` 启动 Pi；事件 `run.started` 记录 provider/model。`hermes`/`Still Agent` 的模型由各自 harness 配置管理，内核只记录分配用于统计与后续编排；`echo` 无模型。
-- **前端（大模型 tab）**：顶部 4 个标签 `对话框 / Dashboard / 大模型 / 控制台`；大模型页含统计卡（端点数/在线/现存模型/正在调用）、扫描/刷新按钮、手动添加端点、**「正在调用（实时）」面板**（每条：机器标注 + 地址 + 模型 + Agent@机器 + 状态 + prompt 摘要；无内核调用时显示服务端 active_requests）、Agent 模型分配行（含机器 🖥 标注，每个 Agent 下拉框 + 清除）、端点卡片（机器标注胶囊/标注机器按钮、状态/延迟/来源、正在调用任务数/服务端活跃请求/已分配 Agent，模型行显示 ctx、`正在调用` 胶囊和分配 Agent 胶囊）。
+- **应用**：`pi` 适配器在任务启动时读取 Agent 的分配：若是已发现端点，写入 `pi-agent/models.json` 的 `pans-<endpoint前8位>` provider（`api=openai-completions`、`baseUrl` 自动补 `/v1`、`apiKey` 空则 `none`、`contextWindow` 取端点 context_length 默认 131072、`maxTokens=32768`），并以 `--provider/--model` 启动 Pi；事件 `run.started` 记录 provider/model。`hermes`/`Herdr` 的模型由各自 harness 配置管理，内核只记录分配用于统计与后续编排；`echo` 无模型。
+- **前端（大模型 tab）**：顶部 6 个标签 `对话 / 控制台 / 纵览 / 大模型 / 插件 / 记忆`；大模型页含统计卡（端点数/在线/现存模型/正在调用）、扫描/刷新按钮、手动添加端点、**「正在调用（实时）」面板**（每条：机器标注 + 地址 + 模型 + Agent@机器 + 状态 + prompt 摘要；无内核调用时显示服务端 active_requests）、Agent 模型分配行（含机器 🖥 标注，每个 Agent 下拉框 + 清除）、端点卡片（机器标注胶囊/标注机器按钮、状态/延迟/来源、正在调用任务数/服务端活跃请求/已分配 Agent，模型行显示 ctx、`正在调用` 胶囊和分配 Agent 胶囊）。
 
 ## 8. 部署与配置
 
-- Spark：`deploy/docker-compose.yml`（pgvector，:5433）+ `pans-agent-osd.service` + `pans-agent-embed.service`；`.env`（chmod 600）保存 DB 密码、`DATABASE_URL`、`PANS_API_TOKEN`、`PANS_MCP_TOKEN`、`HERMES_*`、`PI_*`、`EMBEDDING_*`、`CODE_DIR`；Mac 额外 `STILL_AGENT_BIN=/Users/dashi/pans-agent-os/bin/still-agent-core`（默认由 `CODE_DIR` 推导）、`MAX_CHAIN_DEPTH=3`。
+- Spark：`deploy/docker-compose.yml`（pgvector，:5433）+ `pans-agent-osd.service` + `pans-agent-embed.service`；`.env`（chmod 600）保存 DB 密码、`DATABASE_URL`、`PANS_API_TOKEN`、`PANS_MCP_TOKEN`、`HERMES_*`、`PI_*`、`EMBEDDING_*`、`CODE_DIR`；Mac 额外 `HERDR_BIN=/Users/dashi/pans-agent-os/bin/herdr-core`（默认由 `CODE_DIR` 推导）、`MAX_CHAIN_DEPTH=3`。
 - 同步：rsync 必须 `--exclude .env --exclude pi-agent --exclude pi-sessions --exclude data --exclude embed-venv --exclude embed-cache`（`--delete` 会误删远端状态）。
 - 备份/恢复：`deploy/restore-env.py` 可从 `docker inspect pans-agent-os-db` 恢复 DB 密码并重建 `.env`。
 - 前端：`frontend/` SvelteKit (Svelte 5, adapter-static) → `frontend/dist`，内核 `ServeDir` 托管。
@@ -150,7 +151,7 @@ Still Agent 适配器细节：派发前检查目标核心 agent 必须 `idle/don
 - `MAX_TOOL_CALLS_PER_TASK`（默认 50）：超出后工具返回 `tool call limit reached` 并记 `tool_calls(policy_decision=limit)`；每次工具调用记 `resource_usage(kind=tool_call)`，任务结束记 `duration_ms`。
 - 旧记忆补建：启动时若配置了 `EMBEDDING_API_URL`，后台为 `embedding IS NULL` 的记忆补写向量。
 - Phase 1 验收项：创建任务(API+Web)、Hermes 统一调度、第二种 Agent 不改内核（Echo + Pi）、实时事件（1.5s 轮询事件/工具活动）、权限拒绝、写入审批、并发/超时/工具量限制、记忆检索、审计追溯、重启恢复（interrupted）——均已实现。
-- 界面：顶部 `对话框 / Dashboard / 大模型 / 控制台` 四个标签。Dashboard 为总览（统计、接入 Agent、最近任务、健康）；控制台包含 Agent 协调地图（大图标/实时状态/主机/模型/连线动画/拖拽/派任务）、Still Agent 核心面板（版本检查/更新核心）、Agent Manager（添加/编辑/删除/启停，支持 Still Agent 配置）、新任务、任务列表、产物、审批中心、记忆、任务详情/取消。
+- 界面：顶部 6 个标签 `对话 / 控制台 / 纵览 / 大模型 / 插件 / 记忆`。纵览为总览（主机内存监控、任务/Agent/模型状态分布、关键指标、最近任务、运行健康）；控制台包含 Agent 协调地图（大图标/实时状态/主机/模型/连线动画/拖拽/派任务）、新任务、任务列表、产物、审批中心、记忆、任务详情/取消及部分共享状态图表；「插件」标签含 Herdr 核心 / Magpie 面板（版本检查/升级核心）。
 - 运行态与串联：`pans_agent_profiles.status` 实时显示 空闲/执行中/阻塞/异常；`MAX_CHAIN_DEPTH` 控制自动串联最大深度；`events::complete_task` 触发 `scheduler::enqueue_downstream`，`run_chain_dispatcher` 后台派发 queued 下游任务。
 
 ## 10. Phase 1 明确未包含
@@ -160,5 +161,6 @@ Qdrant/独立向量库 · HNSW/IVF 索引 · Redis/队列 · S3 · 多租户/RBA
 ### 9.1 主机内存监控与 Dashboard 图表
 
 - `hosts.rs::HostMonitor`：本地节点（`PANS_NODE_NAME`）用便携 shell 探测（Linux 读 `/proc/meminfo`，macOS 读 `sysctl hw.memsize` + `vm_stat` + `vm.swapusage`），远端主机通过 SSH BatchMode 采样（`HOST_MONITORS=Name=user@host,...`，ConnectTimeout 4s）；每 3 秒并行采样一次，内存中保存 300 个历史点（约 15 分钟），`GET /pans/api/hosts/memory` 返回 `{name, online, total_bytes, used_bytes, available_bytes, swap_*, used_percent, history[]}`。
-- Dashboard（`frontend/src/routes/+page.svelte`）全部改为 SVG 可视化：每台主机内存环 + 15 分钟面积/折线图 + swap 进度条；任务状态环图；Agent 状态环图 + 可点击 Agent 磁贴（状态环/状态条）；关键指标横向条形图；模型服务环图 + 条形图；最近任务按 Agent 条形图；运行健康环图。
+- 图表组件（`frontend/src/lib/components/charts/`）：`Gauge` / `Donut` / `Spark` / `Bars` / `EChart`（ECharts 6 封装）+ `chartTheme.js` 统一调色板/状态色 token（CSS 变量 `--chart-*`）。
+- 纵览（`+page.svelte` dashboard tab）：每台主机内存 `Gauge` + 15 分钟 `Spark` 折线 + swap 条形（普通 HTML bar）；任务/Agent/模型环图（`Donut`）；关键指标、模型服务汇总、Magpie 用量、最近任务按 Agent、上下文极限等横向条形图（`Bars`）；运行健康 `Gauge`。控制台 tab 复用部分状态图表：Agent/任务 `Donut`、任务按 Agent / 主机分布 / 关键指标 / 产物大小 `Bars`。
 - 运行时：Mac `HOST_MONITORS="DGX Spark=dashi@100.82.102.7"`；Spark `.env` 可配置反向监视 Mac（若 SSH 可达）。

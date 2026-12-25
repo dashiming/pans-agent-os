@@ -930,7 +930,7 @@ pub async fn cancel_task(
         }
     } else if kind == "session" {
         if run_id.is_some() {
-            // The Still Agent watcher polls task status, sends ctrl+c and completes the task.
+            // The Herdr watcher polls task status, sends ctrl+c and completes the task.
             sqlx::query("UPDATE pans_tasks SET status='cancelling', updated_at=now() WHERE id=$1")
                 .bind(id)
                 .execute(&state.pool)
@@ -1060,7 +1060,7 @@ pub async fn decide_approval(
                 .into_response());
         }
         extra = json!({"hermes": txt});
-    } else if kind == "herdr" || kind == "still" {
+    } else if kind == "herdr" {
         let target = payload
             .get("agent")
             .and_then(|v| v.as_str())
@@ -1070,17 +1070,17 @@ pub async fn decide_approval(
         if target.is_empty() {
             return Ok((
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": "Still Agent approval payload missing agent"})),
+                Json(json!({"error": "Herdr approval payload missing agent"})),
             )
                 .into_response());
         }
         let key = if approved { "enter" } else { "esc" };
         match crate::herdr::send_keys(&state.cfg.herdr_bin, session, &target, &[key]).await {
-            Ok(out) => extra = json!({"still": out}),
+            Ok(out) => extra = json!({"herdr": out}),
             Err(e) => {
                 return Ok((
                     StatusCode::BAD_GATEWAY,
-                    Json(json!({"error": format!("Still Agent send-keys failed: {e}")})),
+                    Json(json!({"error": format!("Herdr send-keys failed: {e}")})),
                 )
                     .into_response())
             }

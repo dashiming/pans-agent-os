@@ -97,7 +97,7 @@ async fn version_from_bin(bin: &str) -> Option<String> {
 async fn magpie_latest(state: &AppState) -> anyhow::Result<String> {
     let repo = state.cfg.magpie_release_repo.trim();
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let bytes = crate::herdr::http_get_bytes(&url, 25, 2 * 1024 * 1024).await?;
+    let bytes = crate::http::get_bytes(&url, 25, 2 * 1024 * 1024).await?;
     let v: Value = serde_json::from_slice(&bytes)?;
     v.get("tag_name")
         .and_then(|x| x.as_str())
@@ -248,7 +248,7 @@ async fn magpie_update(state: &AppState, force: bool) -> anyhow::Result<Value> {
         let asset = magpie_asset_name().ok_or_else(|| anyhow::anyhow!("unsupported platform for magpie update"))?;
         let repo = state.cfg.magpie_release_repo.trim();
         let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-        let bytes = crate::herdr::http_get_bytes(&url, 25, 2 * 1024 * 1024).await?;
+        let bytes = crate::http::get_bytes(&url, 25, 2 * 1024 * 1024).await?;
         let release: Value = serde_json::from_slice(&bytes)?;
         let download = release
             .get("assets")
@@ -260,7 +260,7 @@ async fn magpie_update(state: &AppState, force: bool) -> anyhow::Result<Value> {
             .and_then(|a| a.get("browser_download_url").and_then(|u| u.as_str()))
             .ok_or_else(|| anyhow::anyhow!("no release asset `{asset}`"))?
             .to_string();
-        let data = crate::herdr::http_get_bytes(&download, 240, 300 * 1024 * 1024).await?;
+        let data = crate::http::get_bytes(&download, 240, 300 * 1024 * 1024).await?;
         let target = resolve_bin_path(&state.cfg.magpie_bin)?;
         if let Some(parent) = target.parent() { std::fs::create_dir_all(parent)?; }
         let fname = target.file_name().and_then(|s| s.to_str()).unwrap_or("magpie").to_string();

@@ -4,6 +4,7 @@ mod config;
 mod events;
 mod hosts;
 mod herdr;
+mod http;
 mod ingest;
 mod kind;
 mod mine;
@@ -145,6 +146,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("normalize agent kinds")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0013_rename_still_approval_kind.sql"))
+        .execute(&pool)
+        .await
+        .context("rename still approval kind")?;
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = ''")
         .bind(&cfg.node_name)
         .execute(&pool)
@@ -171,18 +176,6 @@ async fn main() -> anyhow::Result<()> {
     .execute(&pool)
     .await;
 
-    // Migrate the legacy Still Agent core binary name to the Herdr plugin core.
-    {
-        let new_bin = std::path::PathBuf::from(&cfg.herdr_bin);
-        let old_bin = new_bin.with_file_name("still-agent-core");
-        if !new_bin.exists() && old_bin.exists() {
-            match std::fs::rename(&old_bin, &new_bin) {
-                Ok(_) => tracing::info!("migrated herdr core binary: {} -> {}", old_bin.display(), new_bin.display()),
-                Err(e) => tracing::warn!("failed to migrate herdr core binary: {e}"),
-            }
-        }
-    }
-
     let host_monitor = crate::hosts::HostMonitor::new(cfg.node_name.clone(), cfg.host_monitors.clone());
     host_monitor.spawn_sampler();
     let state = AppState {
@@ -208,7 +201,7 @@ async fn main() -> anyhow::Result<()> {
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticker.tick().await;
-                scheduler::refresh_still_agents(&st).await;
+                scheduler::refresh_herdr_agents(&st).await;
             }
         });
     }

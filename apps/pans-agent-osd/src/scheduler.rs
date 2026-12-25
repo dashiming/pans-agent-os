@@ -184,7 +184,7 @@ pub async fn dispatch_queued_chains(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Background loop: dispatch queued chain tasks (and refresh Still Agent runtime status).
+/// Background loop: dispatch queued chain tasks (and refresh Herdr runtime status).
 pub async fn run_chain_dispatcher(state: AppState) {
     let mut ticker = tokio::time::interval(Duration::from_millis(800));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -196,9 +196,9 @@ pub async fn run_chain_dispatcher(state: AppState) {
     }
 }
 
-/// Refresh runtime status of Still Agent-backed agents that are idle/not running a task
-/// (reflects external working/blocked state from the Still Agent core).
-pub async fn refresh_still_agents(state: &AppState) {
+/// Refresh runtime status of Herdr-backed agents that are idle/not running a task
+/// (reflects external working/blocked state from the Herdr core).
+pub async fn refresh_herdr_agents(state: &AppState) {
     let rows: Vec<(String, serde_json::Value)> = match sqlx::query_as(
         "SELECT id, config FROM pans_agent_profiles \
          WHERE kind IN ('herdr','session') AND enabled = true AND status <> 'working'",

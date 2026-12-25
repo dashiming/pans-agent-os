@@ -47,7 +47,6 @@ impl Config {
         };
         let code_dir = env::var("CODE_DIR").unwrap_or_else(|_| ".".to_string());
         let herdr_bin = env::var("HERDR_BIN")
-            .or_else(|_| env::var("STILL_AGENT_BIN"))
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
