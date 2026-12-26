@@ -1581,10 +1581,10 @@
     <button class:active={tab === 'console'} onclick={() => switchTab('console')}>
       智能体{#if pendingApprovals.length}<span class="badge">{pendingApprovals.length}</span>{/if}
     </button>
-    <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>纵览</button>
+    <button class:active={tab === 'memory'} onclick={() => switchTab('memory')}>记忆</button>
     <button class:active={tab === 'models'} onclick={() => switchTab('models')}>大模型</button>
     <button class:active={tab === 'plugins'} onclick={() => switchTab('plugins')}>插件</button>
-    <button class:active={tab === 'memory'} onclick={() => switchTab('memory')}>记忆</button>
+    <button class:active={tab === 'dashboard'} onclick={() => switchTab('dashboard')}>纵览</button>
   </div>
 </header>
 
@@ -2250,8 +2250,8 @@
                     <span class="pill">{ep.source}</span>
                   </div>
                   <div class="row" style="gap:5px">
-                    <button class="ghost mini" onclick={() => editEndpoint(ep)}>标注机器</button>
-                    <button class="ghost mini" onclick={() => deleteModelEndpoint(ep.id)}>移除</button>
+                    <button class="ghost mini outline-btn" onclick={() => editEndpoint(ep)}>标注机器</button>
+                    <button class="ghost mini outline-btn" onclick={() => deleteModelEndpoint(ep.id)}>移除</button>
                   </div>
                 </div>
                 <div class="row" style="gap:10px;align-items:center">
