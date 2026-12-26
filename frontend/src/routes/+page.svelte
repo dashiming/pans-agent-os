@@ -15,9 +15,8 @@
   import Donut from '$lib/components/charts/Donut.svelte';
   import Gauge from '$lib/components/charts/Gauge.svelte';
   import Spark from '$lib/components/charts/Spark.svelte';
-  import AgentMapChart from '$lib/components/charts/AgentMapChart.svelte';
   import { chartPalette, chartStatusColors, cssToken } from '$lib/chartTheme.js';
-  import { canonicalKind, kindLabel, kindIcon } from '$lib/agentKinds.js';
+  import { canonicalKind, kindLabel, kindIcon, kindColor } from '$lib/agentKinds.js';
   import {
     IconSearch,
     IconMenu2,
@@ -75,7 +74,6 @@
   const AGENT_KEY = 'pans_agent_os_agent';
   const COLLAPSED_KEY = 'pans_agent_os_collapsed_agents';
   const TAB_KEY = 'pans_agent_os_tab';
-  const MAP_KEY = 'pans_agent_os_map_positions_v2';
   const CHAT_SCROLL_KEY = 'pans_chat_scroll_positions';
 
   let token = $state('pans-dev-api-token');
@@ -215,14 +213,6 @@
   let magpieColor = $derived(!magpie?.online ? chartStatusColors().danger : magpie?.update_available ? chartStatusColors().warning : chartStatusColors().success);
   let magpieRingPct = $derived(magpieOk ? 100 : magpie?.online ? 72 : 22);
   const APPROVAL_C = 2 * Math.PI * 38;
-  let positions = $state({});
-  let mapEl = $state(null);
-  let selectedAgent = $state(null);
-  let selectedAgentObj = $derived((agents || []).find((a) => a.id === selectedAgent) || null);
-  let connectTarget = $state(null);
-  let dragFrom = $state(null);
-  let pendingFrom = $state(null);
-  let pendingCursor = $state(null);
 
   let timer = null;
   let tickTimer = null;
@@ -311,6 +301,15 @@
   let taskDonut = $derived(donutSegments(Object.entries(stats?.tasks_by_status || {}).map(([label, value]) => ({ label, value: Number(value) || 0 }))));
   let agentStatusMap = $derived((() => { const m = {}; for (const a of agents || []) { const s = a.status || (a.enabled ? 'idle' : 'disabled'); m[s] = (m[s] || 0) + 1; } return m; })());
   let agentDonut = $derived(donutSegments(Object.entries(agentStatusMap).map(([label, value]) => ({ label, value }))));
+  const AGENT_STATUS_META = [['idle', '空闲', '#56e3c2'], ['working', '执行中', '#2787f8'], ['blocked', '阻塞', '#f7b74e'], ['error', '异常', '#f45a52'], ['offline', '离线', '#8a8a8a'], ['disabled', '停用', '#5a5a5a']];
+  let agentStatusLegend = $derived(AGENT_STATUS_META.map(([key, label, color]) => ({ key, label, color, count: (agents || []).filter((a) => (a.enabled === false ? 'disabled' : (a.status || 'idle')) === key).length })).filter((s) => s.count > 0));
+  let agentStatusDonut = $derived((() => { const segs = donutSegments(agentStatusLegend.map((s) => ({ label: s.label, value: s.count }))); return segs.map((s) => { const m = AGENT_STATUS_META.find((x) => x[1] === s.label); return { ...s, color: m ? m[2] : s.color }; }); })());
+  let agentKindLegend = $derived((() => {
+    const m = {};
+    for (const a of agents || []) { const k = canonicalKind(a.kind); m[k] = (m[k] || 0) + 1; }
+    return Object.entries(m).map(([key, count]) => ({ key, label: kindLabel(key), color: kindColor(key), count })).sort((a, b) => b.count - a.count);
+  })());
+  let agentKindDonut = $derived((() => { const segs = donutSegments(agentKindLegend.map((s) => ({ label: s.label, value: s.count }))); return segs.map((s) => { const m = agentKindLegend.find((x) => x.label === s.label); return { ...s, color: m ? m.color : s.color }; }); })());
   let metricBars = $derived((() => {
     const s = stats || {};
     const st = chartStatusColors();
@@ -443,37 +442,6 @@
     }
   }
 
-  function defaultPos(index, count) {
-    if (count <= 1) return { x: 450, y: 230 };
-    if (count === 2) return { x: index === 0 ? 260 : 640, y: 230 };
-    if (count >= 5) {
-      const cols = 3;
-      const rows = Math.ceil(count / cols);
-      const x = 160 + (index % cols) * 290;
-      const y = rows === 1 ? 230 : 110 + Math.floor(index / cols) * 210;
-      return { x, y };
-    }
-    const angle = -Math.PI / 2 + (2 * Math.PI * index) / count;
-    return { x: 450 + 310 * Math.cos(angle), y: 235 + 150 * Math.sin(angle) };
-  }
-
-  function ensurePositions(list) {
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {}; } catch { saved = {}; }
-    const next = {};
-    list.forEach((a, i) => {
-      next[a.id] = positions[a.id] || saved[a.id] || defaultPos(i, list.length);
-    });
-    positions = next;
-  }
-
-  function pos(id) {
-    return positions[id] || { x: 450, y: 230 };
-  }
-
-  function statusOf(id) {
-    return agents.find((a) => a.id === id)?.status || 'idle';
-  }
   function statusLabel(a) {
     if (!a.enabled) return '停用';
     return ({ idle: '空闲', working: '执行中', blocked: '阻塞', error: '异常', offline: '离线' })[a.status] || (a.status || '空闲');
@@ -483,85 +451,9 @@
     return 'status-' + (a.status || 'idle');
   }
 
-  function portPos(id, side = 'out') {
-    const p = pos(id);
-    const rect = mapEl ? mapEl.getBoundingClientRect() : null;
-    const half = rect && rect.width > 0 ? (102 * 900) / rect.width : 78;
-    return { x: p.x + (side === 'out' ? half : -half), y: p.y };
-  }
-
-  function startPending(id) {
-    pendingFrom = id;
-    const pp = portPos(id, 'out');
-    pendingCursor = { x: pp.x, y: pp.y };
-    connectTarget = null;
-  }
-
-  function cancelPending() {
-    pendingFrom = null;
-    pendingCursor = null;
-    connectTarget = null;
-  }
-  function onMapNodeSelect(id) {
-    selectedAgent = id;
-    if (pendingFrom) {
-      if (pendingFrom === id) { cancelPending(); return; }
-      const from = pendingFrom;
-      cancelPending();
-      createLink(from, id);
-    } else {
-      startPending(id);
-    }
-  }
-  function onMapEdgeDelete(id) {
-    deleteLink(id);
-  }
-  function onMapNodeMove(id, p) {
-    positions = { ...positions, [id]: p };
-    try {
-      const cur = JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {};
-      cur[id] = p;
-      localStorage.setItem(MAP_KEY, JSON.stringify(cur));
-    } catch { /* ignore */ }
-  }
-  function onMapConnect(from, to) {
-    if (!from || !to || from === to) return;
-    const src = pendingFrom && pendingFrom !== to ? pendingFrom : from;
-    cancelPending();
-    createLink(src, to);
-  }
-  function onMapBackground() {
-    cancelPending();
-  }
-
-  function onWindowPointerMove(ev) {
-    if (!pendingFrom || !mapEl) return;
-    const rect = mapEl.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    pendingCursor = {
-      x: clamp(((ev.clientX - rect.left) * 900) / rect.width, 8, 892),
-      y: clamp(((ev.clientY - rect.top) * 460) / rect.height, 8, 452),
-    };
-    const el = document.elementFromPoint(ev.clientX, ev.clientY);
-    const node = el && el.closest ? el.closest('.agent-node') : null;
-    const tid = node ? node.dataset.agent : null;
-    connectTarget = tid && tid !== pendingFrom ? tid : null;
-  }
-
-  function onWindowKeydown(ev) {
-    if (ev.key === 'Escape' && pendingFrom) cancelPending();
-  }
-
-  function agentColor(id) {
-    let h = 0;
-    for (const ch of String(id || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    return CHART_COLORS[h % CHART_COLORS.length];
-  }
-
   async function loadAgents() {
     try {
       agents = await api('/agents');
-      ensurePositions(agents);
       if (!enabledAgents.some((a) => a.id === chatAgent)) {
         const stored = localStorage.getItem(AGENT_KEY);
         if (stored && enabledAgents.some((a) => a.id === stored)) {
@@ -1539,92 +1431,6 @@
     } catch (e) { alert(e.message); }
   }
 
-  async function deleteLink(id) {
-    try {
-      await api('/links/' + id, { method: 'DELETE' });
-      await loadLinks();
-      await loadStats();
-    } catch (e) { alert(e.message); }
-  }
-
-  function clamp(v, min, max) {
-    return Math.max(min, Math.min(max, v));
-  }
-
-  function startDrag(e, a) {
-    if (e.target.closest('button')) return;
-    if (e.button !== 0) return;
-    e.preventDefault();
-    if (!mapEl) return;
-    const rect = mapEl.getBoundingClientRect();
-    const p = pos(a.id);
-    const sx = e.clientX, sy = e.clientY, ox = p.x, oy = p.y;
-    let moved = false;
-    let target = null;
-    dragFrom = a.id;
-    const move = (ev) => {
-      const dx = ((ev.clientX - sx) * 900) / rect.width;
-      const dy = ((ev.clientY - sy) * 460) / rect.height;
-      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
-      positions = { ...positions, [a.id]: { x: clamp(ox + dx, 70, 830), y: clamp(oy + dy, 55, 405) } };
-      const el = document.elementFromPoint(ev.clientX, ev.clientY);
-      const node = el && el.closest ? el.closest('.agent-node') : null;
-      const tid = node ? node.dataset.agent : null;
-      target = tid && tid !== a.id ? tid : null;
-      connectTarget = target;
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      const dropTarget = target;
-      connectTarget = null;
-      dragFrom = null;
-      if (dropTarget && dropTarget !== a.id) {
-        // Dropped on another agent: snap the node back and create the link (upstream -> downstream).
-        positions = { ...positions, [a.id]: { x: ox, y: oy } };
-        const from = pendingFrom && pendingFrom !== a.id ? pendingFrom : a.id;
-        cancelPending();
-        createLink(from, dropTarget);
-      } else if (moved) {
-        try {
-          const cur = JSON.parse(localStorage.getItem(MAP_KEY) || '{}') || {};
-          cur[a.id] = positions[a.id];
-          localStorage.setItem(MAP_KEY, JSON.stringify(cur));
-        } catch { /* ignore */ }
-      } else if (pendingFrom) {
-        // Click-to-connect: a second click completes the link (or cancels when clicking the source again).
-        if (pendingFrom === a.id) {
-          cancelPending();
-        } else {
-          const from = pendingFrom;
-          cancelPending();
-          createLink(from, a.id);
-        }
-      } else {
-        // Plain click: start a rubber-band dashed connection from this node.
-        startPending(a.id);
-      }
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-  }
-
-  function edgePoints(l) {
-    const a = pos(l.from_agent);
-    const b = pos(l.to_agent);
-    const dx = b.x - a.x, dy = b.y - a.y;
-    const d = Math.hypot(dx, dy) || 1;
-    const pad = Math.min(92, d * 0.32);
-    return {
-      x1: a.x + (dx / d) * pad,
-      y1: a.y + (dy / d) * pad,
-      x2: b.x - (dx / d) * pad,
-      y2: b.y - (dy / d) * pad,
-      mx: (a.x + b.x) / 2,
-      my: (a.y + b.y) / 2,
-    };
-  }
-
   async function loadApprovals() {
     try {
       pendingApprovals = await api('/approvals?status=pending');
@@ -1767,7 +1573,6 @@
   });
 </script>
 
-<svelte:window onpointermove={onWindowPointerMove} onkeydown={onWindowKeydown} />
 
 <header>
   <h1>Pans Agent OS</h1>
@@ -2712,9 +2517,9 @@
     <section class="map-card">
       <div class="map-head">
         <div class="map-head-text">
-          <h2>Agent 协调地图 <span class="muted map-sub">· 点击节点选中并开始连线，再点目标 Agent 完成；或把节点拖到目标 Agent 上连线；点击连线删除；拖到空白处调整布局</span></h2>
+          <h2>Agent 状态图表 <span class="muted map-sub">· 实时状态 / 类型分布，无连线</span></h2>
         </div>
-        <button class="map-add-btn" onclick={openMapAdd} title="在地图中新增 Agent"><IconPlus size={14} /> 新增 Agent</button>
+        <button class="map-add-btn" onclick={openMapAdd} title="新增 Agent"><IconPlus size={14} /> 新增 Agent</button>
       </div>
       {#if mapPanelOpen}
         <div class="map-agent-panel" role="group">
@@ -3072,56 +2877,65 @@
           {/if}
         </div>
       {/if}
-      {#if pendingFrom}
-        <div class="connect-banner">
-          连线中：<b>{pendingFrom}</b>{#if connectTarget} → <b>{connectTarget}</b>{/if} · 点击目标 Agent 完成，点击空白或按 Esc 取消
+      <div class="agent-status-board">
+        <div class="agent-status-charts">
+          <div class="agent-chart-box">
+            <h3>状态分布</h3>
+            <div class="chart-row">
+              <Donut segments={agentStatusDonut} total={agents.length} label="Agent" />
+              <div class="agent-status-legend">
+                {#each agentStatusLegend as s}
+                  <div class="legend-row">
+                    <span class="legend-dot" style="background:{s.color}"></span>
+                    <span class="legend-label">{s.label}</span>
+                    <span class="legend-val">{s.count}</span>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          </div>
+          <div class="agent-chart-box">
+            <h3>类型分布</h3>
+            <div class="chart-row">
+              <Donut segments={agentKindDonut} total={agents.length} label="类型" />
+              <div class="agent-status-legend">
+                {#each agentKindLegend as s}
+                  <div class="legend-row">
+                    <span class="legend-dot" style="background:{s.color}"></span>
+                    <span class="legend-label">{s.label}</span>
+                    <span class="legend-val">{s.count}</span>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          </div>
         </div>
-      {:else if dragFrom && connectTarget}
-        <div class="connect-banner">
-          松开建立连线：<b>{dragFrom}</b> → <b>{connectTarget}</b>
-        </div>
-      {/if}
-      <div class="agent-map" class:wiring={!!pendingFrom}>
-        <AgentMapChart
-          {agents} {links} {positions} {pendingFrom} {connectTarget}
-          selectedAgent={selectedAgent}
-          onselect={onMapNodeSelect}
-          onedge={onMapEdgeDelete}
-          onmove={onMapNodeMove}
-          onconnect={onMapConnect}
-          onbackground={onMapBackground}
-        />
-      </div>
-      {#if selectedAgentObj}
-        <div class="map-selected-bar">
-          <span class="muted" style="font-size:12px">已选 Agent</span>
-          <span class="agent-icon sm kind-{selectedAgentObj.kind}">{kindIcon(selectedAgentObj.kind)}</span>
-          <b>{selectedAgentObj.id}</b>
-          <span class="muted" style="font-size:12px">{selectedAgentObj.name}</span>
-          <span class="pill">{kindLabel(selectedAgentObj.kind)}</span>
-          <span class="pill {statusClass(selectedAgentObj)}">{statusLabel(selectedAgentObj)}</span>
-          {#if selectedAgentObj.host}<span class="muted host-muted" style="font-size:12px"><IconDeviceDesktop class="host-icon" /> {selectedAgentObj.host}</span>{/if}
-          <span class="pill conv-count-pill"><IconMessageCircle class="size-3.5" /> {conversationCounts[selectedAgentObj.id] || 0}</span>
-          {#if selectedAgentObj.model_name}<span class="pill">模型 {selectedAgentObj.model_name}</span>{/if}
-          <span class="selected-spacer"></span>
-          <button class="mini" onclick={() => dispatchTo(selectedAgentObj)} title="在对话中派任务">派任务</button>
-          <button class="ghost mini" onclick={() => openMapEdit(selectedAgentObj)}>编辑</button>
-          <button class="ghost mini" onclick={() => toggleAgent(selectedAgentObj.id, !selectedAgentObj.enabled)}>{selectedAgentObj.enabled ? '停用' : '启用'}</button>
-          <button class="ghost mini" onclick={() => deleteAgent(selectedAgentObj.id)}>删除</button>
-          <button class="ghost mini" onclick={() => (selectedAgent = null)}>取消</button>
-        </div>
-      {/if}
-      <div class="link-bar">
-        {#if links.length === 0}
-          <span class="muted">还没有连线。点击 Agent 节点开始连线，再点目标 Agent 完成（方向：上游 → 下游）；也可把节点拖到目标 Agent 上连线；点击连线可删除；拖到空白处调整位置。</span>
-        {:else}
-          {#each links as l (l.id)}
-            <span class="link-chip">
-              <b>{l.from_agent}</b> → <b>{l.to_agent}</b>{#if l.label} <span class="muted">({l.label})</span>{/if}
-              <button class="x" title="删除连线" onclick={() => deleteLink(l.id)}><IconX class="size-3.5" /></button>
-            </span>
+        <div class="agent-status-list">
+          {#each agents as a (a.id)}
+            <div class="agent-status-row">
+              <span class="agent-icon sm kind-{a.kind}">{kindIcon(a.kind)}</span>
+              <div class="agent-status-main">
+                <div class="agent-status-name">
+                  <b>{a.name}</b>
+                  <span class="muted mono">{a.id}</span>
+                  <span class="pill">{kindLabel(a.kind)}</span>
+                  <span class="pill {statusClass(a)}"><span class="status-dot-inline"></span>{statusLabel(a)}</span>
+                </div>
+                <div class="agent-status-meta muted">
+                  {a.model_name ? '模型 ' + a.model_name : '未分配模型'} · {a.host || '—'} · {conversationCounts[a.id] || 0} 个对话{#if a.current_task_id} · 当前任务 {String(a.current_task_id).slice(0, 8)}{/if}
+                </div>
+              </div>
+              <div class="agent-status-actions">
+                <button class="mini" onclick={(e) => { e.stopPropagation(); dispatchTo(a); }} title="在对话中派任务">派任务</button>
+                <button class="ghost mini" onclick={(e) => { e.stopPropagation(); openMapEdit(a); }}>编辑</button>
+                <button class="ghost mini" onclick={(e) => { e.stopPropagation(); toggleAgent(a.id, !a.enabled); }}>{a.enabled ? '停用' : '启用'}</button>
+                <button class="ghost mini" onclick={(e) => { e.stopPropagation(); deleteAgent(a.id); }}>删除</button>
+              </div>
+            </div>
+          {:else}
+            <span class="muted">暂无 Agent，点击右上角新增</span>
           {/each}
-        {/if}
+        </div>
       </div>
     </section>
 
