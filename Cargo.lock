@@ -1406,6 +1406,7 @@ name = "pans-agent-osd"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "cap-std",
  "chrono",
@@ -1414,6 +1415,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "pans-agent-runtime",
  "processkit",
  "reqwest 0.12.28",
  "rmcp",
@@ -1428,6 +1430,21 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "pans-agent-runtime"
+version = "0.1.0"
+source = "git+https://github.com/dashiming/pans-agent-runtime?tag=v0.1.0#9cc987b34e829c311869b3465ee98b26e59c1a96"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "hex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
 ]
 
 [[package]]
