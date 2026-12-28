@@ -395,6 +395,85 @@ impl RunObserver for RootObserver<'_> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Session context: tasks in the same UI conversation share pans_tasks.session_id,
+// so follow-up prompts ("这几个的相关性在哪里") can see earlier answers. The
+// last completed turns of the same session+agent are replayed as user/assistant
+// message pairs under a total character budget, newest turns preferred.
+// ---------------------------------------------------------------------------
+
+const HISTORY_BUDGET: usize = 24_000;
+const HISTORY_PROMPT_CAP: usize = 2_000;
+const HISTORY_RESULT_CAP: usize = 6_000;
+
+/// Build alternating user/assistant history messages from `(prompt, result)`
+/// rows in newest-first order (as the history query returns them), within a
+/// total character budget. Each prompt/result is capped first; a pair is
+/// included only while it fits the remaining budget, and walking stops once a
+/// pair doesn't fit, so the history stays a contiguous newest-first prefix.
+/// The returned messages are oldest-first, starting with a user message.
+fn build_history_messages(rows: &[(String, String)], budget: usize) -> Vec<Value> {
+    let mut remaining = budget;
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (prompt, result) in rows {
+        let (p, _) = ops::truncate_chars(prompt, HISTORY_PROMPT_CAP);
+        let (r, _) = ops::truncate_chars(result, HISTORY_RESULT_CAP);
+        let cost = p.len() + r.len();
+        if cost > remaining {
+            break;
+        }
+        remaining -= cost;
+        pairs.push((p, r));
+    }
+    pairs.reverse();
+    let mut messages = Vec::with_capacity(pairs.len() * 2);
+    for (p, r) in pairs {
+        messages.push(json!({"role": "user", "content": p}));
+        messages.push(json!({"role": "assistant", "content": r}));
+    }
+    messages
+}
+
+/// Load session history for a task: the last 8 completed turns of the same
+/// session and agent (excluding the current task), as OpenAI user/assistant
+/// messages oldest-first, plus the number of history pairs. Returns empty
+/// history when the task has no session, preserving single-shot behavior.
+async fn load_session_context(
+    pool: &sqlx::PgPool,
+    task_id: Uuid,
+) -> anyhow::Result<(Vec<Value>, usize)> {
+    let row: Option<(Option<String>, String)> =
+        sqlx::query_as("SELECT session_id, agent_id FROM pans_tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some((session_id, agent_id)) = row else {
+        return Ok((Vec::new(), 0));
+    };
+    let session_id = session_id.as_deref().unwrap_or("").trim();
+    if session_id.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT prompt, result FROM pans_tasks \
+         WHERE session_id = $1 AND agent_id = $2 AND id <> $3 \
+           AND status = 'completed' AND result IS NOT NULL AND result <> '' \
+         ORDER BY created_at DESC LIMIT 8",
+    )
+    .bind(session_id)
+    .bind(&agent_id)
+    .bind(task_id)
+    .fetch_all(pool)
+    .await?;
+    let pairs: Vec<(String, String)> = rows
+        .into_iter()
+        .map(|(prompt, result)| (prompt, result.unwrap_or_default()))
+        .collect();
+    let messages = build_history_messages(&pairs, HISTORY_BUDGET);
+    let context_tasks = messages.len() / 2;
+    Ok((messages, context_tasks))
+}
+
 /// Run the LLM tool-calling loop against the assigned model endpoint via the
 /// shared runtime.
 async fn run_root_llm(
@@ -404,12 +483,19 @@ async fn run_root_llm(
     model: RootModel,
     config: Value,
 ) -> anyhow::Result<()> {
+    let (history, context_tasks) = load_session_context(&state.pool, task_id).await?;
     append_event(
         &state.pool,
         task_id,
         "run.started",
         "kernel",
-        json!({"agent": "root", "mode": "llm", "model": model.model, "endpoint": model.base_url}),
+        json!({
+            "agent": "root",
+            "mode": "llm",
+            "model": model.model,
+            "endpoint": model.base_url,
+            "context_tasks": context_tasks,
+        }),
     )
     .await?;
 
@@ -433,7 +519,10 @@ async fn run_root_llm(
         deadline,
     };
 
-    let mut messages = vec![json!({"role": "user", "content": prompt})];
+    // Session history (oldest-first) precedes the current prompt; run_turn
+    // prepends the system message, so messages[0] stays a user message.
+    let mut messages = history;
+    messages.push(json!({"role": "user", "content": prompt}));
     let result = llm::run_turn(&state.http, &mut messages, &cfg, &cwd, &observer).await?;
 
     match result.aborted {
@@ -482,4 +571,55 @@ async fn run_root_llm(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(prompt: &str, result: &str) -> (String, String) {
+        (prompt.to_string(), result.to_string())
+    }
+
+    #[test]
+    fn history_empty_rows_give_empty_messages() {
+        assert!(build_history_messages(&[], HISTORY_BUDGET).is_empty());
+    }
+
+    #[test]
+    fn history_is_chronological_from_newest_first_rows() {
+        // The history query returns newest-first; messages must be oldest-first.
+        let rows = vec![row("p2", "r2"), row("p1", "r1")];
+        let msgs = build_history_messages(&rows, 1_000);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[0], json!({"role": "user", "content": "p1"}));
+        assert_eq!(msgs[1], json!({"role": "assistant", "content": "r1"}));
+        assert_eq!(msgs[2], json!({"role": "user", "content": "p2"}));
+        assert_eq!(msgs[3], json!({"role": "assistant", "content": "r2"}));
+    }
+
+    #[test]
+    fn history_budget_keeps_newest_pairs() {
+        // Newest-first rows n3, n2, n1; each pair costs 4 bytes; budget fits two.
+        let rows = vec![row("p3", "r3"), row("p2", "r2"), row("p1", "r1")];
+        let msgs = build_history_messages(&rows, 8);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[0]["content"], json!("p2"));
+        assert_eq!(msgs[2]["content"], json!("p3"));
+        // Zero budget includes nothing.
+        assert!(build_history_messages(&rows, 0).is_empty());
+    }
+
+    #[test]
+    fn history_caps_prompt_and_result() {
+        let long_prompt = "x".repeat(5_000);
+        let long_result = "y".repeat(20_000);
+        let rows = vec![(long_prompt, long_result)];
+        let msgs = build_history_messages(&rows, HISTORY_BUDGET);
+        let p = msgs[0]["content"].as_str().unwrap();
+        let r = msgs[1]["content"].as_str().unwrap();
+        assert_eq!(p.chars().count(), HISTORY_PROMPT_CAP);
+        assert_eq!(r.chars().count(), HISTORY_RESULT_CAP);
+        assert!(p.starts_with('x') && r.starts_with('y'));
+    }
 }
