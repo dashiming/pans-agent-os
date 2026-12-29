@@ -14,6 +14,7 @@ mod models;
 mod root;
 mod scheduler;
 mod state;
+mod wecom;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -159,6 +160,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("unify echo to root")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0016_memories_quantized.sql"))
+        .execute(&pool)
+        .await
+        .context("memories quantization support")?;
     let local_label = crate::models::local_machine_label(&cfg);
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = '' OR host = $2")
         .bind(&local_label)
@@ -203,6 +208,26 @@ async fn main() -> anyhow::Result<()> {
         herdr: crate::herdr::HerdrCore::new(cfg.herdr_bin.clone()),
         plugins: crate::plugins::PluginManager::new(),
         host_monitor,
+    };
+
+    // WeCom adapter (optional; enabled when WECOM_* env vars are set).
+    let wecom_state: Option<Arc<wecom::WecomState>> = match wecom::WecomConfig::from_env() {
+        Some(cfg) => {
+            wecom::ensure_schema(&state.pool).await?;
+            let ws = Arc::new(wecom::WecomState::new(
+                cfg,
+                state.pool.clone(),
+                state.http.clone(),
+                Arc::new(state.clone()),
+            ));
+            wecom::spawn_poller(ws.clone());
+            tracing::info!("wecom adapter enabled");
+            Some(ws)
+        }
+        None => {
+            tracing::info!("wecom adapter disabled (WECOM_* env not set)");
+            None
+        }
     };
     {
         let st = state.clone();
@@ -328,7 +353,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/pans/healthz", get(api::health))
         .nest("/pans/api", api_routes)
         .merge(mcp_routes)
-        .fallback_service(static_service)
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
@@ -336,6 +360,16 @@ async fn main() -> anyhow::Result<()> {
         )
         .layer(CorsLayer::permissive())
         .with_state(state);
+
+    let app: Router = match wecom_state {
+        Some(ws) => {
+            let wecom_routes: Router<()> = Router::<Arc<wecom::WecomState>>::new()
+                .route("/callback", get(wecom::callback_get).post(wecom::callback_post))
+                .with_state(ws);
+            app.nest("/pans/wecom", wecom_routes)
+        }
+        None => app,
+    };
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind)
         .await

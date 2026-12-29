@@ -1,23 +1,12 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use anyhow::anyhow;
 use serde_json::{json, Value};
-use sqlx::PgPool;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::state::AppState;
-
-fn truncate(s: &str, n: usize) -> String {
-    if s.chars().count() > n {
-        format!("{}…", s.chars().take(n).collect::<String>())
-    } else {
-        s.to_string()
-    }
-}
-
 
 fn host_from_url(base_url: &str) -> String {
     let rest = base_url
@@ -1052,37 +1041,12 @@ pub async fn assign_model(
     Ok(Ok(json!({"agent_id": agent_id, "endpoint_id": ep_id, "model": model})))
 }
 
-/// Minimal helper used by the Pi adapter when injecting a LAN model provider.
-pub async fn endpoint_for_agent(
-    pool: &PgPool,
-    agent_id: &str,
-) -> anyhow::Result<Option<(Uuid, String, String, String, Value)>> {
-    let row: Option<(Uuid, String, String, String, Value)> = sqlx::query_as(
-        "SELECT p.model_endpoint_id, p.model_name, e.base_url, e.api_key, e.models \
-         FROM pans_agent_profiles p JOIN pans_model_endpoints e ON e.id = p.model_endpoint_id \
-         WHERE p.id = $1 AND p.model_endpoint_id IS NOT NULL AND p.model_name <> ''",
-    )
-    .bind(agent_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row)
-}
-
 pub fn model_context_length(models: &Value, model_id: &str) -> Option<i64> {
     models.as_array().and_then(|arr| {
         arr.iter()
             .find(|m| m.get("id").and_then(|x| x.as_str()) == Some(model_id))
             .and_then(|m| m.get("context_length").and_then(|x| x.as_i64()))
     })
-}
-
-/// Validate base_url helper for tests / errors.
-pub fn validate_url(raw: &str) -> Result<String, anyhow::Error> {
-    let u = normalize_base_url(raw);
-    if u.is_empty() {
-        return Err(anyhow!("base_url is empty"));
-    }
-    Ok(truncate(&u, 200))
 }
 
 #[cfg(test)]

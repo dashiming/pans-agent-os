@@ -294,10 +294,6 @@ impl HerdrCore {
         }
     }
 
-    pub fn bin_path(&self) -> &str {
-        &self.bin
-    }
-
     pub async fn status(&self) -> Value {
         let core = core_version(&self.bin).await;
         let installed = std::path::Path::new(&self.bin).exists();
