@@ -1,5 +1,3 @@
-pub const CANONICAL_KINDS: [&str; 5] = ["hermes", "pi", "session", "cli", "root"];
-
 /// Map legacy aliases + canonical names to the canonical kind.
 pub fn canonical_kind(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -11,10 +9,6 @@ pub fn canonical_kind(raw: &str) -> Option<&'static str> {
         "root" => Some("root"),
         _ => None,
     }
-}
-
-pub fn is_canonical_kind(raw: &str) -> bool {
-    matches!(raw, "hermes" | "pi" | "session" | "cli" | "root")
 }
 
 #[cfg(test)]
@@ -30,8 +24,7 @@ mod tests {
 
     #[test]
     fn canonical_kinds_pass_through() {
-        assert_eq!(CANONICAL_KINDS.len(), 5);
-        for k in CANONICAL_KINDS {
+        for k in ["hermes", "pi", "session", "cli", "root"] {
             assert_eq!(canonical_kind(k), Some(k));
         }
     }
@@ -51,13 +44,11 @@ mod tests {
     }
 
     #[test]
-    fn is_canonical_rejects_aliases() {
-        assert!(!is_canonical_kind("echo"));
-        assert!(is_canonical_kind("session"));
-        assert!(is_canonical_kind("cli"));
-        assert!(is_canonical_kind("root"));
-        assert!(!is_canonical_kind("native"));
-        assert!(!is_canonical_kind("herdr"));
-        assert!(!is_canonical_kind("bogus"));
+    fn aliases_are_not_canonical_names() {
+        // aliases map to a canonical kind, but are not themselves canonical names
+        assert_eq!(canonical_kind("echo"), Some("root"));
+        assert_eq!(canonical_kind("native"), Some("root"));
+        assert_eq!(canonical_kind("herdr"), Some("session"));
+        assert_eq!(canonical_kind("bogus"), None);
     }
 }

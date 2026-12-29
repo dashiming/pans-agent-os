@@ -1442,6 +1442,7 @@ dependencies = [
  "base64 0.22.1",
  "cap-std",
  "chrono",
+ "cipher",
  "futures-util",
  "hex",
  "opentelemetry",

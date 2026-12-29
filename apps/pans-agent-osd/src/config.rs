@@ -32,6 +32,10 @@ pub struct Config {
     pub magpie_bin: String,
     pub node_name: String,
     pub host_monitors: Vec<(String, String)>,
+    /// Serve the semantic memory-search leg from the half-precision mirror
+    /// column (2x smaller index, ~lossless). Off by default; flip on when
+    /// memory volume grows past ~50k rows.
+    pub memory_quantized: bool,
 }
 
 impl Config {
@@ -97,6 +101,10 @@ impl Config {
             magpie_url: env::var("MAGPIE_URL").unwrap_or_else(|_| "http://127.0.0.1:3425".to_string()),
             magpie_bin: env::var("MAGPIE_BIN").unwrap_or_else(|_| "magpie".to_string()),
             host_monitors: parse_host_monitors(&env::var("HOST_MONITORS").unwrap_or_default()),
+            memory_quantized: matches!(
+                env::var("MEMORY_QUANTIZED").ok().as_deref(),
+                Some("1") | Some("on") | Some("true") | Some("yes")
+            ),
             node_name: env::var("PANS_NODE_NAME")
                 .ok()
                 .map(|s| s.trim().to_string())
