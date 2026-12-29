@@ -127,36 +127,12 @@ pub async fn read_output(
 
 /// Strip ANSI escapes and TUI chrome (separator lines / prompt footer lines) from terminal text.
 pub fn clean_output(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            // Drop CSI / OSC escape sequences.
-            match chars.peek() {
-                Some('[') => {
-                    chars.next();
-                    while let Some(&n) = chars.peek() {
-                        chars.next();
-                        if ('@'..='~').contains(&n) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(&n) = chars.peek() {
-                        chars.next();
-                        if n == '\u{7}' {
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        } else if c != '\r' {
-            out.push(c);
-        }
-    }
+    // ANSI stripping is delegated to agent::strip_ansi - the full state machine
+    // (CSI plus OSC/DCS/SOS/PM/APC with BEL, ESC-backslash and 0x9C terminators).
+    // The old inline version only knew BEL-terminated OSC, so ESC-backslash
+    // payloads and DCS/charset sequences leaked into the output as text.
+    let stripped = crate::agent::strip_ansi(raw);
+    let out: String = stripped.chars().filter(|c| *c != '\r').collect();
     let mut lines: Vec<&str> = out.lines().collect();
     // Trim trailing TUI footer lines: dividers, prompt line, token/status counters.
     while let Some(last) = lines.last() {
@@ -471,5 +447,47 @@ impl HerdrCore {
             "notes": notes.map(|n| n.chars().take(600).collect::<String>()),
             "message": "Herdr core updated; restart the core server to apply to existing sessions",
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_output_strips_sgr_colors() {
+        assert_eq!(clean_output("\x1b[31mred\x1b[0m"), "red");
+    }
+
+    #[test]
+    fn clean_output_strips_osc_with_all_st_terminators() {
+        // BEL-terminated OSC (window title).
+        assert_eq!(clean_output("a\x1b]0;title\x07b"), "ab");
+        // ESC-backslash terminated OSC - the old inline stripper only knew BEL
+        // and would have swallowed everything after "]0;title" as payload.
+        assert_eq!(clean_output("a\x1b]0;title\x1b\\b"), "ab");
+    }
+
+    #[test]
+    fn clean_output_strips_dcs_and_carriage_returns() {
+        // DCS sequence - the old version leaked "P1;2qy" plus the terminator.
+        assert_eq!(clean_output("x\x1bP1;2qy\x1b\\z"), "xz");
+        assert_eq!(clean_output("line1\rline2"), "line1line2");
+    }
+
+    #[test]
+    fn clean_output_trims_tui_chrome() {
+        let raw = "answer\n────────────\n↑ 1.2k tok\ncontext: 50% used\n";
+        assert_eq!(clean_output(raw), "answer");
+        // Inner dividers are dropped too.
+        assert_eq!(clean_output("a\n────────\nb"), "a\nb");
+    }
+
+    #[test]
+    fn clean_output_truncates_to_8000_char_tail() {
+        let raw = "x".repeat(9000);
+        let out = clean_output(&raw);
+        assert!(out.starts_with('…'));
+        assert_eq!(out.chars().count(), 8001);
     }
 }
