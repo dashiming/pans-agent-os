@@ -229,7 +229,26 @@ fn run_metric_command(target: Option<&str>) -> tokio::process::Command {
 }
 
 async fn collect_local() -> Result<MemSample, String> {
-    collect_with(None).await
+    // sysinfo: cross-platform memory sampling without spawning a shell or
+    // parsing /proc/meminfo|vm_stat text. Linux semantics match the old
+    // parser exactly (used = total - available; swap_used = total - free).
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    let total = sys.total_memory();
+    if total == 0 {
+        return Err("sysinfo returned no memory data".to_string());
+    }
+    let available = sys.available_memory().min(total);
+    let used = total.saturating_sub(available);
+    let swap_total = sys.total_swap();
+    let swap_used = swap_total.saturating_sub(sys.free_swap());
+    Ok(MemSample {
+        total_bytes: total,
+        used_bytes: used,
+        available_bytes: available,
+        swap_total_bytes: swap_total,
+        swap_used_bytes: swap_used,
+    })
 }
 
 async fn collect_remote(target: &str) -> Result<MemSample, String> {

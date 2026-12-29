@@ -1174,7 +1174,7 @@ fn parse_env(raw: &str) -> Vec<(String, String)> {
 }
 
 /// Strip ANSI CSI/OSC escape sequences so colored CLI output stays clean.
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
