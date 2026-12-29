@@ -1296,10 +1296,7 @@ pub(crate) async fn insert_memory(
 
     match embedding {
         Some(vec) => {
-            let vec_lit = format!(
-                "[{}]",
-                vec.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
-            );
+            let vec_val = pgvector::Vector::from(vec.clone());
             sqlx::query(
                 "INSERT INTO pans_memories (id, content, memory_type, metadata, embedding, embedding_model, embedding_dim, embedding_profile_id) \
                  VALUES ($1,$2,$3,$4,$5::vector,$6,$7,'default')",
@@ -1308,7 +1305,7 @@ pub(crate) async fn insert_memory(
             .bind(content)
             .bind(memory_type)
             .bind(metadata)
-            .bind(&vec_lit)
+            .bind(vec_val)
             .bind(std::env::var("EMBEDDING_MODEL").unwrap_or_default())
             .bind(vec.len() as i32)
             .execute(&state.pool)
@@ -1386,10 +1383,7 @@ pub(crate) async fn search_memories_value(state: &AppState, query: &str) -> ApiR
     // half-precision mirror column (embedding_h, 2x smaller index) and the
     // top candidates are reranked with the full-precision vector column.
     let vec_rows: Vec<Value> = if let Some(vec) = embed_text(query).await {
-        let vec_lit = format!(
-            "[{}]",
-            vec.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(",")
-        );
+        let vec_val = pgvector::Vector::from(vec);
         let sql = if state.cfg.memory_quantized {
             "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
                 SELECT id, content, memory_type, metadata, created_at, \
@@ -1407,9 +1401,11 @@ pub(crate) async fn search_memories_value(state: &AppState, query: &str) -> ApiR
                 FROM pans_memories WHERE embedding IS NOT NULL \
                 ORDER BY embedding <=> $1::vector LIMIT 40) t"
         };
-        let mut q = sqlx::query_scalar::<_, Value>(sql).bind(&vec_lit);
+        let mut q = sqlx::query_scalar::<_, Value>(sql);
         if state.cfg.memory_quantized {
-            q = q.bind(&vec_lit);
+            q = q.bind(vec_val.clone()).bind(vec_val);
+        } else {
+            q = q.bind(vec_val);
         }
         let rows: Value = q.fetch_one(&state.pool).await?;
         rows.as_array().cloned().unwrap_or_default()

@@ -95,9 +95,12 @@ fn decrypt(cfg: &WecomConfig, encrypted_b64: &str) -> anyhow::Result<String> {
     if data.len() < 32 || data.len() % 16 != 0 {
         anyhow::bail!("ciphertext length {} invalid", data.len());
     }
-    // Manual AES-256-CBC decryption (the `cbc` crate is unavailable in this
-    // registry mirror). Each plaintext block = AES-decrypt(cipher_block) XOR
-    // previous cipher block (IV for the first block).
+    // Manual AES-256-CBC. (The `cbc` crate is unusable with this dependency
+    // set: cbc 0.1.2 — the only line compatible with aes 0.8.4 — fails trait
+    // bounds against cipher 0.4.3/0.4.4, and cipher 0.4.1/0.4.2 are yanked.
+    // Real fix = aes 0.9 + cipher 0.5 + cbc 0.2 generation upgrade.)
+    // Each plaintext block = AES-decrypt(cipher_block) XOR previous cipher
+    // block (IV for the first block).
     let mut cipher = aes::Aes256::new_from_slice(&key)?;
     let mut plain = Vec::with_capacity(data.len());
     let mut prev: [u8; 16] = iv;
@@ -123,13 +126,29 @@ fn decrypt(cfg: &WecomConfig, encrypted_b64: &str) -> anyhow::Result<String> {
     Ok(msg)
 }
 
-/// Minimal XML field extractor (WeCom callback XML is flat).
+/// Extract a flat XML field text via quick-xml (entity-decoded).
 fn xml_field(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let s = xml.find(&open)? + open.len();
-    let e = xml[s..].find(&close)? + s;
-    Some(xml[s..e].to_string())
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+    let tag_bytes = tag.as_bytes();
+    let mut reader = Reader::from_str(xml);
+    let mut in_tag = false;
+    let mut out = Vec::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(ref e)) if e.local_name().as_ref() == tag_bytes => in_tag = true,
+            Ok(Event::Text(ref e)) if in_tag => match e.unescape() {
+                Ok(t) => out.extend_from_slice(t.as_bytes()),
+                Err(_) => return None,
+            },
+            Ok(Event::End(ref e)) if e.local_name().as_ref() == tag_bytes => {
+                return String::from_utf8(out).ok()
+            }
+            Ok(Event::Eof) => return None,
+            Err(_) => return None,
+            _ => {}
+        }
+    }
 }
 
 fn verify_and_decrypt(cfg: &WecomConfig, q: &CallbackQuery, body: &str) -> anyhow::Result<String> {
@@ -513,5 +532,14 @@ mod tests {
         // Known vector style check: sorted concat + sha1 hex.
         let sig = signature("token", "1700000000", "nonce1", "ENCRYPTDATA");
         assert_eq!(sig.len(), 40);
+    }
+
+    #[test]
+    fn xml_field_extracts_and_unescapes() {
+        let xml = "<xml><Encrypt>abc123==</Encrypt><Extra>ignored</Extra></xml>";
+        assert_eq!(xml_field(xml, "Encrypt").as_deref(), Some("abc123=="));
+        let esc = "<xml><Content>a &amp; b &lt;3</Content></xml>";
+        assert_eq!(xml_field(esc, "Content").as_deref(), Some("a & b <3"));
+        assert_eq!(xml_field(xml, "Missing"), None);
     }
 }

@@ -40,3 +40,4 @@ quick-xml = "0.36"
 rand = "0.8"
 aes = "0.8.4"
 cipher = "0.4"
+pgvector = { version = "0.4", features = ["sqlx"] }
