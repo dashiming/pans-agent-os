@@ -767,34 +767,11 @@ async fn upsert_and_probe(
     Ok(Some(row))
 }
 
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' {
-            for c in chars.by_ref() {
-                if c == 'm' { break; }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    let mut clean = String::with_capacity(out.len());
-    let mut prev = '\0';
-    for ch in out.chars() {
-        if prev == '[' && ch.is_ascii_digit() {
-            // drop trailing ANSI-ish fragments like "[1m]"
-            continue;
-        }
-        clean.push(ch);
-        prev = ch;
-    }
-    clean.replace("[1m]", "").replace("[0m", "")
-}
+
 
 fn magpie_agents_from_ls(stdout: &str) -> Vec<Value> {
     let mut agents = Vec::new();
-    for raw in strip_ansi(stdout).lines() {
+    for raw in crate::agent::strip_ansi(stdout).lines() {
         if !raw.starts_with("  ") { continue; }
         let body = raw.trim_end();
         let body = body.trim_start();
