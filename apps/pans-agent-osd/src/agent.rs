@@ -1206,14 +1206,26 @@ pub(crate) fn strip_ansi(s: &str) -> String {
                     None => break,
                 }
             },
-            // Other ESC sequences (e.g. ESC ( B designating charset): consume
-            // the next char, plus an optional third (intermediate/final).
-            Some(_) => {
-                if it.peek().is_some() {
-                    it.next();
+            // Other ESC sequences: ESC <intermediates 0x20-0x2F>* <final
+            // 0x30-0x7E> (e.g. ESC ( B charset designator). The first byte
+            // after ESC decides: if it is an intermediate, keep consuming
+            // intermediates then exactly one final; if it is a final (or
+            // junk), the sequence is done. The old parse ("next char plus an
+            // optional third if 0x20-0x2F") ate the first text char after
+            // the sequence - e.g. ESC ( B "hi" lost its quote, ESC Mabc lost
+            // the "a".
+            Some(c) => {
+                if ('\x20'..='\x2F').contains(&c) {
+                    while it
+                        .peek()
+                        .map(|x| ('\x20'..='\x2F').contains(x))
+                        .unwrap_or(false)
+                    {
+                        it.next();
+                    }
                     if it
                         .peek()
-                        .map(|c| ('\x20'..='\x2F').contains(c))
+                        .map(|x| ('\x30'..='\x7E').contains(x))
                         .unwrap_or(false)
                     {
                         it.next();
@@ -1483,6 +1495,10 @@ mod tests {
         assert_eq!(strip_ansi("\x1b]0;t\x1bxbody"), "");
         // Two-char escapes (ESC ( B) consume one more char.
         assert_eq!(strip_ansi("\x1b(Bplain"), "plain");
+        // Generic-ESC parser must not eat text after the sequence:
+        assert_eq!(strip_ansi("\x1b(B\"hi\""), "\"hi\"");   // quote right after final byte
+        assert_eq!(strip_ansi("\x1b(B \"hi\""), " \"hi\"");  // space after final byte
+        assert_eq!(strip_ansi("\x1bMabc"), "abc");            // single-byte final
         assert_eq!(strip_ansi("no escapes"), "no escapes");
     }
 

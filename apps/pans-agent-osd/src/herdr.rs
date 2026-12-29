@@ -131,9 +131,11 @@ pub fn clean_output(raw: &str) -> String {
     // (CSI plus OSC/DCS/SOS/PM/APC with BEL, ESC-backslash and 0x9C terminators).
     // The old inline version only knew BEL-terminated OSC, so ESC-backslash
     // payloads and DCS/charset sequences leaked into the output as text.
-    let stripped = crate::agent::strip_ansi(raw);
-    let out: String = stripped.chars().filter(|c| *c != '\r').collect();
-    let mut lines: Vec<&str> = out.lines().collect();
+    let mut stripped = crate::agent::strip_ansi(raw);
+    // retain() filters CR in place; a second collect() would peak at 2x the
+    // capture size in memory for large herdr captures.
+    stripped.retain(|c| c != '\r');
+    let mut lines: Vec<&str> = stripped.lines().collect();
     // Trim trailing TUI footer lines: dividers, prompt line, token/status counters.
     while let Some(last) = lines.last() {
         let t = last.trim();
@@ -485,9 +487,20 @@ mod tests {
 
     #[test]
     fn clean_output_truncates_to_8000_char_tail() {
-        let raw = "x".repeat(9000);
+        // Distinct segments: a head-keeping implementation would keep the x's
+        // and fail both the ends_with and the !contains assertions.
+        let raw = format!("{}{}", "x".repeat(1000), "y".repeat(8000));
         let out = clean_output(&raw);
         assert!(out.starts_with('…'));
         assert_eq!(out.chars().count(), 8001);
+        assert!(out.ends_with('y'));
+        assert!(!out.contains('x'));
+    }
+
+    #[test]
+    fn clean_output_charset_designator_does_not_eat_text() {
+        // ESC ( B followed by a quote: the generic-ESC parser must consume
+        // exactly intermediate '(' + final 'B' and leave the rest alone.
+        assert_eq!(clean_output("x\x1b(B \"hi\""), "x \"hi\"");
     }
 }
