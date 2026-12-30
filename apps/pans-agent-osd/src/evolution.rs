@@ -440,6 +440,11 @@ pub async fn run(state: AppState) {
         state.cfg.evolution_window_hours,
         state.cfg.evolution_report_hour
     );
+    tracing::info!(
+        "evolution requires a herdr target '{}' running a Claude Code session on the \
+         worker host (see docs/SELF_EVOLUTION_IMPL.md operator checklist)",
+        AGENT_ID
+    );
     let evo = EvolutionState::from_env(state.clone());
     let closed = Arc::new(AtomicBool::new(false));
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -584,7 +589,11 @@ pub async fn fetch_memory_digest(state: &AppState) -> anyhow::Result<String> {
 }
 
 /// Ensure the evolution agent profile exists (created once; operator tunes config later).
+/// `cwd` points the herdr worker at the repo checkout; the herdr target itself
+/// ("evolution", a Claude Code session) must exist on the Spark host — see
+/// docs/SELF_EVOLUTION_IMPL.md for the operator-side setup checklist.
 pub async fn ensure_evolution_agent(state: &AppState) -> anyhow::Result<()> {
+    let cwd = format!("{}/pans-agent-os", state.cfg.code_dir.trim_end_matches('/'));
     sqlx::query(
         "INSERT INTO pans_agent_profiles (id, name, kind, config, enabled) \
          VALUES ($1,$2,$3,$4,true) ON CONFLICT (id) DO NOTHING",
@@ -592,7 +601,7 @@ pub async fn ensure_evolution_agent(state: &AppState) -> anyhow::Result<()> {
     .bind(AGENT_ID)
     .bind("每日进化")
     .bind("session")
-    .bind(json!({"agent": "evolution", "auto": true}))
+    .bind(json!({"agent": AGENT_ID, "cwd": cwd}))
     .execute(&state.pool)
     .await?;
     Ok(())
@@ -627,13 +636,18 @@ pub async fn tick(state: &AppState, prs: &dyn PrSource) -> anyhow::Result<Option
         state.cfg.evolution_max_files,
         state.cfg.evolution_max_loc,
     );
+    // parent_task_id self-reference + chain_depth 1 makes the task claimable by
+    // the chain dispatcher (which only picks up queued chain tasks); the
+    // idempotency key guarantees one task per agent per day at the DB level.
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO pans_tasks (id, agent_id, prompt, status) VALUES ($1,$2,$3,'queued')",
+        "INSERT INTO pans_tasks (id, agent_id, prompt, status, parent_task_id, chain_depth, idempotency_key) \
+         VALUES ($1,$2,$3,'queued',$1,1,$4)",
     )
     .bind(id)
     .bind(AGENT_ID)
     .bind(&prompt)
+    .bind(format!("evolution-{date}"))
     .execute(&state.pool)
     .await?;
     crate::events::append_event(
@@ -1051,6 +1065,19 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("GITHUB_TOKEN"));
+    }
+
+    #[test]
+    fn evolution_task_insert_carries_dispatch_columns() {
+        // The window-created task must be dispatchable by the chain dispatcher
+        // (parent_task_id self-reference + chain_depth 1) and idempotent per day.
+        let sql = include_str!("evolution.rs");
+        let insert = sql
+            .split("INSERT INTO pans_tasks (id, agent_id, prompt, status, parent_task_id, chain_depth, idempotency_key)")
+            .nth(1)
+            .expect("evolution task INSERT must carry dispatch columns");
+        let insert: String = insert.chars().take(200).collect();
+        assert!(insert.contains("VALUES ($1,$2,$3,'queued',$1,1,$4)"));
     }
 
     #[test]
