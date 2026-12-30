@@ -3,6 +3,7 @@ mod api;
 mod config;
 mod events;
 mod evolution;
+mod gitguard;
 mod hosts;
 mod herdr;
 mod http;
