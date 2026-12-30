@@ -4,10 +4,10 @@
 > dispatches to Claude Code (operator rule: coding goes through CC/Codex)
 > after direction approval.
 
-**Goal:** pans-agent-os improves itself on a fixed daily schedule: a noon
-evolution window plans, researches the web, modifies the codebases, and
-ships reviewable PRs; an 08:00 morning report summarizes everything to the
-operator.
+**Goal:** pans-agent-os improves itself on a fixed daily schedule: a
+midnight evolution window (00:00-08:00 UTC+8) plans, researches the web,
+modifies the codebases, and ships reviewable PRs; an 08:00 report —
+exactly when the window closes — summarizes everything to the operator.
 
 **Scope:** two repositories evolve together —
 
@@ -41,7 +41,7 @@ implementation:
 Spark runs Asia/Hong_Kong, but the scheduler interprets times as a fixed
 `UTC+8` offset so the schedule never drifts if the server TZ changes.
 
-### 12:00 — evolution window opens (default 8 h, configurable)
+### 00:00 — evolution window opens (default 8 h, configurable)
 
 1. New `evolution.rs` background loop (same proven pattern as
    `ingest::run_ingest` / `mine::run_mine`: `tokio::spawn` + interval +
@@ -63,12 +63,13 @@ Spark runs Asia/Hong_Kong, but the scheduler interprets times as a fixed
    - **ship**: commit → push via the Spark relay retry pattern → open PR
      via GitHub API. **Never merge its own PRs.**
 
-### 20:00 — window closes
+### 08:00 — window closes
 
 Unfinished work stays on the branch; PR/open-state is recorded for the
-report. No half-gated code ever reaches a PR.
+report. No half-gated code ever reaches a PR. The 08:00 report moment is
+exactly the window-close moment (owner decision 2026-12-30).
 
-### 08:00 next day — report
+### 08:00 — report
 
 Kernel assembles the report (§4) and the operator-side Hermes gateway
 pulls and delivers it to QQ.

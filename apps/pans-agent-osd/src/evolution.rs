@@ -1,0 +1,666 @@
+// Self-evolution kernel (docs/SELF_EVOLUTION.md §2/§7): daily window scheduler.
+// Times are interpreted as a fixed UTC+8 offset (never the server TZ). The whole
+// loop is gated by EVOLUTION_ENABLED (default off).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use chrono::{DateTime, Datelike, FixedOffset, TimeZone, Timelike};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::state::AppState;
+
+/// Source of open evolution PRs (GitHub API). Stubbed for now — task 3/4 wire
+/// the real client; tests inject `StaticPrSource`.
+#[async_trait::async_trait]
+pub trait PrSource: Send + Sync {
+    async fn open_prs(&self) -> anyhow::Result<Vec<OpenPr>>;
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct OpenPr {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: String,
+}
+
+pub struct StaticPrSource(pub Vec<OpenPr>);
+
+#[async_trait::async_trait]
+impl PrSource for StaticPrSource {
+    async fn open_prs(&self) -> anyhow::Result<Vec<OpenPr>> {
+        Ok(self.0.clone())
+    }
+}
+
+pub struct NoPrSource;
+
+#[async_trait::async_trait]
+impl PrSource for NoPrSource {
+    async fn open_prs(&self) -> anyhow::Result<Vec<OpenPr>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Fixed UTC+8 offset: all evolution schedule times are interpreted here, so the
+/// daily plan never drifts if the server timezone changes.
+pub const TZ: FixedOffset = FixedOffset::east_opt(8 * 3600).unwrap();
+
+/// Pure window math: is `now` (UTC) inside the daily evolution window?
+/// `now_utc.hour()` must be UTC; the function converts to UTC+8 itself.
+pub fn window_open(now_utc: &DateTime<chrono::Utc>, start_hour: u32, window_hours: u32) -> bool {
+    let local = now_utc.with_timezone(&TZ);
+    let hour = local.hour();
+    let start = start_hour % 24;
+    let len = window_hours.min(24).max(1);
+    if start + len <= 24 {
+        (start..start + len).contains(&hour)
+    } else {
+        // Window wraps past midnight.
+        (start..24).contains(&hour) || (0..(start + len - 24)).contains(&hour)
+    }
+}
+
+/// Background loop: open one evolution task per day when the window opens.
+pub async fn run(state: AppState) {
+    if !state.cfg.evolution_enabled {
+        tracing::info!(
+            "evolution loop disabled (set EVOLUTION_ENABLED=1 to enable; window {:02}:00 UTC+8, {}h)",
+            state.cfg.evolution_start_hour,
+            state.cfg.evolution_window_hours
+        );
+        return;
+    }
+    tracing::info!(
+        "evolution loop enabled: window {:02}:00 UTC+8, {}h, report {:02}:00 UTC+8",
+        state.cfg.evolution_start_hour,
+        state.cfg.evolution_window_hours,
+        state.cfg.evolution_report_hour
+    );
+    let prs: Arc<dyn PrSource> = Arc::new(NoPrSource);
+    let closed = Arc::new(AtomicBool::new(false));
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        if let Err(e) = tick(&state, prs.as_ref()).await {
+            tracing::warn!("evolution tick failed: {e:#}");
+        }
+        if let Err(e) = maybe_post_mortem(&state, prs.as_ref(), &closed).await {
+            tracing::warn!("evolution post-mortem failed: {e:#}");
+        }
+    }
+}
+
+/// Window-close hook: after the window has been open today and is now closed,
+/// write the post-mortem memory exactly once per day.
+pub async fn maybe_post_mortem(
+    state: &AppState,
+    prs: &dyn PrSource,
+    closed: &AtomicBool,
+) -> anyhow::Result<()> {
+    let now = chrono::Utc::now();
+    if closed.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let opened_today: bool = sqlx::query_scalar(
+        "SELECT count(*) > 0 FROM pans_tasks WHERE agent_id = $1 AND created_at >= $2",
+    )
+    .bind(AGENT_ID)
+    .bind(window_start_utc(&now, state.cfg.evolution_start_hour))
+    .fetch_one(&state.pool)
+    .await?;
+    if !opened_today || window_open(&now, state.cfg.evolution_start_hour, state.cfg.evolution_window_hours)
+    {
+        return Ok(());
+    }
+    closed.store(true, Ordering::SeqCst);
+    let date = now.with_timezone(&TZ).date_naive().to_string();
+    let stats = fetch_task_stats(state).await.unwrap_or_default();
+    let open_prs = prs.open_prs().await.unwrap_or_default();
+    write_post_mortem(state, &date, &stats, &open_prs, "").await?;
+    Ok(())
+}
+
+/// UTC instant when today's window opened (start_hour UTC+8), for "since" queries.
+fn window_start_utc(now: &DateTime<chrono::Utc>, start_hour: u32) -> DateTime<chrono::Utc> {
+    let local = now.with_timezone(&TZ);
+    let day = local.date_naive();
+    TZ.with_ymd_and_hms(day.year(), day.month(), day.day(), start_hour.min(23), 0, 0)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+}
+
+/// Evolution worker agent id (pans_agent_profiles.id; auto-created on first use).
+pub const AGENT_ID: &str = "evolution";
+
+/// Pure prompt renderer: task stats + memory digest + open PRs → prompt string.
+pub fn render_prompt(
+    date: &str,
+    stats: &TaskStats,
+    digest: &str,
+    open_prs: &[OpenPr],
+    max_files: i64,
+    max_loc: i64,
+) -> String {
+    let mut out = format!(
+        "[每日进化任务 · {date}]\n\
+         你在 pans-agent-os 仓库内工作。目标: 研究并实现一个可审查的小改进（最多 {max_files} 个文件 / {max_loc} 行）。\n"
+    );
+    out.push_str(&format!(
+        "\n[近期任务统计 · 近 7 天]\n成功 {} / 失败 {} / 上下文超限重试 {}\n",
+        stats.completed, stats.failed, stats.recover_retries
+    ));
+    if !digest.trim().is_empty() {
+        out.push_str("\n[记忆摘要]\n");
+        out.push_str(digest.trim());
+        out.push('\n');
+    }
+    out.push_str("\n[开放进化 PR]\n");
+    if open_prs.is_empty() {
+        out.push_str("（无）\n");
+    } else {
+        for p in open_prs {
+            out.push_str(&format!("- #{} {} ({})\n", p.number, p.title, p.url));
+        }
+    }
+    out.push_str(
+        "\n规则: 在分支 evolve/<date>-<topic> 上开发; cargo check --workspace + 测试全绿后才提交; \
+         禁止 push main、禁止合并自己的 PR; 完成后开 PR 等人工审查。\n",
+    );
+    out
+}
+
+/// Recent task stats for the prompt (last 7 days, all agents).
+#[derive(Debug, Clone, Default)]
+pub struct TaskStats {
+    pub completed: i64,
+    pub failed: i64,
+    pub recover_retries: i64,
+}
+
+pub async fn fetch_task_stats(state: &AppState) -> anyhow::Result<TaskStats> {
+    let row: (i64, i64, i64) = sqlx::query_as(
+        "SELECT \
+           COUNT(*) FILTER (WHERE status = 'completed')::int8, \
+           COUNT(*) FILTER (WHERE status IN ('failed','interrupted'))::int8, \
+           COALESCE(SUM(recover_retry_count), 0)::int8 \
+         FROM pans_tasks WHERE created_at > now() - interval '7 days'",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(TaskStats {
+        completed: row.0,
+        failed: row.1,
+        recover_retries: row.2,
+    })
+}
+
+/// Memory digest for the prompt: key_info memories first, then recent conversation
+/// chunks — same query shape as the recovery digest (ingest.rs build_recall_digest).
+pub async fn fetch_memory_digest(state: &AppState) -> anyhow::Result<String> {
+    let key_info: Vec<(String,)> = sqlx::query_as(
+        "SELECT content FROM pans_memories WHERE memory_type = 'key_info' \
+         ORDER BY created_at DESC LIMIT 8",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let mut parts: Vec<String> = key_info.into_iter().map(|(c,)| c).collect();
+    let chunks: Vec<(String,)> = sqlx::query_as(
+        "SELECT content FROM pans_memories WHERE source_task_id IS NOT NULL \
+         ORDER BY created_at DESC LIMIT 6",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    parts.extend(chunks.into_iter().map(|(c,)| c));
+    let mut out = parts.join("\n---\n");
+    if out.chars().count() > 4000 {
+        out = out.chars().take(4000).collect();
+    }
+    Ok(out)
+}
+
+/// Ensure the evolution agent profile exists (created once; operator tunes config later).
+pub async fn ensure_evolution_agent(state: &AppState) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO pans_agent_profiles (id, name, kind, config, enabled) \
+         VALUES ($1,$2,$3,$4,true) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(AGENT_ID)
+    .bind("每日进化")
+    .bind("session")
+    .bind(json!({"agent": "evolution", "auto": true}))
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+/// One scheduler tick: create today's evolution task when the window just opened.
+pub async fn tick(state: &AppState, prs: &dyn PrSource) -> anyhow::Result<Option<Uuid>> {
+    let now = chrono::Utc::now();
+    if !window_open(&now, state.cfg.evolution_start_hour, state.cfg.evolution_window_hours) {
+        return Ok(None);
+    }
+    let date = now.with_timezone(&TZ).date_naive().to_string();
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM pans_tasks WHERE agent_id = $1 AND prompt LIKE $2 LIMIT 1",
+    )
+    .bind(AGENT_ID)
+    .bind(format!("%{date}%"))
+    .fetch_optional(&state.pool)
+    .await?;
+    if existing.is_some() {
+        return Ok(None);
+    }
+    ensure_evolution_agent(state).await?;
+    let stats = fetch_task_stats(state).await?;
+    let digest = fetch_memory_digest(state).await.unwrap_or_default();
+    let open_prs = prs.open_prs().await.unwrap_or_default();
+    let prompt = render_prompt(
+        &date,
+        &stats,
+        &digest,
+        &open_prs,
+        state.cfg.evolution_max_files,
+        state.cfg.evolution_max_loc,
+    );
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO pans_tasks (id, agent_id, prompt, status) VALUES ($1,$2,$3,'queued')",
+    )
+    .bind(id)
+    .bind(AGENT_ID)
+    .bind(&prompt)
+    .execute(&state.pool)
+    .await?;
+    crate::events::append_event(
+        &state.pool,
+        id,
+        "task.created",
+        "evolution",
+        json!({"date": date, "source": "evolution.window"}),
+    )
+    .await?;
+    tracing::info!("evolution: created daily task {id} for {date}");
+    Ok(Some(id))
+}
+
+/// Data needed to render the daily evolution report (fetched from DB, rendered
+/// as pure JSON + markdown so the layout is unit-testable).
+#[derive(Debug, Clone, Default)]
+pub struct ReportData {
+    /// Yesterday's evolution tasks: id, status, branch/PR refs from task events.
+    pub prs: Vec<serde_json::Value>,
+    /// Memory deltas over the last 24h.
+    pub new_memories: i64,
+    pub conversation_chunks: i64,
+    pub mined: i64,
+    pub evolution_memories: i64,
+    /// Failed tasks in the last 24h (gate failures surface as failed tasks).
+    pub failed_tasks: Vec<serde_json::Value>,
+    /// Open evolution PRs (stub source today).
+    pub open_prs: Vec<OpenPr>,
+    /// Today's intended focus (e.g. the next planned topic).
+    pub plan: String,
+}
+
+pub fn render_report_json(date: &str, d: &ReportData) -> serde_json::Value {
+    json!({
+        "date": date,
+        "prs": d.prs,
+        "memory_delta": {
+            "new_memories": d.new_memories,
+            "conversation_chunks": d.conversation_chunks,
+            "mined": d.mined,
+            "evolution": d.evolution_memories,
+        },
+        "failed_gates": d.failed_tasks,
+        "open_prs": d.open_prs,
+        "plan": d.plan,
+    })
+}
+
+pub fn render_report_markdown(date: &str, d: &ReportData) -> String {
+    let mut out = format!("# 进化日报 · {date}\n\n");
+    out.push_str("## 昨日进化 PR\n");
+    if d.prs.is_empty() {
+        out.push_str("- （无）\n");
+    } else {
+        for p in &d.prs {
+            let title = p.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let state = p.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            out.push_str(&format!("- {title} [{state}] {url}\n"));
+        }
+    }
+    out.push_str("\n## 记忆增量（近 24h）\n");
+    out.push_str(&format!(
+        "- 新记忆 {} / 对话块 {} / 挖掘 {} / 进化 {}\n",
+        d.new_memories, d.conversation_chunks, d.mined, d.evolution_memories
+    ));
+    out.push_str("\n## 失败门禁\n");
+    if d.failed_tasks.is_empty() {
+        out.push_str("- （无）\n");
+    } else {
+        for t in &d.failed_tasks {
+            let agent = t.get("agent_id").and_then(|v| v.as_str()).unwrap_or("");
+            let err = t.get("error").and_then(|v| v.as_str()).unwrap_or("");
+            out.push_str(&format!("- {agent}: {err}\n"));
+        }
+    }
+    out.push_str("\n## 开放 PR\n");
+    if d.open_prs.is_empty() {
+        out.push_str("- （无）\n");
+    } else {
+        for p in &d.open_prs {
+            out.push_str(&format!("- #{} {} ({})\n", p.number, p.title, p.url));
+        }
+    }
+    out.push_str("\n## 今日计划\n");
+    out.push_str(&format!("- {}\n", if d.plan.trim().is_empty() { "（待定）" } else { d.plan.trim() }));
+    out
+}
+
+/// Pure post-mortem text assembly: what was tried / what failed / what was learned.
+pub fn render_post_mortem(date: &str, stats: &TaskStats, prs: &[OpenPr], learnings: &str) -> String {
+    let mut out = format!(
+        "[进化回顾 · {date}]\n尝试: 创建进化任务并执行每日窗口（近 7 天任务统计: 成功 {} / 失败 {} / 超限重试 {}）。\n",
+        stats.completed, stats.failed, stats.recover_retries
+    );
+    out.push_str(&format!("开放 PR: {}\n", if prs.is_empty() { "无".to_string() } else {
+        prs.iter()
+            .map(|p| format!("#{} {}", p.number, p.title))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }));
+    out.push_str(&format!(
+        "学到: {}\n",
+        if learnings.trim().is_empty() {
+            "窗口内无新增学习记录（可能未产生可审查 PR）"
+        } else {
+            learnings.trim()
+        }
+    ));
+    out
+}
+
+/// Write the window post-mortem into pans_memories as a `memory_type='evolution'`
+/// chunk (reuses ingest::insert_memory_src → embedding optional).
+pub async fn write_post_mortem(
+    state: &AppState,
+    date: &str,
+    stats: &TaskStats,
+    prs: &[OpenPr],
+    learnings: &str,
+) -> anyhow::Result<Uuid> {
+    let content = render_post_mortem(date, stats, prs, learnings);
+    let metadata = json!({"kind": "post_mortem", "date": date});
+    let (id, _embedded) = crate::ingest::insert_memory_src(
+        state,
+        &content,
+        "evolution",
+        &metadata,
+        None,
+        Some(AGENT_ID),
+        None,
+        0,
+        false,
+    )
+    .await?;
+    tracing::info!("evolution: post-mortem memory {id} written for {date}");
+    Ok(id)
+}
+
+/// Fetch yesterday's evolution PR/task rows, memory deltas, failed gates and the
+/// open-PR list, then render the report (JSON + markdown) for the endpoint.
+pub async fn build_report(
+    state: &AppState,
+    prs: &dyn PrSource,
+) -> anyhow::Result<(serde_json::Value, String)> {
+    let today = chrono::Utc::now().with_timezone(&TZ).date_naive();
+    let date = today.to_string();
+    // "Yesterday" = calendar day before today in UTC+8; 00:00 of that day is both
+    // the PR-task window start and the 24h delta baseline.
+    let yesterday = (today.pred_opt()).unwrap_or(today);
+    let y_start = TZ
+        .with_ymd_and_hms(yesterday.year(), yesterday.month(), yesterday.day(), 0, 0, 0)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    let pr_rows: Vec<(serde_json::Value,)> = sqlx::query_as(
+        "SELECT jsonb_build_object( \
+           'title', COALESCE(e.payload->>'title', t.id::text), \
+           'state', COALESCE(e.payload->>'state','created'), \
+           'url', COALESCE(e.payload->>'url','') \
+         ) FROM pans_tasks t \
+         JOIN LATERAL ( \
+           SELECT payload FROM pans_task_events WHERE task_id = t.id AND kind = 'evolution.pr' \
+           ORDER BY seq DESC LIMIT 1 \
+         ) e ON true \
+         WHERE t.agent_id = $1 AND t.created_at >= $2 AND t.created_at < $3",
+    )
+    .bind(AGENT_ID)
+    .bind(y_start)
+    .bind(TZ
+        .with_ymd_and_hms(today.year(), today.month(), today.day(), 0, 0, 0)
+        .unwrap()
+        .with_timezone(&chrono::Utc))
+    .fetch_all(&state.pool)
+    .await?;
+    let prs_out: Vec<serde_json::Value> = pr_rows.into_iter().map(|(v,)| v).collect();
+
+    let (new_memories, conversation_chunks, mined, evolution_memories): (i64, i64, i64, i64) =
+        sqlx::query_as(
+            "SELECT \
+               COUNT(*)::int8, \
+               COUNT(*) FILTER (WHERE source_task_id IS NOT NULL)::int8, \
+               COUNT(*) FILTER (WHERE mined)::int8, \
+               COUNT(*) FILTER (WHERE memory_type = 'evolution')::int8 \
+             FROM pans_memories WHERE created_at >= $1",
+        )
+        .bind(y_start)
+        .fetch_one(&state.pool)
+        .await?;
+
+    let failed_rows: Vec<(serde_json::Value,)> = sqlx::query_as(
+        "SELECT jsonb_build_object('agent_id', agent_id, 'error', COALESCE(error,''), 'id', id::text) \
+         FROM pans_tasks \
+         WHERE status IN ('failed','interrupted') AND finished_at >= $1 \
+         ORDER BY finished_at DESC LIMIT 10",
+    )
+    .bind(y_start)
+    .fetch_all(&state.pool)
+    .await?;
+    let failed_tasks: Vec<serde_json::Value> = failed_rows.into_iter().map(|(v,)| v).collect();
+
+    let open_prs = prs.open_prs().await.unwrap_or_default();
+    let data = ReportData {
+        prs: prs_out,
+        new_memories,
+        conversation_chunks,
+        mined,
+        evolution_memories,
+        failed_tasks,
+        open_prs,
+        plan: String::new(),
+    };
+    Ok((render_report_json(&date, &data), render_report_markdown(&date, &data)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn utc(y: i32, m: u32, d: u32, h: u32, mi: u32) -> DateTime<chrono::Utc> {
+        chrono::Utc
+            .with_ymd_and_hms(y, m, d, h, mi, 0)
+            .unwrap()
+    }
+
+    #[test]
+    fn window_open_inside_default_window() {
+        // Default window per owner decision: 00:00-08:00 UTC+8 (start=0, len=8).
+        // 00:00 UTC+8 == 16:00 UTC (Dec 29) → open.
+        assert!(window_open(&utc(2026, 12, 29, 16, 0), 0, 8));
+        // 07:59 UTC+8 == 23:59 UTC (Dec 29) → still open.
+        assert!(window_open(&utc(2026, 12, 29, 23, 59), 0, 8));
+        // 08:00 UTC+8 == 00:00 UTC (Dec 30) → closed.
+        assert!(!window_open(&utc(2026, 12, 30, 0, 0), 0, 8));
+        // 23:59 UTC+8 == 15:59 UTC → closed.
+        assert!(!window_open(&utc(2026, 12, 30, 15, 59), 0, 8));
+    }
+
+    #[test]
+    fn window_open_noon_window_still_works() {
+        // Legacy noon window (start=12, len=8) regression: 12:00-20:00 UTC+8.
+        // 12:00 UTC+8 == 04:00 UTC → open.
+        assert!(window_open(&utc(2026, 12, 30, 4, 0), 12, 8));
+        // 19:59 UTC+8 → still open; 20:00 UTC+8 → closed.
+        assert!(window_open(&utc(2026, 12, 30, 11, 59), 12, 8));
+        assert!(!window_open(&utc(2026, 12, 30, 12, 0), 12, 8));
+        // 08:00 UTC+8 == 00:00 UTC → closed.
+        assert!(!window_open(&utc(2026, 12, 30, 0, 0), 12, 8));
+        assert!(!window_open(&utc(2026, 12, 30, 3, 59), 12, 8));
+    }
+
+    #[test]
+    fn render_prompt_contains_all_sections() {
+        let stats = TaskStats {
+            completed: 5,
+            failed: 2,
+            recover_retries: 1,
+        };
+        let prs = vec![OpenPr {
+            number: 7,
+            title: "retry backoff tuning".into(),
+            url: "https://github.com/dashiming/pans-agent-os/pull/7".into(),
+            state: "open".into(),
+        }];
+        let p = render_prompt("2026-12-30", &stats, "关键信息A\n---\n对话块B", &prs, 8, 400);
+        assert!(p.contains("[每日进化任务 · 2026-12-30]"));
+        assert!(p.contains("成功 5 / 失败 2 / 上下文超限重试 1"));
+        assert!(p.contains("关键信息A"));
+        assert!(p.contains("对话块B"));
+        assert!(p.contains("#7 retry backoff tuning"));
+        assert!(p.contains("最多 8 个文件 / 400 行"));
+        assert!(p.contains("禁止 push main"));
+    }
+
+    #[test]
+    fn render_prompt_empty_sections() {
+        let stats = TaskStats::default();
+        let p = render_prompt("2026-12-30", &stats, "  ", &[], 8, 400);
+        assert!(p.contains("成功 0 / 失败 0 / 上下文超限重试 0"));
+        assert!(p.contains("（无）"));
+        assert!(!p.contains("[记忆摘要]"));
+    }
+
+    #[test]
+    fn report_markdown_renders_all_sections() {
+        let d = ReportData {
+            prs: vec![json!({"title": "retry tuning", "state": "merged", "url": "https://x/1"})],
+            new_memories: 12,
+            conversation_chunks: 9,
+            mined: 3,
+            evolution_memories: 1,
+            failed_tasks: vec![json!({"agent_id": "evolution", "error": "gate: tests red"})],
+            open_prs: vec![OpenPr {
+                number: 4,
+                title: "overflow recovery".into(),
+                url: "https://x/4".into(),
+                state: "open".into(),
+            }],
+            plan: "runtime retry backoff".into(),
+        };
+        let md = render_report_markdown("2026-12-30", &d);
+        assert!(md.contains("# 进化日报 · 2026-12-30"));
+        assert!(md.contains("## 昨日进化 PR"));
+        assert!(md.contains("retry tuning [merged] https://x/1"));
+        assert!(md.contains("新记忆 12 / 对话块 9 / 挖掘 3 / 进化 1"));
+        assert!(md.contains("evolution: gate: tests red"));
+        assert!(md.contains("#4 overflow recovery"));
+        assert!(md.contains("runtime retry backoff"));
+
+        let j = render_report_json("2026-12-30", &d);
+        assert_eq!(j["date"], json!("2026-12-30"));
+        assert_eq!(j["memory_delta"]["new_memories"], json!(12));
+        assert_eq!(j["prs"][0]["title"], json!("retry tuning"));
+        assert_eq!(j["failed_gates"][0]["agent_id"], json!("evolution"));
+        assert_eq!(j["plan"], json!("runtime retry backoff"));
+    }
+
+    #[test]
+    fn report_renders_empty_state() {
+        let d = ReportData::default();
+        let md = render_report_markdown("2026-12-30", &d);
+        assert!(md.contains("（无）"));
+        assert!(md.contains("（待定）"));
+        let j = render_report_json("2026-12-30", &d);
+        assert_eq!(j["prs"], json!([]));
+        assert_eq!(j["memory_delta"]["mined"], json!(0));
+    }
+
+    #[test]
+    fn post_mortem_renders_sections() {
+        let stats = TaskStats {
+            completed: 3,
+            failed: 1,
+            recover_retries: 0,
+        };
+        let prs = vec![OpenPr {
+            number: 9,
+            title: "digest dedup".into(),
+            url: "u".into(),
+            state: "open".into(),
+        }];
+        let m = render_post_mortem("2026-12-30", &stats, &prs, "学会拆分大改动");
+        assert!(m.contains("[进化回顾 · 2026-12-30]"));
+        assert!(m.contains("成功 3 / 失败 1 / 超限重试 0"));
+        assert!(m.contains("#9 digest dedup"));
+        assert!(m.contains("学会拆分大改动"));
+
+        let empty = render_post_mortem("2026-12-30", &TaskStats::default(), &[], "");
+        assert!(empty.contains("开放 PR: 无"));
+        assert!(empty.contains("窗口内无新增学习记录"));
+    }
+
+    #[tokio::test]
+    async fn pr_source_stub_returns_open_prs() {
+        let src = StaticPrSource(vec![OpenPr {
+            number: 1,
+            title: "t".into(),
+            url: "u".into(),
+            state: "open".into(),
+        }]);
+        let prs = src.open_prs().await.unwrap();
+        assert_eq!(prs.len(), 1);
+        assert_eq!(prs[0].number, 1);
+        let none = NoPrSource.open_prs().await.unwrap();
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn window_uses_fixed_offset_not_local_tz() {
+        // Same instant, but interpreted at different UTC hours: 04:30 UTC = 12:30 UTC+8 (open),
+        // while 02:30 UTC = 10:30 UTC+8 (closed). Pure function of the instant + config only.
+        assert!(window_open(&utc(2026, 12, 30, 4, 30), 12, 8));
+        assert!(!window_open(&utc(2026, 12, 30, 2, 30), 12, 8));
+    }
+
+    #[test]
+    fn window_wraps_past_midnight() {
+        // start=22, window=4 → 22:00-02:00 UTC+8.
+        // 23:00 UTC+8 = 15:00 UTC → open.
+        assert!(window_open(&utc(2026, 12, 30, 15, 0), 22, 4));
+        // 01:00 UTC+8 (Dec 31) = 17:00 UTC Dec 30 → open.
+        assert!(window_open(&utc(2026, 12, 30, 17, 0), 22, 4));
+        // 03:00 UTC+8 = 19:00 UTC → closed.
+        assert!(!window_open(&utc(2026, 12, 30, 19, 0), 22, 4));
+        // 21:00 UTC+8 = 13:00 UTC → closed.
+        assert!(!window_open(&utc(2026, 12, 30, 13, 0), 22, 4));
+    }
+
+}

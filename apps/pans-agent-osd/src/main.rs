@@ -2,6 +2,8 @@ mod agent;
 mod api;
 mod config;
 mod events;
+mod evolution;
+mod gitguard;
 mod hosts;
 mod herdr;
 mod http;
@@ -237,6 +239,8 @@ async fn main() -> anyhow::Result<()> {
             // Memories v2: auto-ingest conversations + mine insights.
             tokio::spawn(ingest::run_ingest(st.clone()));
             tokio::spawn(mine::run_mine(st.clone()));
+            // Self-evolution daily window loop (EVOLUTION_ENABLED gate, default off).
+            tokio::spawn(evolution::run(st.clone()));
             // Periodic Herdr runtime status refresh (agents changed outside the kernel).
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -326,6 +330,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/plugins/{id}/check", post(api::check_plugin))
         .route("/plugins/{id}/update", post(api::update_plugin))
         .route("/hosts/memory", get(api::host_memory))
+        .route("/evolution/report", get(api::evolution_report))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             api::api_auth,
