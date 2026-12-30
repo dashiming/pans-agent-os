@@ -330,6 +330,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/plugins/{id}/check", post(api::check_plugin))
         .route("/plugins/{id}/update", post(api::update_plugin))
         .route("/hosts/memory", get(api::host_memory))
+        .route("/evolution/report", get(api::evolution_report))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             api::api_auth,

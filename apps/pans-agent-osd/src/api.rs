@@ -1622,6 +1622,28 @@ pub async fn memories_recall(
     Ok(Json(json!({"digest": digest, "memories": memories})))
 }
 
+/// GET /pans/api/evolution/report?format=markdown — daily evolution report (JSON default).
+pub async fn evolution_report(
+    State(state): State<AppState>,
+    Query(q): Query<Value>,
+) -> ApiResult<Response> {
+    let format = q
+        .get("format")
+        .and_then(|v| v.as_str())
+        .unwrap_or("json")
+        .to_string();
+    let prs = crate::evolution::NoPrSource;
+    let (json, markdown) = crate::evolution::build_report(&state, &prs).await?;
+    if format == "markdown" {
+        return Ok((
+            [(axum::http::header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+            markdown,
+        )
+            .into_response());
+    }
+    Ok(Json(json).into_response())
+}
+
 /// Bearer-token gate for the rmcp streamable-HTTP MCP endpoint.
 pub async fn mcp_auth(
     State(state): State<AppState>,

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, FixedOffset, Timelike};
+use chrono::{DateTime, Datelike, FixedOffset, TimeZone, Timelike};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -243,6 +243,158 @@ pub async fn tick(state: &AppState, prs: &dyn PrSource) -> anyhow::Result<Option
     Ok(Some(id))
 }
 
+/// Data needed to render the daily evolution report (fetched from DB, rendered
+/// as pure JSON + markdown so the layout is unit-testable).
+#[derive(Debug, Clone, Default)]
+pub struct ReportData {
+    /// Yesterday's evolution tasks: id, status, branch/PR refs from task events.
+    pub prs: Vec<serde_json::Value>,
+    /// Memory deltas over the last 24h.
+    pub new_memories: i64,
+    pub conversation_chunks: i64,
+    pub mined: i64,
+    pub evolution_memories: i64,
+    /// Failed tasks in the last 24h (gate failures surface as failed tasks).
+    pub failed_tasks: Vec<serde_json::Value>,
+    /// Open evolution PRs (stub source today).
+    pub open_prs: Vec<OpenPr>,
+    /// Today's intended focus (e.g. the next planned topic).
+    pub plan: String,
+}
+
+pub fn render_report_json(date: &str, d: &ReportData) -> serde_json::Value {
+    json!({
+        "date": date,
+        "prs": d.prs,
+        "memory_delta": {
+            "new_memories": d.new_memories,
+            "conversation_chunks": d.conversation_chunks,
+            "mined": d.mined,
+            "evolution": d.evolution_memories,
+        },
+        "failed_gates": d.failed_tasks,
+        "open_prs": d.open_prs,
+        "plan": d.plan,
+    })
+}
+
+pub fn render_report_markdown(date: &str, d: &ReportData) -> String {
+    let mut out = format!("# 进化日报 · {date}\n\n");
+    out.push_str("## 昨日进化 PR\n");
+    if d.prs.is_empty() {
+        out.push_str("- （无）\n");
+    } else {
+        for p in &d.prs {
+            let title = p.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let state = p.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            out.push_str(&format!("- {title} [{state}] {url}\n"));
+        }
+    }
+    out.push_str("\n## 记忆增量（近 24h）\n");
+    out.push_str(&format!(
+        "- 新记忆 {} / 对话块 {} / 挖掘 {} / 进化 {}\n",
+        d.new_memories, d.conversation_chunks, d.mined, d.evolution_memories
+    ));
+    out.push_str("\n## 失败门禁\n");
+    if d.failed_tasks.is_empty() {
+        out.push_str("- （无）\n");
+    } else {
+        for t in &d.failed_tasks {
+            let agent = t.get("agent_id").and_then(|v| v.as_str()).unwrap_or("");
+            let err = t.get("error").and_then(|v| v.as_str()).unwrap_or("");
+            out.push_str(&format!("- {agent}: {err}\n"));
+        }
+    }
+    out.push_str("\n## 开放 PR\n");
+    if d.open_prs.is_empty() {
+        out.push_str("- （无）\n");
+    } else {
+        for p in &d.open_prs {
+            out.push_str(&format!("- #{} {} ({})\n", p.number, p.title, p.url));
+        }
+    }
+    out.push_str("\n## 今日计划\n");
+    out.push_str(&format!("- {}\n", if d.plan.trim().is_empty() { "（待定）" } else { d.plan.trim() }));
+    out
+}
+
+/// Fetch yesterday's evolution PR/task rows, memory deltas, failed gates and the
+/// open-PR list, then render the report (JSON + markdown) for the endpoint.
+pub async fn build_report(
+    state: &AppState,
+    prs: &dyn PrSource,
+) -> anyhow::Result<(serde_json::Value, String)> {
+    let today = chrono::Utc::now().with_timezone(&TZ).date_naive();
+    let date = today.to_string();
+    // "Yesterday" = calendar day before today in UTC+8; 00:00 of that day is both
+    // the PR-task window start and the 24h delta baseline.
+    let yesterday = (today.pred_opt()).unwrap_or(today);
+    let y_start = TZ
+        .with_ymd_and_hms(yesterday.year(), yesterday.month(), yesterday.day(), 0, 0, 0)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    let pr_rows: Vec<(serde_json::Value,)> = sqlx::query_as(
+        "SELECT jsonb_build_object( \
+           'title', COALESCE(e.payload->>'title', t.id::text), \
+           'state', COALESCE(e.payload->>'state','created'), \
+           'url', COALESCE(e.payload->>'url','') \
+         ) FROM pans_tasks t \
+         JOIN LATERAL ( \
+           SELECT payload FROM pans_task_events WHERE task_id = t.id AND kind = 'evolution.pr' \
+           ORDER BY seq DESC LIMIT 1 \
+         ) e ON true \
+         WHERE t.agent_id = $1 AND t.created_at >= $2 AND t.created_at < $3",
+    )
+    .bind(AGENT_ID)
+    .bind(y_start)
+    .bind(TZ
+        .with_ymd_and_hms(today.year(), today.month(), today.day(), 0, 0, 0)
+        .unwrap()
+        .with_timezone(&chrono::Utc))
+    .fetch_all(&state.pool)
+    .await?;
+    let prs_out: Vec<serde_json::Value> = pr_rows.into_iter().map(|(v,)| v).collect();
+
+    let (new_memories, conversation_chunks, mined, evolution_memories): (i64, i64, i64, i64) =
+        sqlx::query_as(
+            "SELECT \
+               COUNT(*)::int8, \
+               COUNT(*) FILTER (WHERE source_task_id IS NOT NULL)::int8, \
+               COUNT(*) FILTER (WHERE mined)::int8, \
+               COUNT(*) FILTER (WHERE memory_type = 'evolution')::int8 \
+             FROM pans_memories WHERE created_at >= $1",
+        )
+        .bind(y_start)
+        .fetch_one(&state.pool)
+        .await?;
+
+    let failed_rows: Vec<(serde_json::Value,)> = sqlx::query_as(
+        "SELECT jsonb_build_object('agent_id', agent_id, 'error', COALESCE(error,''), 'id', id::text) \
+         FROM pans_tasks \
+         WHERE status IN ('failed','interrupted') AND finished_at >= $1 \
+         ORDER BY finished_at DESC LIMIT 10",
+    )
+    .bind(y_start)
+    .fetch_all(&state.pool)
+    .await?;
+    let failed_tasks: Vec<serde_json::Value> = failed_rows.into_iter().map(|(v,)| v).collect();
+
+    let open_prs = prs.open_prs().await.unwrap_or_default();
+    let data = ReportData {
+        prs: prs_out,
+        new_memories,
+        conversation_chunks,
+        mined,
+        evolution_memories,
+        failed_tasks,
+        open_prs,
+        plan: String::new(),
+    };
+    Ok((render_report_json(&date, &data), render_report_markdown(&date, &data)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +452,51 @@ mod tests {
         assert!(p.contains("成功 0 / 失败 0 / 上下文超限重试 0"));
         assert!(p.contains("（无）"));
         assert!(!p.contains("[记忆摘要]"));
+    }
+
+    #[test]
+    fn report_markdown_renders_all_sections() {
+        let d = ReportData {
+            prs: vec![json!({"title": "retry tuning", "state": "merged", "url": "https://x/1"})],
+            new_memories: 12,
+            conversation_chunks: 9,
+            mined: 3,
+            evolution_memories: 1,
+            failed_tasks: vec![json!({"agent_id": "evolution", "error": "gate: tests red"})],
+            open_prs: vec![OpenPr {
+                number: 4,
+                title: "overflow recovery".into(),
+                url: "https://x/4".into(),
+                state: "open".into(),
+            }],
+            plan: "runtime retry backoff".into(),
+        };
+        let md = render_report_markdown("2026-12-30", &d);
+        assert!(md.contains("# 进化日报 · 2026-12-30"));
+        assert!(md.contains("## 昨日进化 PR"));
+        assert!(md.contains("retry tuning [merged] https://x/1"));
+        assert!(md.contains("新记忆 12 / 对话块 9 / 挖掘 3 / 进化 1"));
+        assert!(md.contains("evolution: gate: tests red"));
+        assert!(md.contains("#4 overflow recovery"));
+        assert!(md.contains("runtime retry backoff"));
+
+        let j = render_report_json("2026-12-30", &d);
+        assert_eq!(j["date"], json!("2026-12-30"));
+        assert_eq!(j["memory_delta"]["new_memories"], json!(12));
+        assert_eq!(j["prs"][0]["title"], json!("retry tuning"));
+        assert_eq!(j["failed_gates"][0]["agent_id"], json!("evolution"));
+        assert_eq!(j["plan"], json!("runtime retry backoff"));
+    }
+
+    #[test]
+    fn report_renders_empty_state() {
+        let d = ReportData::default();
+        let md = render_report_markdown("2026-12-30", &d);
+        assert!(md.contains("（无）"));
+        assert!(md.contains("（待定）"));
+        let j = render_report_json("2026-12-30", &d);
+        assert_eq!(j["prs"], json!([]));
+        assert_eq!(j["memory_delta"]["mined"], json!(0));
     }
 
     #[tokio::test]
