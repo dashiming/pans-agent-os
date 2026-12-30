@@ -42,3 +42,6 @@ aes = "0.8.4"
 cipher = "0.4"
 pgvector = { version = "0.4", features = ["sqlx"] }
 sysinfo = "0.38"  # local host memory sampling (0.39+ requires rustc 1.95; Mac toolchain is 1.94.1)
+
+[dev-dependencies]
+wiremock = "0.6"

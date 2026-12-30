@@ -9,10 +9,12 @@ use chrono::{DateTime, Datelike, FixedOffset, TimeZone, Timelike};
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::gitguard::{GitRunner, RealGit};
 use crate::state::AppState;
 
-/// Source of open evolution PRs (GitHub API). Stubbed for now — task 3/4 wire
-/// the real client; tests inject `StaticPrSource`.
+/// Source of open evolution PRs (GitHub API). Tests inject `StaticPrSource`;
+/// production uses `GitHubEvolution::pr_source` (or `empty_pr_source` when the
+/// GitHub config is absent).
 #[async_trait::async_trait]
 pub trait PrSource: Send + Sync {
     async fn open_prs(&self) -> anyhow::Result<Vec<OpenPr>>;
@@ -35,12 +37,245 @@ impl PrSource for StaticPrSource {
     }
 }
 
-pub struct NoPrSource;
+pub struct EmptyPrSource;
 
 #[async_trait::async_trait]
-impl PrSource for NoPrSource {
+impl PrSource for EmptyPrSource {
     async fn open_prs(&self) -> anyhow::Result<Vec<OpenPr>> {
         Ok(Vec::new())
+    }
+}
+
+/// PR creation via the GitHub REST API. The evolution loop never merges —
+/// it only opens PRs for the operator to review.
+#[async_trait::async_trait]
+pub trait GitPrSource: Send + Sync {
+    async fn create_pr(&self, branch: &str, title: &str, body: &str) -> anyhow::Result<OpenPr>;
+}
+
+/// GitHub API client for evolution PRs. Token comes from the environment
+/// (GITHUB_TOKEN, never hardcoded, never ~/.git-credentials); base URL and
+/// repo are operator-configurable (EVOLUTION_GITHUB_URL / EVOLUTION_GITHUB_REPO).
+/// Tests point the base URL at a wiremock server; production never does.
+pub struct GitHubEvolution {
+    http: reqwest::Client,
+    token: String,
+    api: String,
+    repo: String,
+    git: Arc<dyn GitRunner>,
+}
+
+impl GitHubEvolution {
+    pub fn new(
+        http: reqwest::Client,
+        token: String,
+        api: String,
+        repo: String,
+        git: Option<Arc<dyn GitRunner>>,
+    ) -> Self {
+        Self {
+            http,
+            token,
+            api: api.trim_end_matches('/').to_string(),
+            repo,
+            git: git.unwrap_or_else(|| Arc::new(RealGit)),
+        }
+    }
+
+    pub fn from_env() -> Option<Self> {
+        let token = std::env::var("GITHUB_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())?;
+        let api = std::env::var("EVOLUTION_GITHUB_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "https://api.github.com".to_string());
+        let repo = std::env::var("EVOLUTION_GITHUB_REPO")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())?;
+        Some(Self::new(
+            reqwest::Client::new(),
+            token,
+            api,
+            repo,
+            None,
+        ))
+    }
+
+    pub fn has_token(&self) -> bool {
+        !self.token.is_empty()
+    }
+
+    pub fn git(&self) -> Arc<dyn GitRunner> {
+        self.git.clone()
+    }
+
+    pub fn pr_source(self: &Arc<Self>) -> Arc<dyn PrSource> {
+        self.clone()
+    }
+
+    pub fn git_pr_source(self: &Arc<Self>) -> Arc<dyn GitPrSource> {
+        self.clone()
+    }
+
+    async fn get_json(&self, path: &str) -> anyhow::Result<serde_json::Value> {
+        let resp = self
+            .http
+            .get(format!("{}{path}", self.api))
+            .header("User-Agent", "pans-agent-osd")
+            .header("Accept", "application/vnd.github+json")
+            .bearer_auth(&self.token)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            anyhow::bail!("GitHub API {path} failed: HTTP {}", status.as_u16());
+        }
+        Ok(resp.json().await?)
+    }
+
+    async fn post_json(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        let resp = self
+            .http
+            .post(format!("{}{path}", self.api))
+            .header("User-Agent", "pans-agent-osd")
+            .header("Accept", "application/vnd.github+json")
+            .bearer_auth(&self.token)
+            .json(body)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            anyhow::bail!("GitHub API POST {path} failed: HTTP {}", status.as_u16());
+        }
+        Ok(resp.json().await?)
+    }
+}
+
+#[async_trait::async_trait]
+impl PrSource for GitHubEvolution {
+    async fn open_prs(&self) -> anyhow::Result<Vec<OpenPr>> {
+        if self.token.is_empty() {
+            return Ok(Vec::new());
+        }
+        let v = self.get_json(&format!("/repos/{}/pulls?state=open", self.repo)).await?;
+        let mut out = Vec::new();
+        if let Some(arr) = v.as_array() {
+            for p in arr {
+                out.push(OpenPr {
+                    number: p.get("number").and_then(|n| n.as_u64()).unwrap_or(0),
+                    title: p
+                        .get("title")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    url: p
+                        .get("html_url")
+                        .and_then(|u| u.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    state: "open".to_string(),
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[async_trait::async_trait]
+impl GitPrSource for GitHubEvolution {
+    async fn create_pr(&self, branch: &str, title: &str, body: &str) -> anyhow::Result<OpenPr> {
+        if self.token.is_empty() {
+            anyhow::bail!("GITHUB_TOKEN is not set; cannot open evolution PR");
+        }
+        // Guard again at the boundary: even the PR path must never target main.
+        if crate::gitguard::is_protected_ref(branch) {
+            anyhow::bail!("git guard: refusing to open PR from protected branch '{branch}'");
+        }
+        let v = self
+            .post_json(
+                &format!("/repos/{}/pulls", self.repo),
+                &json!({
+                    "title": title,
+                    "head": branch,
+                    "base": "main",
+                    "body": body,
+                    "draft": true,
+                }),
+            )
+            .await?;
+        Ok(OpenPr {
+            number: v.get("number").and_then(|n| n.as_u64()).unwrap_or(0),
+            title: title.to_string(),
+            url: v
+                .get("html_url")
+                .and_then(|u| u.as_str())
+                .unwrap_or("")
+                .to_string(),
+            state: "open".to_string(),
+        })
+    }
+}
+
+/// PR source used when the evolution GitHub client is not configured.
+pub fn empty_pr_source() -> Arc<dyn PrSource> {
+    Arc::new(EmptyPrSource)
+}
+
+/// Everything the evolution loop needs beyond AppState: PR listing, PR
+/// creation and the git transport. Built once in main; tests build it with
+/// wiremock-backed clients and mock git.
+pub struct EvolutionState {
+    pub prs: Arc<dyn PrSource>,
+    pub pr_creator: Arc<dyn GitPrSource>,
+    pub git: Arc<dyn GitRunner>,
+}
+
+impl EvolutionState {
+    pub fn from_env() -> Self {
+        match GitHubEvolution::from_env() {
+            Some(gh) => {
+                let gh = Arc::new(gh);
+                tracing::info!(
+                    "evolution GitHub client enabled (repo {}, token from env)",
+                    gh.repo
+                );
+                Self {
+                    prs: gh.pr_source(),
+                    pr_creator: gh.git_pr_source(),
+                    git: gh.git(),
+                }
+            }
+            None => {
+                tracing::info!(
+                    "evolution GitHub client disabled (GITHUB_TOKEN / EVOLUTION_GITHUB_REPO not set)"
+                );
+                Self {
+                    prs: empty_pr_source(),
+                    // No token: the creator errors loudly if ever invoked,
+                    // so a missing config can never silently open PRs.
+                    pr_creator: Arc::new(NoTokenPrCreator),
+                    git: Arc::new(RealGit),
+                }
+            }
+        }
+    }
+}
+
+/// PR creator used when GITHUB_TOKEN is unset — refuses instead of no-op.
+struct NoTokenPrCreator;
+
+#[async_trait::async_trait]
+impl GitPrSource for NoTokenPrCreator {
+    async fn create_pr(&self, _branch: &str, _title: &str, _body: &str) -> anyhow::Result<OpenPr> {
+        anyhow::bail!("GITHUB_TOKEN is not set; cannot open evolution PR")
     }
 }
 
@@ -79,16 +314,16 @@ pub async fn run(state: AppState) {
         state.cfg.evolution_window_hours,
         state.cfg.evolution_report_hour
     );
-    let prs: Arc<dyn PrSource> = Arc::new(NoPrSource);
+    let evo = EvolutionState::from_env();
     let closed = Arc::new(AtomicBool::new(false));
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        if let Err(e) = tick(&state, prs.as_ref()).await {
+        if let Err(e) = tick(&state, evo.prs.as_ref()).await {
             tracing::warn!("evolution tick failed: {e:#}");
         }
-        if let Err(e) = maybe_post_mortem(&state, prs.as_ref(), &closed).await {
+        if let Err(e) = maybe_post_mortem(&state, evo.prs.as_ref(), &closed).await {
             tracing::warn!("evolution post-mortem failed: {e:#}");
         }
     }
@@ -628,18 +863,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pr_source_stub_returns_open_prs() {
-        let src = StaticPrSource(vec![OpenPr {
-            number: 1,
-            title: "t".into(),
-            url: "u".into(),
-            state: "open".into(),
-        }]);
-        let prs = src.open_prs().await.unwrap();
-        assert_eq!(prs.len(), 1);
+    async fn github_evolution_lists_open_prs() {
+        let mut server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/repos/o/r/pulls"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!([
+                {"number": 1, "title": "t", "html_url": "https://x/1"},
+                {"number": 2, "title": "u", "html_url": "https://x/2"},
+            ])))
+            .mount(&server).await;
+        let http = reqwest::Client::new();
+        let gh = Arc::new(GitHubEvolution::new(http, "tok".into(), server.uri(), "o/r".into(), None));
+        let prs = gh.pr_source().open_prs().await.unwrap();
+        assert_eq!(prs.len(), 2);
         assert_eq!(prs[0].number, 1);
-        let none = NoPrSource.open_prs().await.unwrap();
-        assert!(none.is_empty());
+        assert_eq!(prs[0].title, "t");
+        assert_eq!(prs[0].url, "https://x/1");
+        assert_eq!(prs[0].state, "open");
+    }
+
+    #[tokio::test]
+    async fn github_evolution_creates_pr_with_bearer_token() {
+        let mut server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/repos/o/r/pulls"))
+            .and(wiremock::matchers::header("authorization", "Bearer ghp_test"))
+            .respond_with(wiremock::ResponseTemplate::new(201).set_body_json(json!({
+                "number": 42,
+                "html_url": "https://github.com/o/r/pull/42",
+            })))
+            .mount(&server).await;
+        let http = reqwest::Client::new();
+        let gh = Arc::new(GitHubEvolution::new(http, "ghp_test".into(), server.uri(), "o/r".into(), None));
+        let pr = gh
+            .git_pr_source()
+            .create_pr("evolve/2026-12-30-x", "title", "body")
+            .await
+            .unwrap();
+        assert_eq!(pr.number, 42);
+        assert_eq!(pr.url, "https://github.com/o/r/pull/42");
+        let sent = server.received_requests().await.unwrap();
+        assert_eq!(sent.len(), 1);
+        let body: serde_json::Value = sent[0].body_json().unwrap();
+        assert_eq!(body["head"], json!("evolve/2026-12-30-x"));
+        assert_eq!(body["base"], json!("main"));
+        assert_eq!(body["title"], json!("title"));
+        assert_eq!(body["draft"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn github_evolution_without_token_refuses_and_errors() {
+        let http = reqwest::Client::new();
+        let gh = Arc::new(GitHubEvolution::new(http, String::new(), String::new(), String::new(), None));
+        assert!(!gh.has_token());
+        // Listing falls back to empty rather than failing the prompt assembly.
+        assert!(gh.pr_source().open_prs().await.unwrap().is_empty());
+        // Creating without a token must fail loudly, never hit the network.
+        let err = gh
+            .git_pr_source()
+            .create_pr("evolve/x", "t", "b")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("GITHUB_TOKEN"));
     }
 
     #[test]
