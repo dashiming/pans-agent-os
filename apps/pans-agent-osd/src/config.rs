@@ -36,6 +36,14 @@ pub struct Config {
     /// column (2x smaller index, ~lossless). Off by default; flip on when
     /// memory volume grows past ~50k rows.
     pub memory_quantized: bool,
+    /// Daily self-evolution loop (docs/SELF_EVOLUTION.md). Off by default;
+    /// flip on with EVOLUTION_ENABLED=1.
+    pub evolution_enabled: bool,
+    pub evolution_start_hour: u32,
+    pub evolution_window_hours: u32,
+    pub evolution_report_hour: u32,
+    pub evolution_max_files: i64,
+    pub evolution_max_loc: i64,
 }
 
 impl Config {
@@ -110,6 +118,30 @@ impl Config {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(default_hostname),
+            evolution_enabled: matches!(
+                env::var("EVOLUTION_ENABLED").ok().as_deref(),
+                Some("1") | Some("on") | Some("true") | Some("yes")
+            ),
+            evolution_start_hour: env::var("EVOLUTION_START_HOUR")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(12),
+            evolution_window_hours: env::var("EVOLUTION_WINDOW_HOURS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8),
+            evolution_report_hour: env::var("EVOLUTION_REPORT_HOUR")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8),
+            evolution_max_files: env::var("EVOLUTION_MAX_FILES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8),
+            evolution_max_loc: env::var("EVOLUTION_MAX_LOC")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(400),
         }
     }
 }

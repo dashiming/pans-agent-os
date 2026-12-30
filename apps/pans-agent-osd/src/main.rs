@@ -2,6 +2,7 @@ mod agent;
 mod api;
 mod config;
 mod events;
+mod evolution;
 mod hosts;
 mod herdr;
 mod http;
@@ -237,6 +238,8 @@ async fn main() -> anyhow::Result<()> {
             // Memories v2: auto-ingest conversations + mine insights.
             tokio::spawn(ingest::run_ingest(st.clone()));
             tokio::spawn(mine::run_mine(st.clone()));
+            // Self-evolution daily window loop (EVOLUTION_ENABLED gate, default off).
+            tokio::spawn(evolution::run(st.clone()));
             // Periodic Herdr runtime status refresh (agents changed outside the kernel).
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
