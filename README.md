@@ -169,6 +169,10 @@ PANS_MCP_TOKEN=pans-dev-mcp-token \
 | `PANS_NODE_NAME` | hostname | machine label shown on agents (`Mac M5`, `DGX Spark`) |
 | `HOST_MONITORS` | — | Dashboard SSH memory targets: `Name=user@host,Name2=user@host2` (e.g. `DGX Spark=dashi@100.82.102.7`) |
 | `MODEL_MACHINE_LABELS` | — | optional `ip=label,...` overrides for model endpoint machine auto-detection |
+| `EVOLUTION_ENABLED` | **off** | daily self-evolution loop kill switch (`1/on/true/yes`); see [docs/self-evolution.md](docs/self-evolution.md) |
+| `EVOLUTION_START_HOUR` / `EVOLUTION_WINDOW_HOURS` | `12` / `8` | evolution window (fixed UTC+8) |
+| `EVOLUTION_REPORT_HOUR` | `8` | daily report hour (UTC+8) |
+| `EVOLUTION_MAX_FILES` / `EVOLUTION_MAX_LOC` | `8` / `400` | per-PR scope bounds (guardrail) |
 
 ## API quick reference
 
@@ -204,6 +208,7 @@ GET  /pans/api/still                Still Agent core status (core/latest version
 POST /pans/api/still/check          check upstream latest release manifest
 POST /pans/api/still/update         download + sha256 verify + atomically replace core binary
 GET  /pans/api/hosts/memory         per-host memory usage + 15-min history (Dashboard charts)
+GET  /pans/api/evolution/report     daily evolution report (JSON; `?format=markdown` for markdown)
 POST /pans/mcp                    MCP JSON-RPC (initialize, tools/list, tools/call) — Bearer PANS_MCP_TOKEN
 ```
 
