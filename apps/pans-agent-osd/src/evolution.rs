@@ -233,14 +233,15 @@ pub fn empty_pr_source() -> Arc<dyn PrSource> {
 /// creation and the git transport. Built once in main; tests build it with
 /// wiremock-backed clients and mock git.
 pub struct EvolutionState {
+    pub st: AppState,
     pub prs: Arc<dyn PrSource>,
     pub pr_creator: Arc<dyn GitPrSource>,
     pub git: Arc<dyn GitRunner>,
 }
 
 impl EvolutionState {
-    pub fn from_env() -> Self {
-        match GitHubEvolution::from_env() {
+    pub fn new(st: AppState, gh: Option<GitHubEvolution>, git: Option<Arc<dyn GitRunner>>) -> Self {
+        match gh {
             Some(gh) => {
                 let gh = Arc::new(gh);
                 tracing::info!(
@@ -248,6 +249,7 @@ impl EvolutionState {
                     gh.repo
                 );
                 Self {
+                    st,
                     prs: gh.pr_source(),
                     pr_creator: gh.git_pr_source(),
                     git: gh.git(),
@@ -258,11 +260,135 @@ impl EvolutionState {
                     "evolution GitHub client disabled (GITHUB_TOKEN / EVOLUTION_GITHUB_REPO not set)"
                 );
                 Self {
+                    st,
                     prs: empty_pr_source(),
                     // No token: the creator errors loudly if ever invoked,
                     // so a missing config can never silently open PRs.
                     pr_creator: Arc::new(NoTokenPrCreator),
-                    git: Arc::new(RealGit),
+                    git: git.unwrap_or_else(|| Arc::new(RealGit)),
+                }
+            }
+        }
+    }
+
+    pub fn from_env(st: AppState) -> Self {
+        Self::new(st, GitHubEvolution::from_env(), None)
+    }
+}
+
+/// Outcome of shipping an evolution task, split by step so the event log
+/// and tests can tell push failures from PR-creation failures.
+#[derive(Debug, PartialEq)]
+pub enum ShipOutcome {
+    Pushed { branch: String },
+    Created { number: u64, url: String },
+    Failed { step: String, error: String },
+}
+
+/// Pure PR-URL extraction: the first github.com pull-request link in the
+/// worker's task result, with trailing sentence punctuation trimmed.
+pub fn extract_pr_url(text: &str) -> Option<String> {
+    for (i, _) in text.match_indices("https://github.com/") {
+        let mut end = i + "https://github.com/".len();
+        let bytes = text.as_bytes();
+        while end < bytes.len() && !bytes[end].is_ascii_whitespace() {
+            end += 1;
+        }
+        let mut url = &text[i..end];
+        while url.ends_with('.') || url.ends_with(',') || url.ends_with(';') || url.ends_with(')')
+        {
+            url = &url[..url.len() - 1];
+        }
+        if url.contains("/pull/") {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+/// Record the ship outcome as an `evolution.pr` event so the daily report's
+/// PR section has data (build_report reads kind='evolution.pr'). `event_state`
+/// is the lifecycle state stored in the payload: pushed / created / failed.
+pub async fn record_pr_event(
+    st: &AppState,
+    task_id: Uuid,
+    event_state: &str,
+    payload: &serde_json::Value,
+) -> anyhow::Result<()> {
+    let mut p = payload.clone();
+    if let Some(obj) = p.as_object_mut() {
+        obj.insert("state".to_string(), json!(event_state));
+    }
+    crate::events::append_event(&st.pool, task_id, "evolution.pr", AGENT_ID, p).await?;
+    Ok(())
+}
+
+impl EvolutionState {
+    /// Ship one completed evolution task: push its branch through the git
+    /// guard, then open the PR via the GitHub API. Every step outcome lands
+    /// in the task event log. The caller owns task status transitions.
+    pub async fn ship_task(
+        &self,
+        task_id: Uuid,
+        branch: &str,
+        title: &str,
+        body: &str,
+    ) -> ShipOutcome {
+        if crate::gitguard::is_protected_ref(branch) {
+            let err = format!("git guard: refusing to ship protected branch '{branch}'");
+            let _ = record_pr_event(
+                &self.st,
+                task_id,
+                "failed",
+                &json!({"step": "guard", "branch": branch, "error": err}),
+            )
+            .await;
+            return ShipOutcome::Failed {
+                step: "guard".into(),
+                error: err,
+            };
+        }
+        if let Err(e) = crate::gitguard::push_branch(self.git.as_ref(), "origin", branch).await {
+            let msg = e.to_string();
+            let _ = record_pr_event(
+                &self.st,
+                task_id,
+                "failed",
+                &json!({"step": "push", "branch": branch, "error": msg}),
+            )
+            .await;
+            return ShipOutcome::Failed {
+                step: "push".into(),
+                error: msg,
+            };
+        }
+        let _ = record_pr_event(&self.st, task_id, "pushed", &json!({"branch": branch})).await;
+        match self.pr_creator.create_pr(branch, title, body).await {
+            Ok(pr) => {
+                let _ = record_pr_event(
+                    &self.st,
+                    task_id,
+                    "created",
+                    &json!({"number": pr.number, "title": pr.title, "url": pr.url, "branch": branch}),
+                )
+                .await;
+                ShipOutcome::Created {
+                    number: pr.number,
+                    url: pr.url,
+                }
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                let _ = record_pr_event(
+                    &self.st,
+                    task_id,
+                    "failed",
+                    &json!({"step": "pr", "branch": branch, "error": msg}),
+                )
+                .await;
+                ShipOutcome::Failed {
+                    step: "pr".into(),
+                    error: msg,
                 }
             }
         }
@@ -314,7 +440,7 @@ pub async fn run(state: AppState) {
         state.cfg.evolution_window_hours,
         state.cfg.evolution_report_hour
     );
-    let evo = EvolutionState::from_env();
+    let evo = EvolutionState::from_env(state.clone());
     let closed = Arc::new(AtomicBool::new(false));
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -864,7 +990,7 @@ mod tests {
 
     #[tokio::test]
     async fn github_evolution_lists_open_prs() {
-        let mut server = wiremock::MockServer::start().await;
+        let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::path("/repos/o/r/pulls"))
             .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!([
@@ -884,7 +1010,7 @@ mod tests {
 
     #[tokio::test]
     async fn github_evolution_creates_pr_with_bearer_token() {
-        let mut server = wiremock::MockServer::start().await;
+        let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("POST"))
             .and(wiremock::matchers::path("/repos/o/r/pulls"))
             .and(wiremock::matchers::header("authorization", "Bearer ghp_test"))
@@ -925,6 +1051,17 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("GITHUB_TOKEN"));
+    }
+
+    #[test]
+    fn pr_url_detection_from_task_result() {
+        let r = "done\nPR: https://github.com/o/r/pull/42\nthanks";
+        assert_eq!(extract_pr_url(r), Some("https://github.com/o/r/pull/42".to_string()));
+        assert_eq!(extract_pr_url("no link here"), None);
+        assert_eq!(extract_pr_url("https://evil.com/o/r/pull/1"), None);
+        // Trailing punctuation is not part of the URL.
+        let r2 = "see https://github.com/o/r/pull/7.";
+        assert_eq!(extract_pr_url(r2), Some("https://github.com/o/r/pull/7".to_string()));
     }
 
     #[test]
