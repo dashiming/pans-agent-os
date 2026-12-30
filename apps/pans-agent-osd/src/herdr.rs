@@ -2,6 +2,22 @@ use anyhow::{anyhow, bail};
 use serde_json::{json, Value};
 use tokio::process::Command;
 
+/// Test-only override for the herdr-core binary (fake shell script injection).
+/// Production always uses the `bin` argument.
+#[cfg(test)]
+static TEST_BIN: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn override_bin(bin: &str) -> String {
+    let cell = TEST_BIN.get_or_init(|| std::sync::Mutex::new(None));
+    let guard = cell.lock().unwrap();
+    guard
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| bin.to_string())
+}
+
 /// Run a herdr CLI subcommand, optionally scoped to a named session.
 /// Returns (success, stdout, stderr).
 pub async fn run(
@@ -9,7 +25,10 @@ pub async fn run(
     session: Option<&str>,
     args: &[&str],
 ) -> anyhow::Result<(bool, String, String)> {
-    let mut cmd = Command::new(bin);
+    #[cfg(test)]
+    let bin = override_bin(bin);
+    let bin_ref: &str = &bin;
+    let mut cmd = Command::new(bin_ref);
     if let Some(s) = session {
         if !s.trim().is_empty() {
             cmd.arg("--session").arg(s.trim());
@@ -19,7 +38,7 @@ pub async fn run(
     let out = cmd
         .output()
         .await
-        .map_err(|e| anyhow!("failed to run Herdr core ({bin}): {e}"))?;
+        .map_err(|e| anyhow!("failed to run Herdr core ({bin_ref}): {e}"))?;
     Ok((
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).to_string(),
@@ -54,6 +73,13 @@ pub async fn agent_get(bin: &str, session: Option<&str>, target: &str) -> anyhow
         .cloned()
         .or_else(|| v.get("result").cloned())
         .ok_or_else(|| anyhow!("Herdr agent get {target}: no agent in response: {}", truncate(&out, 300)))
+}
+
+/// Probe whether a herdr target exists and is reachable. Unlike `agent_get`
+/// this never treats a busy/blocked status as a failure — existence is all we
+/// ask (used to validate the evolution target before queueing the daily task).
+pub async fn agent_exists(bin: &str, session: Option<&str>, target: &str) -> anyhow::Result<()> {
+    agent_get(bin, session, target).await.map(|_| ())
 }
 
 /// Submit a prompt (non-blocking) to a herdr agent.
