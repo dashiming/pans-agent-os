@@ -11,7 +11,7 @@
 //! Credentials come from env: WECOM_CORPID / WECOM_AGENTID / WECOM_SECRET /
 //! WECOM_TOKEN / WECOM_AESKEY.
 
-use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyInit};
+use aes::cipher::{BlockDecryptMut, KeyInit};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

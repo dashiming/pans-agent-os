@@ -1632,8 +1632,11 @@ pub async fn evolution_report(
         .and_then(|v| v.as_str())
         .unwrap_or("json")
         .to_string();
-    let prs = crate::evolution::NoPrSource;
-    let (json, markdown) = crate::evolution::build_report(&state, &prs).await?;
+    let prs = match &state.evolution {
+        Some(gh) => gh.pr_source(),
+        None => crate::evolution::empty_pr_source(),
+    };
+    let (json, markdown) = crate::evolution::build_report(&state, prs.as_ref()).await?;
     if format == "markdown" {
         return Ok((
             [(axum::http::header::CONTENT_TYPE, "text/markdown; charset=utf-8")],

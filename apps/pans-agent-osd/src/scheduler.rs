@@ -132,16 +132,25 @@ pub async fn enqueue_downstream(
 }
 
 /// Claim at most one queued chain task and dispatch it when capacity allows.
+/// The capacity check and the claim run in one transaction with the tasks table
+/// locked, so two osd instances can never both observe spare capacity and claim
+/// different tasks past MAX_ACTIVE_TASKS.
 #[tracing::instrument(name = "scheduler.dispatch", skip_all)]
 pub async fn dispatch_queued_chains(state: &AppState) -> anyhow::Result<()> {
+    let mut tx = state.pool.begin().await?;
+    // Serializes concurrent dispatchers on the active-task rows themselves.
+    sqlx::query("LOCK TABLE pans_tasks IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
     let active: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pans_tasks WHERE finished_at IS NULL \
          AND status IN ('queued','running','waiting_approval','cancelling') \
          AND NOT (status = 'queued' AND parent_task_id IS NOT NULL)",
     )
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
     if active >= state.cfg.max_active_tasks {
+        tx.commit().await?;
         return Ok(());
     }
     let claimed: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
@@ -154,8 +163,9 @@ pub async fn dispatch_queued_chains(state: &AppState) -> anyhow::Result<()> {
          ) AND status = 'queued' \
          RETURNING id, agent_id, prompt, session_id",
     )
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     if let Some((id, agent_id, prompt, session_id)) = claimed {
         match agent::start_task(state, id, &agent_id, &prompt, session_id.as_deref()).await {
             Ok(run_id) => {

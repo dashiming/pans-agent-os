@@ -16,6 +16,9 @@ use crate::state::AppState;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
     Allow,
+    // Reserved: no tool currently routes here; kept for the future approval
+    // flow (deny path is what untrusted tools hit today).
+    #[allow(dead_code, reason = "reserved for future approval-gated tools")]
     RequireApproval,
     Deny,
 }

@@ -44,6 +44,11 @@ pub struct Config {
     pub evolution_report_hour: u32,
     pub evolution_max_files: i64,
     pub evolution_max_loc: i64,
+    /// Herdr target name the evolution session profile drives (must exist on
+    /// the worker host; validated before the daily task is queued).
+    pub evolution_herdr_target: String,
+    /// Real checkout the kernel ships evolution branches from (EVOLUTION_REPO_DIR).
+    pub evolution_repo_dir: String,
 }
 
 impl Config {
@@ -142,6 +147,16 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(400),
+            evolution_herdr_target: env::var("EVOLUTION_HERDR_TARGET")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "evolution".to_string()),
+            evolution_repo_dir: env::var("EVOLUTION_REPO_DIR")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("{}/pans-agent-os", env::var("HOME").unwrap_or_default())),
         }
     }
 }
