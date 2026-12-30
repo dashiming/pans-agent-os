@@ -2,6 +2,7 @@
 // Times are interpreted as a fixed UTC+8 offset (never the server TZ). The whole
 // loop is gated by EVOLUTION_ENABLED (default off).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, FixedOffset, TimeZone, Timelike};
@@ -79,6 +80,7 @@ pub async fn run(state: AppState) {
         state.cfg.evolution_report_hour
     );
     let prs: Arc<dyn PrSource> = Arc::new(NoPrSource);
+    let closed = Arc::new(AtomicBool::new(false));
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -86,7 +88,49 @@ pub async fn run(state: AppState) {
         if let Err(e) = tick(&state, prs.as_ref()).await {
             tracing::warn!("evolution tick failed: {e:#}");
         }
+        if let Err(e) = maybe_post_mortem(&state, prs.as_ref(), &closed).await {
+            tracing::warn!("evolution post-mortem failed: {e:#}");
+        }
     }
+}
+
+/// Window-close hook: after the window has been open today and is now closed,
+/// write the post-mortem memory exactly once per day.
+pub async fn maybe_post_mortem(
+    state: &AppState,
+    prs: &dyn PrSource,
+    closed: &AtomicBool,
+) -> anyhow::Result<()> {
+    let now = chrono::Utc::now();
+    if closed.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let opened_today: bool = sqlx::query_scalar(
+        "SELECT count(*) > 0 FROM pans_tasks WHERE agent_id = $1 AND created_at >= $2",
+    )
+    .bind(AGENT_ID)
+    .bind(window_start_utc(&now, state.cfg.evolution_start_hour))
+    .fetch_one(&state.pool)
+    .await?;
+    if !opened_today || window_open(&now, state.cfg.evolution_start_hour, state.cfg.evolution_window_hours)
+    {
+        return Ok(());
+    }
+    closed.store(true, Ordering::SeqCst);
+    let date = now.with_timezone(&TZ).date_naive().to_string();
+    let stats = fetch_task_stats(state).await.unwrap_or_default();
+    let open_prs = prs.open_prs().await.unwrap_or_default();
+    write_post_mortem(state, &date, &stats, &open_prs, "").await?;
+    Ok(())
+}
+
+/// UTC instant when today's window opened (start_hour UTC+8), for "since" queries.
+fn window_start_utc(now: &DateTime<chrono::Utc>, start_hour: u32) -> DateTime<chrono::Utc> {
+    let local = now.with_timezone(&TZ);
+    let day = local.date_naive();
+    TZ.with_ymd_and_hms(day.year(), day.month(), day.day(), start_hour.min(23), 0, 0)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
 }
 
 /// Evolution worker agent id (pans_agent_profiles.id; auto-created on first use).
@@ -319,6 +363,56 @@ pub fn render_report_markdown(date: &str, d: &ReportData) -> String {
     out
 }
 
+/// Pure post-mortem text assembly: what was tried / what failed / what was learned.
+pub fn render_post_mortem(date: &str, stats: &TaskStats, prs: &[OpenPr], learnings: &str) -> String {
+    let mut out = format!(
+        "[进化回顾 · {date}]\n尝试: 创建进化任务并执行每日窗口（近 7 天任务统计: 成功 {} / 失败 {} / 超限重试 {}）。\n",
+        stats.completed, stats.failed, stats.recover_retries
+    );
+    out.push_str(&format!("开放 PR: {}\n", if prs.is_empty() { "无".to_string() } else {
+        prs.iter()
+            .map(|p| format!("#{} {}", p.number, p.title))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }));
+    out.push_str(&format!(
+        "学到: {}\n",
+        if learnings.trim().is_empty() {
+            "窗口内无新增学习记录（可能未产生可审查 PR）"
+        } else {
+            learnings.trim()
+        }
+    ));
+    out
+}
+
+/// Write the window post-mortem into pans_memories as a `memory_type='evolution'`
+/// chunk (reuses ingest::insert_memory_src → embedding optional).
+pub async fn write_post_mortem(
+    state: &AppState,
+    date: &str,
+    stats: &TaskStats,
+    prs: &[OpenPr],
+    learnings: &str,
+) -> anyhow::Result<Uuid> {
+    let content = render_post_mortem(date, stats, prs, learnings);
+    let metadata = json!({"kind": "post_mortem", "date": date});
+    let (id, _embedded) = crate::ingest::insert_memory_src(
+        state,
+        &content,
+        "evolution",
+        &metadata,
+        None,
+        Some(AGENT_ID),
+        None,
+        0,
+        false,
+    )
+    .await?;
+    tracing::info!("evolution: post-mortem memory {id} written for {date}");
+    Ok(id)
+}
+
 /// Fetch yesterday's evolution PR/task rows, memory deltas, failed gates and the
 /// open-PR list, then render the report (JSON + markdown) for the endpoint.
 pub async fn build_report(
@@ -497,6 +591,30 @@ mod tests {
         let j = render_report_json("2026-12-30", &d);
         assert_eq!(j["prs"], json!([]));
         assert_eq!(j["memory_delta"]["mined"], json!(0));
+    }
+
+    #[test]
+    fn post_mortem_renders_sections() {
+        let stats = TaskStats {
+            completed: 3,
+            failed: 1,
+            recover_retries: 0,
+        };
+        let prs = vec![OpenPr {
+            number: 9,
+            title: "digest dedup".into(),
+            url: "u".into(),
+            state: "open".into(),
+        }];
+        let m = render_post_mortem("2026-12-30", &stats, &prs, "学会拆分大改动");
+        assert!(m.contains("[进化回顾 · 2026-12-30]"));
+        assert!(m.contains("成功 3 / 失败 1 / 超限重试 0"));
+        assert!(m.contains("#9 digest dedup"));
+        assert!(m.contains("学会拆分大改动"));
+
+        let empty = render_post_mortem("2026-12-30", &TaskStats::default(), &[], "");
+        assert!(empty.contains("开放 PR: 无"));
+        assert!(empty.contains("窗口内无新增学习记录"));
     }
 
     #[tokio::test]
