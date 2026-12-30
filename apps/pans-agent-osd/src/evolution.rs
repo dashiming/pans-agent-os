@@ -502,15 +502,25 @@ mod tests {
 
     #[test]
     fn window_open_inside_default_window() {
+        // Default window per owner decision: 00:00-08:00 UTC+8 (start=0, len=8).
+        // 00:00 UTC+8 == 16:00 UTC (Dec 29) → open.
+        assert!(window_open(&utc(2026, 12, 29, 16, 0), 0, 8));
+        // 07:59 UTC+8 == 23:59 UTC (Dec 29) → still open.
+        assert!(window_open(&utc(2026, 12, 29, 23, 59), 0, 8));
+        // 08:00 UTC+8 == 00:00 UTC (Dec 30) → closed.
+        assert!(!window_open(&utc(2026, 12, 30, 0, 0), 0, 8));
+        // 23:59 UTC+8 == 15:59 UTC → closed.
+        assert!(!window_open(&utc(2026, 12, 30, 15, 59), 0, 8));
+    }
+
+    #[test]
+    fn window_open_noon_window_still_works() {
+        // Legacy noon window (start=12, len=8) regression: 12:00-20:00 UTC+8.
         // 12:00 UTC+8 == 04:00 UTC → open.
         assert!(window_open(&utc(2026, 12, 30, 4, 0), 12, 8));
         // 19:59 UTC+8 → still open; 20:00 UTC+8 → closed.
         assert!(window_open(&utc(2026, 12, 30, 11, 59), 12, 8));
         assert!(!window_open(&utc(2026, 12, 30, 12, 0), 12, 8));
-    }
-
-    #[test]
-    fn window_open_outside_window() {
         // 08:00 UTC+8 == 00:00 UTC → closed.
         assert!(!window_open(&utc(2026, 12, 30, 0, 0), 12, 8));
         assert!(!window_open(&utc(2026, 12, 30, 3, 59), 12, 8));

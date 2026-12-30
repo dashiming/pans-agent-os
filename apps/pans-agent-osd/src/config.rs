@@ -125,7 +125,7 @@ impl Config {
             evolution_start_hour: env::var("EVOLUTION_START_HOUR")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(12),
+                .unwrap_or(0),
             evolution_window_hours: env::var("EVOLUTION_WINDOW_HOURS")
                 .ok()
                 .and_then(|v| v.parse().ok())
