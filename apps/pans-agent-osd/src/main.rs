@@ -201,6 +201,7 @@ async fn main() -> anyhow::Result<()> {
 
     let host_monitor = crate::hosts::HostMonitor::new(local_label.clone(), cfg.host_monitors.clone());
     host_monitor.spawn_sampler();
+    let evolution = crate::evolution::GitHubEvolution::from_env();
     let state = AppState {
         cfg: Arc::new(cfg.clone()),
         pool,
@@ -210,6 +211,7 @@ async fn main() -> anyhow::Result<()> {
         herdr: crate::herdr::HerdrCore::new(cfg.herdr_bin.clone()),
         plugins: crate::plugins::PluginManager::new(),
         host_monitor,
+        evolution: evolution.map(std::sync::Arc::new),
     };
 
     // WeCom adapter (optional; enabled when WECOM_* env vars are set).
@@ -233,6 +235,7 @@ async fn main() -> anyhow::Result<()> {
     };
     {
         let st = state.clone();
+        let evo = st.evolution.clone();
         tokio::spawn(async move {
             // Queued chain dispatcher.
             tokio::spawn(scheduler::run_chain_dispatcher(st.clone()));
@@ -240,7 +243,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(ingest::run_ingest(st.clone()));
             tokio::spawn(mine::run_mine(st.clone()));
             // Self-evolution daily window loop (EVOLUTION_ENABLED gate, default off).
-            tokio::spawn(evolution::run(st.clone()));
+            tokio::spawn(evolution::run(st.clone(), evo));
             // Periodic Herdr runtime status refresh (agents changed outside the kernel).
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

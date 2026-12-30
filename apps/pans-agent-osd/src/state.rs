@@ -12,6 +12,10 @@ pub struct AppState {
     pub herdr: crate::herdr::HerdrCore,
     pub plugins: crate::plugins::PluginManager,
     pub host_monitor: crate::hosts::HostMonitor,
+    /// Evolution PR listing + creation client; Some when GITHUB_TOKEN and
+    /// EVOLUTION_GITHUB_REPO are both set. Built once in main and shared with
+    /// the report endpoint and the ship trigger.
+    pub evolution: Option<Arc<crate::evolution::GitHubEvolution>>,
 }
 
 #[derive(Debug)]
