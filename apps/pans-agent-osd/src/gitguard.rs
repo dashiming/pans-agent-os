@@ -9,8 +9,16 @@ use async_trait::async_trait;
 /// Hard-coded guard branches: pushing these is always refused.
 const PROTECTED: &[&str] = &["main", "master"];
 
+/// A branch name is protected when it resolves to a guard branch after stripping
+/// the `refs/heads/` prefix, or when it contains `:` (refspec injection, e.g.
+/// `x:main` / `HEAD:main` would push onto a protected branch).
 pub fn is_protected_ref(r: &str) -> bool {
-    PROTECTED.contains(&r.trim())
+    let r = r.trim();
+    if r.contains(':') {
+        return true;
+    }
+    let bare = r.strip_prefix("refs/heads/").unwrap_or(r);
+    PROTECTED.contains(&bare)
 }
 
 /// Git transport wrapper. `RealGit` shells out to git; tests use `MockGit`
@@ -139,5 +147,37 @@ mod tests {
         assert!(!is_protected_ref("evolve/main"));
         assert!(!is_protected_ref("domain"));
         assert!(!is_protected_ref("mainfix"));
+    }
+
+    #[test]
+    fn protected_ref_detection_full_refs() {
+        assert!(is_protected_ref("refs/heads/main"));
+        assert!(is_protected_ref("refs/heads/master"));
+        assert!(!is_protected_ref("refs/heads/evolve/main"));
+        assert!(!is_protected_ref("refs/heads/evolve/x"));
+        assert!(!is_protected_ref("refs/tags/v1"));
+    }
+
+    #[test]
+    fn refspec_injection_refused() {
+        assert!(is_protected_ref("x:main"));
+        assert!(is_protected_ref("HEAD:main"));
+        assert!(is_protected_ref("refs/heads/main:refs/heads/evolve/x"));
+    }
+
+    #[tokio::test]
+    async fn push_refuses_refs_heads_main() {
+        let git = MockGit::new(0);
+        let err = push_branch(&git, "origin", "refs/heads/main").await.unwrap_err();
+        assert!(err.to_string().contains("protected branch"));
+        assert_eq!(git.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn push_refuses_refspec_injection() {
+        let git = MockGit::new(0);
+        assert!(push_branch(&git, "origin", "HEAD:main").await.is_err());
+        assert!(push_branch(&git, "origin", "x:main").await.is_err());
+        assert_eq!(git.calls.load(Ordering::SeqCst), 0);
     }
 }
