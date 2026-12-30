@@ -51,11 +51,13 @@ impl GitRunner for RealGit {
 }
 
 // Test-only transport double: production uses RealGit (wired via
-// evolution::EvolutionState); MockGit exists solely for the unit tests below.
+// evolution::ship_task); MockGit exists solely for the unit tests below.
 #[cfg(test)]
 pub struct MockGit {
     pub calls: AtomicUsize,
     pub fail_first: AtomicUsize,
+    /// Every argv the runner was asked to execute, in order.
+    pub args_log: std::sync::Mutex<Vec<Vec<String>>>,
 }
 
 #[cfg(test)]
@@ -64,15 +66,24 @@ impl MockGit {
         Self {
             calls: AtomicUsize::new(0),
             fail_first: AtomicUsize::new(fail_first),
+            args_log: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn recorded_args(&self) -> Vec<Vec<String>> {
+        self.args_log.lock().unwrap().clone()
     }
 }
 
 #[cfg(test)]
-#[async_trait]
+#[async_trait::async_trait]
 impl GitRunner for MockGit {
     async fn run(&self, args: &[&str]) -> anyhow::Result<String> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        self.args_log
+            .lock()
+            .unwrap()
+            .push(args.iter().map(|a| a.to_string()).collect());
         if n <= self.fail_first.load(Ordering::SeqCst) {
             anyhow::bail!("transient failure #{n}");
         }
@@ -128,6 +139,11 @@ mod tests {
         let git = MockGit::new(0);
         push_branch(&git, "origin", "evolve/2026-12-30-retry").await.unwrap();
         assert_eq!(git.calls.load(Ordering::SeqCst), 1);
+        // Assert the exact command: remote, refspec and destination — a wrong
+        // remote/refspec (e.g. pushing HEAD:main) must not pass on call count.
+        let args = git.recorded_args();
+        assert_eq!(args.len(), 1);
+        assert_eq!(args[0], vec!["push", "origin", "HEAD:evolve/2026-12-30-retry"]);
     }
 
     #[tokio::test]
@@ -135,6 +151,9 @@ mod tests {
         let git = MockGit::new(2);
         push_branch(&git, "origin", "evolve/x").await.unwrap();
         assert_eq!(git.calls.load(Ordering::SeqCst), 3);
+        for args in git.recorded_args() {
+            assert_eq!(args, vec!["push", "origin", "HEAD:evolve/x"]);
+        }
     }
 
     #[tokio::test]
@@ -143,6 +162,9 @@ mod tests {
         let err = push_branch(&git, "origin", "evolve/x").await.unwrap_err();
         assert!(err.to_string().contains("transient failure #3"));
         assert_eq!(git.calls.load(Ordering::SeqCst), 3);
+        for args in git.recorded_args() {
+            assert_eq!(args, vec!["push", "origin", "HEAD:evolve/x"]);
+        }
     }
 
     #[test]
