@@ -2,6 +2,11 @@
 // Times are interpreted as a fixed UTC+8 offset (never the server TZ). The whole
 // loop is gated by EVOLUTION_ENABLED (default off).
 
+// The ship path (EvolutionState fields, ship_task, extract_pr_url) is wired and
+// unit-tested but has no production caller yet — the entry point that consumes
+// completed evolution tasks lands after operator review. Kept, not dead-stripped.
+#![allow(dead_code, reason = "evolution ship path awaits operator-reviewed wiring")]
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 

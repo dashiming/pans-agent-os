@@ -2,6 +2,7 @@
 // whose core invariant is a hard refusal to push `main` — the kernel's
 // evolution loop may only ship branch + PR, never merge or touch main.
 
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
@@ -49,11 +50,15 @@ impl GitRunner for RealGit {
     }
 }
 
+// Test-only transport double: production uses RealGit (wired via
+// evolution::EvolutionState); MockGit exists solely for the unit tests below.
+#[cfg(test)]
 pub struct MockGit {
     pub calls: AtomicUsize,
     pub fail_first: AtomicUsize,
 }
 
+#[cfg(test)]
 impl MockGit {
     pub fn new(fail_first: usize) -> Self {
         Self {
@@ -63,6 +68,7 @@ impl MockGit {
     }
 }
 
+#[cfg(test)]
 #[async_trait]
 impl GitRunner for MockGit {
     async fn run(&self, args: &[&str]) -> anyhow::Result<String> {

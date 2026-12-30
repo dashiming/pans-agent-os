@@ -336,8 +336,12 @@ async fn main() -> anyhow::Result<()> {
             api::api_auth,
         ));
 
+    // Frontend static serving is intentionally not mounted yet (kernel is
+    // API/MCP-only until the operator wires the dashboard); keep the service
+    // construction so enabling it is a one-line merge into the router.
+    #[allow(unused_variables, reason = "frontend serving awaits operator enablement")]
     let index = PathBuf::from(&cfg.frontend_dir).join("index.html");
-    let static_service = ServeDir::new(&cfg.frontend_dir).fallback(ServeFile::new(index));
+    let _static_service = ServeDir::new(&cfg.frontend_dir).fallback(ServeFile::new(index));
 
     let mcp_service = rmcp::transport::streamable_http_server::StreamableHttpService::new(
         {
