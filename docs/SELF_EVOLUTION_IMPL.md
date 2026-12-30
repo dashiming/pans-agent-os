@@ -1,6 +1,6 @@
 # Self-Evolution — 配置与运行手册
 
-设计文档见 [SELF_EVOLUTION.md](SELF_EVOLUTION.md)（§2 每日循环 / §3 护栏 / §7 组件 / §8 任务清单）。
+设计文档见 [SELF_EVOLUTION.md](SELF_EVOLUTION.md)（§2 每日循环 / §3 护栏 / §7 组件 / §8 任务清单）。实现文档与设计文档分文件存放（`SELF_EVOLUTION_IMPL.md`），避免与 `SELF_EVOLUTION.md` 仅大小写之差导致不区分大小写文件系统上互相遮蔽。
 本文档只讲**部署运维**：开关、配置键、端点、护栏行为。
 
 ## 开关（kill switch）
