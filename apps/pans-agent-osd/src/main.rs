@@ -508,6 +508,9 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Authenticated API routes. The auth gate is a route_layer (not a layer),
+    // so it applies only to the routes defined below it — this lets the public
+    // GitBest GET routes ride the same /pans/api nest without inheriting auth.
     let api_routes: Router<AppState> = Router::new()
         .route("/agents", get(api::list_agents).post(api::register_agent))
         .route("/agent-context", get(api::agent_context))
@@ -547,14 +550,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/hosts/memory", get(api::host_memory))
         .route("/evolution/report", get(api::evolution_report))
         .route("/kernel/restart", post(api::restart_kernel))
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             api::api_auth,
         ));
 
-    // GitBest catalog: read-only query routes (no auth, like /pans/healthz);
-    // the manual refresh POST rides the authenticated api_routes below.
-    let gitbest_routes: Router<AppState> = Router::new()
+    // GitBest catalog read-only query routes: no auth, same as /pans/healthz.
+    // They live in api_routes (single /pans/api nest) *after* the auth
+    // route_layer, so route_layer semantics leave them unauthenticated.
+    let api_routes = api_routes
         .route("/gitbest/categories", get(api::gitbest_categories))
         .route("/gitbest/projects", get(api::gitbest_projects));
 
@@ -581,7 +585,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/mcp", any(legacy_moved))
         .route("/api/{*rest}", any(legacy_moved))
         .route("/pans/healthz", get(api::health))
-        .nest("/pans/api", gitbest_routes)
         .nest("/pans/api", api_routes)
         .merge(mcp_routes)
         .fallback_service(static_service)
