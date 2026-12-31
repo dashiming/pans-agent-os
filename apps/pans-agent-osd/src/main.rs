@@ -364,6 +364,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("memories quantization support")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0018_task_checkpoints.sql"))
+        .execute(&pool)
+        .await
+        .context("task checkpoints schema")?;
     let local_label = crate::models::local_machine_label(&cfg);
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = '' OR host = $2")
         .bind(&local_label)
@@ -498,6 +502,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/tasks/{id}", get(api::get_task))
         .route("/tasks/{id}/events", get(api::task_events))
         .route("/tasks/{id}/cancel", post(api::cancel_task))
+        .route("/tasks/{id}/resume", post(api::resume_task))
         .route("/approvals", get(api::list_approvals))
         .route("/approvals/{id}/decide", post(api::decide_approval))
         .route("/memories", post(api::create_memory))
