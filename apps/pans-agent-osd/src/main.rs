@@ -9,6 +9,7 @@ mod herdr;
 mod http;
 mod ingest;
 mod kind;
+mod lifecycle;
 mod mine;
 mod plugins;
 mod mcp;
@@ -85,6 +86,203 @@ async fn legacy_moved() -> (axum::http::StatusCode, axum::Json<serde_json::Value
         axum::http::StatusCode::NOT_FOUND,
         axum::Json(serde_json::json!({"error": "endpoint moved: use /pans/api, /pans/mcp or /pans/healthz"})),
     )
+}
+
+/// Startup classification of tasks left in flight by the previous process.
+/// Never blindly replay a task whose side effects are unknown:
+/// - `cancelling`  → cancelled (the cancellation was already accepted; finish it).
+/// - `running`     → interrupted (side effects unknown; needs manual resume).
+/// - `queued` with no parent → interrupted (normal create_task tasks start
+///   immediately, so this only catches a crash between INSERT and start_task).
+/// - `queued` chain task (parent_task_id set) → left as queued; the chain
+///   dispatcher re-dispatches it.
+/// - `waiting_approval` → left untouched; the approval row persists and the
+///   user can decide or cancel.
+async fn recover_in_flight_tasks(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+    let cancelled = sqlx::query(
+        "UPDATE pans_tasks SET status = 'cancelled', \
+         error = COALESCE(error, 'kernel restarted while task was cancelling'), \
+         updated_at = now(), finished_at = now() \
+         WHERE status = 'cancelling' AND finished_at IS NULL",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    let interrupted = sqlx::query(
+        "UPDATE pans_tasks SET status = 'interrupted', \
+         error = COALESCE(error, 'kernel restarted while task was in flight; needs manual resume'), \
+         updated_at = now(), finished_at = now() \
+         WHERE status = 'running' AND finished_at IS NULL",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    let orphan_queued = sqlx::query(
+        "UPDATE pans_tasks SET status = 'interrupted', \
+         error = COALESCE(error, 'kernel restarted before task started; please resend'), \
+         updated_at = now(), finished_at = now() \
+         WHERE status = 'queued' AND parent_task_id IS NULL AND finished_at IS NULL",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    let chain_queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pans_tasks WHERE status = 'queued' AND parent_task_id IS NOT NULL AND finished_at IS NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pans_tasks WHERE status = 'waiting_approval' AND finished_at IS NULL",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    if cancelled > 0 || interrupted > 0 || orphan_queued > 0 {
+        tracing::warn!(
+            cancelled,
+            interrupted,
+            orphan_queued,
+            "startup recovery: classified in-flight tasks from previous process"
+        );
+    }
+    if chain_queued > 0 {
+        tracing::info!(
+            chain_queued,
+            "startup recovery: {chain_queued} queued chain task(s) left for the dispatcher"
+        );
+    }
+    if waiting > 0 {
+        tracing::info!(
+            waiting,
+            "startup recovery: {waiting} task(s) waiting for approval left untouched"
+        );
+    }
+    Ok(())
+}
+
+/// Resolve when the process should stop: SIGTERM, SIGINT (ctrl-c), or the
+/// lifecycle shutdown flag (API-triggered restart / deferred-restart watcher).
+/// Returns a human-readable reason for logs.
+async fn wait_for_shutdown() -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let term = match signal(SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("failed to install SIGTERM handler: {e}");
+                return "signal handler failed; shutting down anyway";
+            }
+        };
+        tokio::pin!(term);
+        tokio::select! {
+            _ = term.recv() => "SIGTERM received",
+            _ = tokio::signal::ctrl_c() => "SIGINT (ctrl-c) received",
+            reason = poll_shutdown_flag() => reason,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => "SIGINT (ctrl-c) received",
+            reason = poll_shutdown_flag() => reason,
+        }
+    }
+}
+
+/// Poll the lifecycle shutdown flag (set by the deferred-restart watcher or an
+/// API-triggered shutdown path) so axum::serve stops accepting connections.
+async fn poll_shutdown_flag() -> &'static str {
+    loop {
+        if lifecycle::shutting_down() {
+            return "lifecycle shutdown flag set";
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+/// After the listener stops: let in-flight tasks finish within a grace window
+/// (PANS_SHUTDOWN_GRACE_SECS, default 30, min 0, cap 600). Rows still running at
+/// the deadline only get an error note — status stays 'running' so the next
+/// startup's recovery classifies them as interrupted.
+async fn drain_running_tasks(pool: &sqlx::PgPool) {
+    let grace_secs: u64 = std::env::var("PANS_SHUTDOWN_GRACE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(30)
+        .min(600);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(grace_secs);
+    let count_running = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0)
+    };
+    let mut remaining = count_running().await;
+    if remaining == 0 {
+        tracing::info!("shutdown drain: no running tasks");
+        return;
+    }
+    tracing::info!(
+        remaining,
+        grace_secs,
+        "shutdown drain: waiting for running tasks to finish"
+    );
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        remaining = count_running().await;
+        if remaining == 0 {
+            tracing::info!("shutdown drain: all running tasks finished");
+            return;
+        }
+    }
+    if remaining > 0 {
+        tracing::warn!(
+            remaining,
+            "shutdown drain: grace period ({grace_secs}s) expired with tasks still running"
+        );
+        let _ = sqlx::query(
+            "UPDATE pans_tasks SET \
+             error = COALESCE(error, 'kernel shutdown grace period expired while task was in flight; needs manual resume'), \
+             updated_at = now() \
+             WHERE status = 'running' AND finished_at IS NULL",
+        )
+        .execute(pool)
+        .await;
+    }
+}
+
+/// Deferred restart: once the restart API has been called, wait for running
+/// tasks to finish, then flip the shutdown flag so the listener stops and the
+/// supervisor (deploy/supervise-kernel-mac.sh) brings the kernel back.
+async fn watch_deferred_restart(pool: sqlx::PgPool) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if !lifecycle::restart_pending() {
+            continue;
+        }
+        let running: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(0);
+        if running == 0 {
+            tracing::info!(
+                "deferred restart: no running tasks left; shutting down for restart"
+            );
+            lifecycle::begin_shutdown();
+            return;
+        }
+    }
 }
 
 #[tokio::main]
@@ -178,19 +376,9 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await;
 
-    // Crash recovery: never blindly replay a task whose side effects are unknown.
-    let interrupted = sqlx::query(
-        "UPDATE pans_tasks SET status = 'interrupted', \
-         error = COALESCE(error, 'kernel restarted while task was in flight; needs manual resume'), \
-         updated_at = now(), finished_at = now() \
-         WHERE status IN ('queued','running','waiting_approval','cancelling') AND finished_at IS NULL",
-    )
-    .execute(&pool)
-    .await?
-    .rows_affected();
-    if interrupted > 0 {
-        tracing::warn!("marked {interrupted} in-flight task(s) as interrupted after restart");
-    }
+    // Crash recovery: classify tasks left in flight by the previous process
+    // instead of blindly marking everything interrupted (see recover_in_flight_tasks).
+    recover_in_flight_tasks(&pool).await?;
     // Reset agent runtime statuses left over from a previous process.
     let _ = sqlx::query(
         "UPDATE pans_agent_profiles SET status = 'idle', current_task_id = NULL \
@@ -334,6 +522,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/plugins/{id}/update", post(api::update_plugin))
         .route("/hosts/memory", get(api::host_memory))
         .route("/evolution/report", get(api::evolution_report))
+        .route("/kernel/restart", post(api::restart_kernel))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             api::api_auth,
@@ -357,6 +546,9 @@ async fn main() -> anyhow::Result<()> {
     let mcp_routes: Router<AppState> = Router::new()
         .route_service("/pans/mcp", mcp_service)
         .layer(middleware::from_fn_with_state(state.clone(), api::mcp_auth));
+
+    // `state` is moved into the router below; keep a pool handle for post-serve draining.
+    let drain_pool = state.pool.clone();
 
     let app = Router::new()
         .route("/healthz", any(legacy_moved))
@@ -394,7 +586,18 @@ async fn main() -> anyhow::Result<()> {
         cfg.frontend_dir
     );
 
-    axum::serve(listener, app).await?;
+    tokio::spawn(watch_deferred_restart(drain_pool.clone()));
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let reason = wait_for_shutdown().await;
+            lifecycle::begin_shutdown();
+            tracing::info!(reason, "kernel shutdown requested; HTTP listener stopping");
+        })
+        .await?;
+
+    drain_running_tasks(&drain_pool).await;
+
     if let Some(p) = otel_provider {
         let _ = p.shutdown();
     }

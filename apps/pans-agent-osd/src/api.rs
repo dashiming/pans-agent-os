@@ -186,6 +186,13 @@ pub async fn create_task(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Response> {
+    if crate::lifecycle::shutting_down() {
+        return Ok((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "kernel is shutting down"})),
+        )
+            .into_response());
+    }
     let input = body
         .get("input")
         .or_else(|| body.get("prompt"))
@@ -1645,6 +1652,48 @@ pub async fn evolution_report(
             .into_response());
     }
     Ok(Json(json).into_response())
+}
+
+/// POST /pans/api/kernel/restart — ask the kernel to restart. Body is an
+/// optional JSON object `{"force": bool}` ({} is fine). Without force the
+/// shutdown is deferred until no task is running; the kernel must be running
+/// under a supervisor (deploy/supervise-kernel-mac.sh) to come back.
+pub async fn restart_kernel(
+    State(state): State<AppState>,
+    body: Option<Json<Value>>,
+) -> ApiResult<Response> {
+    let force = body
+        .as_ref()
+        .and_then(|Json(v)| v.get("force"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let running: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+
+    crate::lifecycle::request_restart();
+    let scheduled = running > 0 && !force;
+    if force || running == 0 {
+        crate::lifecycle::begin_shutdown();
+    }
+    let message = if force || running == 0 {
+        "restarting now"
+    } else {
+        "will shut down after running task(s) finish; run the kernel under deploy/supervise-kernel-mac.sh so it comes back"
+    };
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "restart_requested": true,
+            "scheduled": scheduled,
+            "force": force,
+            "running_tasks": running,
+            "message": message,
+        })),
+    )
+        .into_response())
 }
 
 /// Bearer-token gate for the rmcp streamable-HTTP MCP endpoint.
