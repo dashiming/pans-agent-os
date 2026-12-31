@@ -536,17 +536,49 @@ mod tests {
         }
     }
 
-    /// Refresh must be a no-op (no panic, no DB write) when every fetch fails.
-    /// The DB-level behaviour (keeping previous values) is covered by the
-    /// refresh_all contract: None -> no UPDATE issued.
+    /// Fetcher-level fail-open: a fetcher returning None everywhere never
+    /// yields stars; a partial map only answers known repos.
     #[tokio::test]
-    async fn refresh_all_fail_open_keeps_values() {
-        // Pure logic check: fetcher returning None everywhere never updates.
+    async fn fetcher_fail_open_returns_none() {
         let f = AlwaysFailFetcher;
         assert_eq!(f.fetch_stars("any/repo").await, None);
         let f2 = FakeFetcher { stars: [("a/b".to_string(), 5u64)].into_iter().collect() };
         assert_eq!(f2.fetch_stars("a/b").await, Some(5));
         assert_eq!(f2.fetch_stars("x/y").await, None);
+    }
+
+    /// Finding #11: the fail-open contract must be exercised through
+    /// refresh_all itself, not just the fakes. Two paths, no network:
+    /// 1. Guard-held skip: with the in-flight guard already taken,
+    ///    refresh_all_guarded refuses the pass (returns false) and leaves
+    ///    the running pass's guard untouched.
+    /// 2. Error-path release: with a lazy (unconnectable) pool,
+    ///    refresh_all surfaces the DB error; the guarded wrapper must
+    ///    still release the guard so a failed pass never deadlocks the
+    ///    next one.
+    #[tokio::test]
+    async fn refresh_all_fail_open_through_guarded_wrapper() {
+        let _serial = GUARD_TEST_LOCK.lock().await;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://invalid/invalid")
+            .expect("lazy pool builds");
+
+        // (1) Skip path — deterministic: we hold the guard ourselves, so no
+        // other test can interfere with the assertion.
+        while !try_acquire_refresh_guard() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!refresh_all_guarded(&pool, &AlwaysFailFetcher).await, "must skip while a pass is in flight");
+        assert!(refresh_in_flight(), "the running pass still owns the guard");
+        release_refresh_guard();
+
+        // (2) Error-path release.
+        assert!(refresh_all_guarded(&pool, &AlwaysFailFetcher).await, "pass ran (and failed) on the broken pool");
+        assert!(!refresh_in_flight(), "guard must be released after a failed pass");
+        // Direct refresh_all on the same broken pool errors (no panic).
+        assert!(refresh_all(&pool, &AlwaysFailFetcher).await.is_err());
+        assert!(!refresh_in_flight());
     }
 
     // --- GitHubStarFetcher against wiremock (no real network) --------------
@@ -579,12 +611,17 @@ mod tests {
         assert_eq!(project_sort_order(Some("name"), Some("bogus")), ("p.name", "DESC"));
     }
 
+    /// Serialize the guard-mutating tests: they share the process-global
+    /// in-flight guard, so concurrent runs would race each other's
+    /// acquire/release. Each test holds this mutex for its whole body.
+    static GUARD_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// Finding #7: the in-flight guard refuses a concurrent second pass and
     /// releases cleanly after a pass ends (no leaked lock, no deadlock).
     #[tokio::test]
     async fn refresh_guard_refuses_concurrent_passes() {
-        // Reset to a known-free state (tests share the process-global guard;
-        // serialize on it so parallel test threads can't interleave).
+        let _serial = GUARD_TEST_LOCK.lock().await;
+        // Reset to a known-free state (serialized by GUARD_TEST_LOCK).
         while !try_acquire_refresh_guard() {
             tokio::task::yield_now().await;
         }
@@ -596,16 +633,6 @@ mod tests {
         // Re-acquire after release works (guard is not poisoned).
         assert!(try_acquire_refresh_guard());
         release_refresh_guard();
-
-        // refresh_all_guarded runs the pass and always releases the guard.
-        // Lazy pool: refresh_all errors immediately at the first query, but
-        // the guarded wrapper must still release the guard on the error path.
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect_lazy("postgres://invalid/invalid")
-            .expect("lazy pool builds");
-        assert!(refresh_all_guarded(&pool, &AlwaysFailFetcher).await);
-        assert!(!refresh_in_flight(), "guard must be released after the pass");
     }
 
     /// pans_gitbest_projects.stars is INT4; the refresh binds i32 and

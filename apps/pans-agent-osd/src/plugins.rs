@@ -671,9 +671,23 @@ mod db {
         }
     }
 
+    /// Explicit skip (finding #12): a silent `return` makes a gated test
+    /// indistinguishable from a passing one. Always print why it skipped.
+    /// Returns true when the test should run (DB URL set).
+    fn skip_unless_db(name: &str) -> bool {
+        if test_url().is_none() {
+            eprintln!(
+                "[skip] plugins::db::{name}: PANS_TEST_DATABASE_URL not set — \
+                 DB-gated test skipped (no production DB is ever contacted)"
+            );
+            return false;
+        }
+        true
+    }
+
     #[tokio::test]
     async fn create_is_idempotent() {
-        let Some(_) = test_url() else { return };
+        if !skip_unless_db("create_is_idempotent") { return; }
         let state = fresh_state().await;
         let id = format!("gitbest-test-{}", uuid::Uuid::new_v4());
         let repo = format!("{id}/repo");
@@ -693,7 +707,7 @@ mod db {
 
     #[tokio::test]
     async fn create_rejects_invalid_repo() {
-        let Some(_) = test_url() else { return };
+        if !skip_unless_db("create_rejects_invalid_repo") { return; }
         let state = fresh_state().await;
         let bad = create(&state, &json!({"repo_url": "not a repo"})).await;
         assert!(bad.is_err());
@@ -705,7 +719,7 @@ mod db {
     /// in list() and status() with its catalog manifest, not 404 as unknown.
     #[tokio::test]
     async fn registered_repo_visible_in_list_and_status() {
-        let Some(_) = test_url() else { return };
+        if !skip_unless_db("registered_repo_visible_in_list_and_status") { return; }
         let state = fresh_state().await;
         let id = format!("gitbest-vis-{}", uuid::Uuid::new_v4());
         let repo = format!("{id}/repo");
