@@ -172,8 +172,8 @@ pub async fn agent_context(State(state): State<AppState>) -> ApiResult<Json<Valu
 async fn task_json(state: &AppState, id: Uuid) -> ApiResult<Option<Value>> {
     let row: Option<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(t) FROM \
-         (SELECT id, agent_id, prompt, status, run_id, session_id, result, error, parent_task_id, chain_depth, source_link_id, created_at, updated_at, finished_at \
-          FROM pans_tasks WHERE id = $1) t",
+         (SELECT t.*, EXISTS (SELECT 1 FROM pans_task_checkpoints c WHERE c.task_id = t.id) AS resumable \
+          FROM pans_tasks t WHERE t.id = $1) t",
     )
     .bind(id)
     .fetch_optional(&state.pool)
@@ -989,8 +989,10 @@ pub async fn list_tasks(
         .to_string();
     let rows: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM \
-         (SELECT id, agent_id, prompt, status, run_id, session_id, result, error, created_at, updated_at, finished_at \
-          FROM pans_tasks WHERE ($2 = '' OR session_id = $2) ORDER BY created_at DESC LIMIT $1) t",
+         (SELECT t.id, t.agent_id, t.prompt, t.status, t.run_id, t.session_id, t.result, t.error, \
+                 t.created_at, t.updated_at, t.finished_at, \
+                 EXISTS (SELECT 1 FROM pans_task_checkpoints c WHERE c.task_id = t.id) AS resumable \
+          FROM pans_tasks t WHERE ($2 = '' OR t.session_id = $2) ORDER BY t.created_at DESC LIMIT $1) t",
     )
     .bind(limit)
     .bind(&session)
@@ -1111,6 +1113,124 @@ pub async fn cancel_task(
     }
     append_event(&state.pool, id, "cancel.requested", "user", json!({})).await?;
     Ok(Json(task_json(&state, id).await?.unwrap_or(json!({}))).into_response())
+}
+
+/// Resume an interrupted task from its LLM checkpoint. Only root (White) LLM
+/// tasks write checkpoints, so anything else must use retry instead.
+pub async fn resume_task(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Response> {
+    if crate::lifecycle::shutting_down() {
+        return Ok((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "kernel is shutting down"})),
+        )
+            .into_response());
+    }
+    let task: Option<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT agent_id, prompt, session_id, status FROM pans_tasks WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((agent_id, prompt, session_id, status)) = task else {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "task not found"}))).into_response());
+    };
+    if status != "interrupted" {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({"error": format!("only interrupted tasks can be resumed (current status: {status})")})),
+        )
+            .into_response());
+    }
+    let profile: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT COALESCE(p.kind, ''), COALESCE(p.model_name, ''), COALESCE(e.base_url, '') \
+         FROM pans_agent_profiles p \
+         LEFT JOIN pans_model_endpoints e ON e.id = p.model_endpoint_id \
+         WHERE p.id = $1 AND p.deleted_at IS NULL",
+    )
+    .bind(&agent_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((kind_raw, model_name, base_url)) = profile else {
+        return Ok(client_error(format!("unknown agent '{agent_id}'")));
+    };
+    if crate::kind::canonical_kind(&kind_raw) != Some("root") {
+        return Ok(client_error(
+            "checkpoint resume currently supports White (root) LLM tasks only",
+        ));
+    }
+    if model_name.trim().is_empty() || base_url.trim().is_empty() {
+        return Ok(client_error(
+            "White has no model endpoint assigned; assign a model before resuming",
+        ));
+    }
+    let checkpoint: Option<Value> =
+        sqlx::query_scalar("SELECT messages FROM pans_task_checkpoints WHERE task_id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let checkpoint_len = checkpoint
+        .as_ref()
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if checkpoint_len == 0 {
+        return Ok(client_error(
+            "no checkpoint available for this task; use retry instead",
+        ));
+    }
+    // Atomic transition: a concurrent resume or cancellation must lose one side.
+    let moved = sqlx::query(
+        "UPDATE pans_tasks SET status = 'queued', error = NULL, result = NULL, run_id = NULL, \
+         finished_at = NULL, updated_at = now() \
+         WHERE id = $1 AND status = 'interrupted'",
+    )
+    .bind(id)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    if moved != 1 {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({"error": "task is no longer interrupted"})),
+        )
+            .into_response());
+    }
+    append_event(
+        &state.pool,
+        id,
+        "task.resumed",
+        "user",
+        json!({"from_status": "interrupted", "checkpoint_messages": checkpoint_len}),
+    )
+    .await?;
+
+    match agent::start_task(&state, id, &agent_id, &prompt, session_id.as_deref()).await {
+        Ok(_run_id) => Ok((
+            StatusCode::ACCEPTED,
+            Json(task_json(&state, id).await?.unwrap_or_else(|| json!({"id": id}))),
+        )
+            .into_response()),
+        Err(e) => {
+            complete_task(&state, id, "failed", None, Some(&e.to_string())).await?;
+            append_event(
+                &state.pool,
+                id,
+                "task.failed",
+                "kernel",
+                json!({"error": e.to_string()}),
+            )
+            .await?;
+            let t = task_json(&state, id).await?;
+            Ok((
+                StatusCode::BAD_GATEWAY,
+                Json(t.unwrap_or_else(|| json!({"error": e.to_string()}))),
+            )
+                .into_response())
+        }
+    }
 }
 
 pub async fn list_approvals(

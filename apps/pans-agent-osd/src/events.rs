@@ -66,6 +66,12 @@ pub async fn complete_task(
     .bind(error)
     .fetch_optional(&state.pool)
     .await?;
+    // Terminal completion drops the LLM checkpoint: only tasks left 'running'
+    // by startup recovery (interrupted) keep theirs for manual resume.
+    let _ = sqlx::query("DELETE FROM pans_task_checkpoints WHERE task_id = $1")
+        .bind(task_id)
+        .execute(&state.pool)
+        .await;
     // Record task duration (ms) once, as a coarse resource-usage trace.
     let _ = sqlx::query(
         "INSERT INTO pans_resource_usage (task_id, kind, amount) \

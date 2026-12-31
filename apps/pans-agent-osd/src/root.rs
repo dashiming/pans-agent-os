@@ -324,10 +324,161 @@ async fn wait_and_collect(
 // that records tool events to the DB and watches cancellation/timeout.
 // ---------------------------------------------------------------------------
 
+/// Per-tool-result character cap in the checkpoint transcript.
+const CHECKPOINT_TOOL_RESULT_CAP: usize = 16_000;
+
+/// Appended as a user message when resuming from a checkpoint after a kernel
+/// restart, telling the model to continue from the recorded progress.
+const CONTINUE_PROMPT: &str = "[系统提示] 上一次运行因内核重启被中断。请基于上面的进度从断点继续完成用户最初的任务；不要重复已经完成的只读操作；对有副作用的操作（写文件、删除、命令执行、HTTP 请求等）先检查当前状态再决定是否继续。";
+
+/// Synthetic tool result for a checkpoint tool_call whose result never landed.
+const INTERRUPTED_TOOL_RESULT: &str = r#"{"error":"previous run was interrupted before this tool returned a result; inspect current state before retrying side effects"}"#;
+
+/// Checkpoint transcript state guarded by the observer's mutex. `messages`
+/// mirrors the OpenAI message list; `pending_call` is the call id of an
+/// assistant tool_call whose result has not been recorded yet (a crash between
+/// ToolStart and ToolCall leaves exactly this dangling); `next_call` seeds
+/// synthetic call ids so they never collide with model-provided ones.
+struct CheckpointState {
+    messages: Vec<Value>,
+    pending_call: Option<String>,
+    next_call: usize,
+}
+
+/// Copy valid JSON objects from a checkpoint transcript, drop any leading
+/// system message (the runtime prepends a fresh one on resume), and repair
+/// dangling tool calls: every assistant `tool_calls` entry must have a
+/// matching later `role:"tool"` message with the same `tool_call_id`, or a
+/// synthetic interrupted-result tool message is inserted so the transcript
+/// stays a valid OpenAI tool-call sequence.
+fn normalize_checkpoint_messages(messages: &[Value]) -> Vec<Value> {
+    let filtered: Vec<Value> = messages
+        .iter()
+        .filter(|m| {
+            m.as_object().is_some_and(|obj| {
+                obj.get("role").and_then(|v| v.as_str()) != Some("system")
+            })
+        })
+        .cloned()
+        .collect();
+    let mut out: Vec<Value> = Vec::with_capacity(filtered.len());
+    let mut i = 0;
+    while i < filtered.len() {
+        let msg = &filtered[i];
+        out.push(msg.clone());
+        if msg.get("role").and_then(|v| v.as_str()) == Some("assistant") {
+            if let Some(calls) = msg.get("tool_calls").and_then(|v| v.as_array()) {
+                // Emit the assistant's existing tool results first, then append
+                // synthetic interrupted results for any unanswered call.
+                let start = i + 1;
+                let mut j = start;
+                while j < filtered.len()
+                    && filtered[j].get("role").and_then(|v| v.as_str()) == Some("tool")
+                {
+                    out.push(filtered[j].clone());
+                    j += 1;
+                }
+                let answered: Vec<&str> = filtered[start..j]
+                    .iter()
+                    .filter_map(|m| m.get("tool_call_id").and_then(|v| v.as_str()))
+                    .collect();
+                for call in calls {
+                    let Some(id) = call.get("id").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    if !answered.contains(&id) {
+                        out.push(json!({
+                            "role": "tool",
+                            "tool_call_id": id,
+                            "content": INTERRUPTED_TOOL_RESULT,
+                        }));
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Record the start of a tool call: unless a call is already pending, push an
+/// assistant message carrying a synthetic tool_calls array and mark its id
+/// pending. Returns the call id the matching tool result must use.
+fn append_tool_start(
+    messages: &mut Vec<Value>,
+    pending: &mut Option<String>,
+    next_call: &mut usize,
+    tool: &str,
+    args: &Value,
+) -> String {
+    if let Some(id) = pending.take() {
+        return id;
+    }
+    let id = format!("ckpt_call_{next_call}");
+    *next_call += 1;
+    messages.push(json!({
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [{
+            "id": id,
+            "type": "function",
+            "function": {"name": tool, "arguments": serde_json::to_string(args).unwrap_or_default()},
+        }],
+    }));
+    *pending = Some(id.clone());
+    id
+}
+
+/// Record a tool result, pairing it with the pending call id (or synthesizing
+/// the assistant message first when a ToolCall arrives without ToolStart).
+fn append_tool_result(
+    messages: &mut Vec<Value>,
+    pending: &mut Option<String>,
+    next_call: &mut usize,
+    tool: &str,
+    args: &Value,
+    result: &Value,
+) {
+    let id = match pending.take() {
+        Some(id) => id,
+        None => {
+            let id = append_tool_start(messages, pending, next_call, tool, args);
+            *pending = None;
+            id
+        }
+    };
+    let compact = serde_json::to_string(result).unwrap_or_default();
+    let (truncated, was_truncated) = ops::truncate_chars(&compact, CHECKPOINT_TOOL_RESULT_CAP);
+    let content = if was_truncated {
+        format!("{truncated}\n…(truncated)")
+    } else {
+        truncated
+    };
+    messages.push(json!({"role": "tool", "tool_call_id": id, "content": content}));
+}
+
+/// Persist the checkpoint transcript for a task (upsert). Checkpoint writes
+/// are best-effort: a failure is logged but never fails the task.
+async fn save_checkpoint(pool: &sqlx::PgPool, task_id: Uuid, messages: &[Value]) -> anyhow::Result<()> {
+    let value = serde_json::to_value(messages)?;
+    sqlx::query(
+        "INSERT INTO pans_task_checkpoints (task_id, messages, updated_at) VALUES ($1, $2, now()) \
+         ON CONFLICT (task_id) DO UPDATE SET messages = EXCLUDED.messages, updated_at = now()",
+    )
+    .bind(task_id)
+    .bind(&value)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 struct RootObserver<'a> {
     state: &'a AppState,
     task_id: Uuid,
     deadline: tokio::time::Instant,
+    checkpoint: tokio::sync::Mutex<CheckpointState>,
 }
 
 #[async_trait::async_trait]
@@ -344,6 +495,14 @@ impl RunObserver for RootObserver<'_> {
                         json!({"role": "assistant", "text": text}),
                     )
                     .await;
+                    let snapshot = {
+                        let mut guard = self.checkpoint.lock().await;
+                        guard.messages.push(json!({"role": "assistant", "content": text}));
+                        guard.messages.clone()
+                    };
+                    if let Err(e) = save_checkpoint(&self.state.pool, self.task_id, &snapshot).await {
+                        tracing::warn!("checkpoint save failed for task {}: {e:#}", self.task_id);
+                    }
                 }
             }
             RuntimeEvent::ToolStart { tool, args } => {
@@ -355,6 +514,19 @@ impl RunObserver for RootObserver<'_> {
                     json!({"tool": tool, "args": args}),
                 )
                 .await;
+                let snapshot = {
+                    let mut guard = self.checkpoint.lock().await;
+                    let CheckpointState {
+                        messages,
+                        pending_call,
+                        next_call,
+                    } = &mut *guard;
+                    append_tool_start(messages, pending_call, next_call, tool, args);
+                    messages.clone()
+                };
+                if let Err(e) = save_checkpoint(&self.state.pool, self.task_id, &snapshot).await {
+                    tracing::warn!("checkpoint save failed for task {}: {e:#}", self.task_id);
+                }
             }
             RuntimeEvent::ToolCall { tool, args, result } => {
                 let compact = serde_json::to_string(result).unwrap_or_default();
@@ -370,6 +542,19 @@ impl RunObserver for RootObserver<'_> {
                     json!({"tool": tool, "args": args, "result": preview}),
                 )
                 .await;
+                let snapshot = {
+                    let mut guard = self.checkpoint.lock().await;
+                    let CheckpointState {
+                        messages,
+                        pending_call,
+                        next_call,
+                    } = &mut *guard;
+                    append_tool_result(messages, pending_call, next_call, tool, args, result);
+                    messages.clone()
+                };
+                if let Err(e) = save_checkpoint(&self.state.pool, self.task_id, &snapshot).await {
+                    tracing::warn!("checkpoint save failed for task {}: {e:#}", self.task_id);
+                }
             }
         }
     }
@@ -483,7 +668,31 @@ async fn run_root_llm(
     model: RootModel,
     config: Value,
 ) -> anyhow::Result<()> {
-    let (history, context_tasks) = load_session_context(&state.pool, task_id).await?;
+    // Resume path: an interrupted root task keeps its checkpoint transcript
+    // (startup recovery never touches it), so replay it and tell the model to
+    // continue instead of rebuilding the conversation from session history.
+    let existing: Option<Value> =
+        sqlx::query_scalar("SELECT messages FROM pans_task_checkpoints WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let existing = existing.filter(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+    let resumed = existing.is_some();
+    let (mut messages, context_tasks) = match existing {
+        Some(arr) => {
+            let mut msgs = normalize_checkpoint_messages(arr.as_array().unwrap_or(&Vec::new()));
+            msgs.push(json!({"role": "user", "content": CONTINUE_PROMPT}));
+            (msgs, 0)
+        }
+        None => {
+            let (history, context_tasks) = load_session_context(&state.pool, task_id).await?;
+            let mut msgs = history;
+            // Session history (oldest-first) precedes the current prompt; run_turn
+            // prepends the system message, so messages[0] stays a user message.
+            msgs.push(json!({"role": "user", "content": prompt}));
+            (msgs, context_tasks)
+        }
+    };
     append_event(
         &state.pool,
         task_id,
@@ -495,6 +704,8 @@ async fn run_root_llm(
             "model": model.model,
             "endpoint": model.base_url,
             "context_tasks": context_tasks,
+            "resumed": resumed,
+            "checkpoint_messages": messages.len(),
         }),
     )
     .await?;
@@ -517,12 +728,17 @@ async fn run_root_llm(
         state: &state,
         task_id,
         deadline,
+        checkpoint: tokio::sync::Mutex::new(CheckpointState {
+            messages: messages.clone(),
+            pending_call: None,
+            next_call: messages.len(),
+        }),
     };
-
-    // Session history (oldest-first) precedes the current prompt; run_turn
-    // prepends the system message, so messages[0] stays a user message.
-    let mut messages = history;
-    messages.push(json!({"role": "user", "content": prompt}));
+    // Seed the checkpoint before the first model call so even a crash before
+    // any response is resumable.
+    if let Err(e) = save_checkpoint(&state.pool, task_id, &messages).await {
+        tracing::warn!("checkpoint seed failed for task {task_id}: {e:#}");
+    }
     let result = llm::run_turn(&state.http, &mut messages, &cfg, &cwd, &observer).await?;
 
     match result.aborted {
@@ -621,5 +837,145 @@ mod tests {
         assert_eq!(p.chars().count(), HISTORY_PROMPT_CAP);
         assert_eq!(r.chars().count(), HISTORY_RESULT_CAP);
         assert!(p.starts_with('x') && r.starts_with('y'));
+    }
+
+    fn assistant_tool_call(id: &str) -> Value {
+        json!({
+            "role": "assistant",
+            "content": "working",
+            "tool_calls": [{"id": id, "type": "function", "function": {"name": "shell", "arguments": "{}"}}],
+        })
+    }
+
+    fn tool_result(id: &str, content: &str) -> Value {
+        json!({"role": "tool", "tool_call_id": id, "content": content})
+    }
+
+    #[test]
+    fn normalize_injects_synthetic_result_for_dangling_call() {
+        let msgs = normalize_checkpoint_messages(&[
+            json!({"role": "user", "content": "do it"}),
+            assistant_tool_call("call_1"),
+        ]);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[2]["role"], json!("tool"));
+        assert_eq!(msgs[2]["tool_call_id"], json!("call_1"));
+        assert_eq!(msgs[2]["content"], json!(INTERRUPTED_TOOL_RESULT));
+    }
+
+    #[test]
+    fn normalize_keeps_valid_assistant_tool_pair_unchanged() {
+        let input = vec![
+            json!({"role": "user", "content": "do it"}),
+            assistant_tool_call("call_1"),
+            tool_result("call_1", "ok"),
+        ];
+        let msgs = normalize_checkpoint_messages(&input);
+        assert_eq!(msgs, input);
+    }
+
+    #[test]
+    fn normalize_strips_leading_system_message() {
+        let input = vec![
+            json!({"role": "system", "content": "old system prompt"}),
+            json!({"role": "user", "content": "hi"}),
+        ];
+        let msgs = normalize_checkpoint_messages(&input);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["role"], json!("user"));
+    }
+
+    #[test]
+    fn normalize_injects_only_for_unanswered_calls() {
+        // Two calls in one assistant message: first answered, second dangling.
+        let msgs = normalize_checkpoint_messages(&[
+            json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {"id": "a", "type": "function", "function": {"name": "shell", "arguments": "{}"}},
+                    {"id": "b", "type": "function", "function": {"name": "shell", "arguments": "{}"}},
+                ],
+            }),
+            tool_result("a", "ok"),
+        ]);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[1]["tool_call_id"], json!("a"));
+        assert_eq!(msgs[2]["role"], json!("tool"));
+        assert_eq!(msgs[2]["tool_call_id"], json!("b"));
+        assert_eq!(msgs[2]["content"], json!(INTERRUPTED_TOOL_RESULT));
+    }
+
+    #[test]
+    fn append_start_and_result_form_valid_pair() {
+        let mut messages = vec![json!({"role": "user", "content": "go"})];
+        let mut pending = None;
+        let mut next_call = 1;
+        let id = append_tool_start(
+            &mut messages,
+            &mut pending,
+            &mut next_call,
+            "shell",
+            &json!({"command": "ls"}),
+        );
+        assert_eq!(id, "ckpt_call_1");
+        assert_eq!(pending.as_deref(), Some("ckpt_call_1"));
+        append_tool_result(
+            &mut messages,
+            &mut pending,
+            &mut next_call,
+            "shell",
+            &json!({"command": "ls"}),
+            &json!({"stdout": "file.txt"}),
+        );
+        assert!(pending.is_none());
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1]["role"], json!("assistant"));
+        assert_eq!(messages[1]["tool_calls"][0]["id"], json!(id));
+        assert_eq!(messages[2]["role"], json!("tool"));
+        assert_eq!(messages[2]["tool_call_id"], json!(id));
+        assert_eq!(messages[2]["content"], json!(r#"{"stdout":"file.txt"}"#));
+        // The pair survives normalization untouched.
+        assert_eq!(normalize_checkpoint_messages(&messages), messages);
+    }
+
+    #[test]
+    fn append_result_without_start_synthesizes_call() {
+        let mut messages = Vec::new();
+        let mut pending = None;
+        let mut next_call = 0;
+        append_tool_result(
+            &mut messages,
+            &mut pending,
+            &mut next_call,
+            "shell",
+            &json!({}),
+            &json!({"ok": true}),
+        );
+        assert!(pending.is_none());
+        assert_eq!(messages[1]["role"], json!("tool"));
+        assert_eq!(messages[1]["tool_call_id"], json!("ckpt_call_0"));
+    }
+
+    #[test]
+    fn append_result_honors_truncation_cap() {
+        let mut messages = Vec::new();
+        let mut pending = None;
+        let mut next_call = 0;
+        let big = "x".repeat(CHECKPOINT_TOOL_RESULT_CAP + 500);
+        append_tool_result(
+            &mut messages,
+            &mut pending,
+            &mut next_call,
+            "shell",
+            &json!({}),
+            &json!({"data": big}),
+        );
+        let content = messages[1]["content"].as_str().unwrap();
+        assert!(content.ends_with("\n…(truncated)"));
+        // Cap + suffix; JSON escaping/wrapper costs a few chars of the cap.
+        assert!(content.len() > CHECKPOINT_TOOL_RESULT_CAP);
+        assert!(content.contains(&"x".repeat(CHECKPOINT_TOOL_RESULT_CAP - 32)));
+        assert!(!content.contains(&"x".repeat(CHECKPOINT_TOOL_RESULT_CAP + 1)));
     }
 }

@@ -23,6 +23,7 @@
     IconCopy,
     IconCheck,
     IconRefresh,
+    IconPlayerPlay,
     IconDots,
     IconPencil,
     IconTrash,
@@ -108,6 +109,7 @@
   let mobileSidebarOpen = $state(false);
   let copiedKey = $state('');
   let retrying = $state(false);
+  let resuming = $state(false);
 
   // console / dashboard
   let allTasks = $state([]);
@@ -665,6 +667,20 @@
       alert(e.message);
     } finally {
       retrying = false;
+    }
+  }
+  async function resumeTask(t) {
+    if (resuming || !t || !t.id) return;
+    resuming = true;
+    try {
+      await api('/tasks/' + t.id + '/resume', { method: 'POST', body: JSON.stringify({}) });
+      pinnedMsg = -1;
+      await loadChat(true);
+      await loadSessions();
+    } catch (e) {
+      alert(e.message);
+    } finally {
+      resuming = false;
     }
   }
   function startRename(s) {
@@ -1787,6 +1803,18 @@
                           </Tooltip.Trigger>
                           <Tooltip.Content>重试</Tooltip.Content>
                         </Tooltip.Root>
+                        {#if t.status === 'interrupted' && t.resumable}
+                          <Tooltip.Root>
+                            <Tooltip.Trigger>
+                              {#snippet child({ props })}
+                                <Button {...props} variant="ghost" size="icon-xs" class="msg-action-btn" onclick={() => resumeTask(t)} disabled={resuming} aria-label="从断点继续">
+                                  <IconPlayerPlay class="size-3.5" />
+                                </Button>
+                              {/snippet}
+                            </Tooltip.Trigger>
+                            <Tooltip.Content>从断点继续（保留已完成的工具调用）</Tooltip.Content>
+                          </Tooltip.Root>
+                        {/if}
                       </span>
                     </div>
                   </div>
