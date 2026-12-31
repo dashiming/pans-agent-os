@@ -1861,18 +1861,54 @@ pub async fn gitbest_projects(
     Ok(Json(crate::gitbest::projects(&state, category, query, sort, order).await?))
 }
 
-pub async fn gitbest_refresh(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+pub async fn gitbest_refresh(State(state): State<AppState>) -> ApiResult<Response> {
     let fetcher = match crate::gitbest::GitHubStarFetcher::from_env() {
         Some(f) => f,
         None => {
-            return Ok(Json(json!({
-                "ok": false,
-                "message": "GITHUB_TOKEN is not set; star refresh disabled",
-            })));
+            return Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok": false,
+                    "message": "GITHUB_TOKEN is not set; star refresh disabled",
+                })),
+            )
+                .into_response());
         }
     };
-    let updated = crate::gitbest::refresh_all(&state.pool, &fetcher).await?;
-    Ok(Json(json!({ "ok": true, "updated": updated })))
+    // Findings #7/#10: the refresh walks every catalog repo over the network
+    // (minutes at scale), so it must not run inside the request. Take the
+    // in-flight guard up front (409 when a pass is already running — no
+    // second pass may interleave and write stale values over fresher ones),
+    // then spawn the pass and acknowledge with 202.
+    if !crate::gitbest::try_acquire_refresh_guard() {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "message": "a star refresh is already in flight; try again later",
+            })),
+        )
+            .into_response());
+    }
+    let pool = state.pool.clone();
+    let fetcher = std::sync::Arc::new(fetcher);
+    tokio::spawn(async move {
+        let res = crate::gitbest::refresh_all(&pool, fetcher.as_ref()).await;
+        crate::gitbest::release_refresh_guard();
+        match res {
+            Ok(n) => tracing::info!("gitbest manual refresh: updated stars for {n} projects"),
+            Err(e) => tracing::warn!("gitbest manual refresh failed: {e:#}"),
+        }
+    });
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "ok": true,
+            "accepted": true,
+            "message": "star refresh started in the background",
+        })),
+    )
+        .into_response())
 }
 
 pub async fn create_plugin(

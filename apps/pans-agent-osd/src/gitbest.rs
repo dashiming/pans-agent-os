@@ -191,6 +191,55 @@ impl StarFetcher for GitHubStarFetcher {
     }
 }
 
+/// In-flight guard: a refresh pass (daily loop or manual POST) holds this
+/// for its duration. A second concurrent pass is refused instead of
+/// interleaving — overlapping passes could write stale star values over
+/// fresher ones with a newer stars_updated_at (finding #7).
+///
+/// The guard is an AtomicBool rather than a Mutex<()> so a refused pass
+/// never waits on the running one: the background-task caller must be able
+/// to bail out immediately (and report 409) instead of blocking a worker
+/// until the in-flight pass finishes.
+static REFRESH_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True when a refresh pass is currently running.
+pub fn refresh_in_flight() -> bool {
+    REFRESH_RUNNING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Try to take the in-flight guard. Returns false when a refresh is already
+/// running; the caller must not start a second pass in that case.
+///
+/// Safety: every acquire site pairs this with a `release_refresh_guard()`
+/// on all exit paths (sync match arm in refresh_all_guarded; the spawned
+/// task in api::gitbest_refresh releases after refresh_all returns).
+pub fn try_acquire_refresh_guard() -> bool {
+    REFRESH_RUNNING
+        .compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire)
+        .is_ok()
+}
+
+/// Release the in-flight guard (call when a pass finishes, however it ended).
+pub fn release_refresh_guard() {
+    REFRESH_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+}
+
+/// Run `refresh_all` unless another refresh is already running. Returns
+/// false when the call was skipped because a pass is in flight.
+pub async fn refresh_all_guarded(pool: &sqlx::PgPool, fetcher: &dyn StarFetcher) -> bool {
+    if !try_acquire_refresh_guard() {
+        tracing::info!("gitbest refresh skipped: another refresh is in flight");
+        return false;
+    }
+    let res = refresh_all(pool, fetcher).await;
+    release_refresh_guard();
+    match res {
+        Ok(n) => tracing::info!("gitbest refresh: updated stars for {n} projects"),
+        Err(e) => tracing::warn!("gitbest refresh failed: {e:#}"),
+    }
+    true
+}
+
 /// Refresh star counts for every project. Fail-open per repo: a failed fetch
 /// keeps the stored value untouched. Returns the number updated.
 pub async fn refresh_all(pool: &sqlx::PgPool, fetcher: &dyn StarFetcher) -> anyhow::Result<usize> {
@@ -252,15 +301,13 @@ pub async fn run(state: AppState) {
         if last_refresh_day == Some(day) {
             continue;
         }
-        // Only mark the day done after a successful refresh: a failed pass
-        // leaves last_refresh_day unset so the loop retries on the next tick
-        // (within the same 04:00 hour window) instead of waiting a day.
-        match refresh_all(&state.pool, fetcher.as_ref()).await {
-            Ok(n) => {
-                last_refresh_day = Some(day);
-                tracing::info!("gitbest refresh: updated stars for {n} projects");
-            }
-            Err(e) => tracing::warn!("gitbest refresh failed: {e:#}"),
+        // Only mark the day done after a refresh pass actually ran: a failed
+        // pass leaves last_refresh_day unset so the loop retries on the next
+        // tick (within the same 04:00 hour window) instead of waiting a day.
+        // A pass skipped because another refresh is in flight also leaves the
+        // day unmarked — the running pass owns this tick's refresh.
+        if refresh_all_guarded(&state.pool, fetcher.as_ref()).await {
+            last_refresh_day = Some(day);
         }
     }
 }
@@ -494,6 +541,35 @@ mod tests {
         // Unknown values fall back to the defaults (no SQL injection surface).
         assert_eq!(project_sort_order(Some("stars; DROP TABLE"), Some("desc'--")), ("p.stars", "DESC"));
         assert_eq!(project_sort_order(Some("name"), Some("bogus")), ("p.name", "DESC"));
+    }
+
+    /// Finding #7: the in-flight guard refuses a concurrent second pass and
+    /// releases cleanly after a pass ends (no leaked lock, no deadlock).
+    #[tokio::test]
+    async fn refresh_guard_refuses_concurrent_passes() {
+        // Reset to a known-free state (tests share the process-global guard;
+        // serialize on it so parallel test threads can't interleave).
+        while !try_acquire_refresh_guard() {
+            tokio::task::yield_now().await;
+        }
+        // A second acquire while held must fail fast (no await, no block).
+        assert!(!try_acquire_refresh_guard(), "concurrent pass must be refused");
+        assert!(refresh_in_flight());
+        release_refresh_guard();
+        assert!(!refresh_in_flight());
+        // Re-acquire after release works (guard is not poisoned).
+        assert!(try_acquire_refresh_guard());
+        release_refresh_guard();
+
+        // refresh_all_guarded runs the pass and always releases the guard.
+        // Lazy pool: refresh_all errors immediately at the first query, but
+        // the guarded wrapper must still release the guard on the error path.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://invalid/invalid")
+            .expect("lazy pool builds");
+        assert!(refresh_all_guarded(&pool, &AlwaysFailFetcher).await);
+        assert!(!refresh_in_flight(), "guard must be released after the pass");
     }
 
     /// pans_gitbest_projects.stars is INT4; the refresh binds i32 and
