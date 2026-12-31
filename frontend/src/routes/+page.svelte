@@ -17,6 +17,7 @@
   import Spark from '$lib/components/charts/Spark.svelte';
   import { chartPalette, chartStatusColors, cssToken } from '$lib/chartTheme.js';
   import { canonicalKind, kindLabel, kindIcon, kindColor } from '$lib/agentKinds.js';
+  import GitBestSection from '$lib/GitBestSection.svelte';
   import {
     IconSearch,
     IconMenu2,
@@ -2383,6 +2384,9 @@
             </div>
           </section>
         </div>
+      </section>
+      <section style="margin-top:14px">
+        <GitBestSection getToken={() => token} />
       </section>
     </div>
   </div>
