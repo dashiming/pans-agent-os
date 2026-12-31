@@ -1,0 +1,800 @@
+{
+  "categories": [
+    {
+      "id": "ai-llm",
+      "name": "AI / LLM",
+      "sort": 1
+    },
+    {
+      "id": "dev-tools",
+      "name": "开发工具",
+      "sort": 2
+    },
+    {
+      "id": "databases",
+      "name": "数据库",
+      "sort": 3
+    },
+    {
+      "id": "self-hosted",
+      "name": "自托管",
+      "sort": 4
+    },
+    {
+      "id": "security",
+      "name": "安全",
+      "sort": 5
+    },
+    {
+      "id": "games-engine",
+      "name": "游戏 / 引擎",
+      "sort": 6
+    },
+    {
+      "id": "media",
+      "name": "媒体处理",
+      "sort": 7
+    },
+    {
+      "id": "productivity",
+      "name": "效率工具",
+      "sort": 8
+    },
+    {
+      "id": "learning",
+      "name": "学习资源",
+      "sort": 9
+    },
+    {
+      "id": "system-tools",
+      "name": "系统工具",
+      "sort": 10
+    }
+  ],
+  "projects": [
+    {
+      "id": "ollama/ollama",
+      "category_id": "ai-llm",
+      "name": "Ollama",
+      "description": "在本地一键运行大语言模型的命令行工具",
+      "repo_url": "https://github.com/ollama/ollama",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "open-webui/open-webui",
+      "category_id": "ai-llm",
+      "name": "Open WebUI",
+      "description": "可完全离线使用的 ChatGPT 风格自托管 AI 界面",
+      "repo_url": "https://github.com/open-webui/open-webui",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "langchain-ai/langchain",
+      "category_id": "ai-llm",
+      "name": "LangChain",
+      "description": "构建 LLM 驱动应用的主流开发框架",
+      "repo_url": "https://github.com/langchain-ai/langchain",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "vllm-project/vllm",
+      "category_id": "ai-llm",
+      "name": "vLLM",
+      "description": "高吞吐、显存高效的 LLM 推理与服务引擎",
+      "repo_url": "https://github.com/vllm-project/vllm",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "huggingface/transformers",
+      "category_id": "ai-llm",
+      "name": "Transformers",
+      "description": "Hugging Face 出品的预训练模型统一库",
+      "repo_url": "https://github.com/huggingface/transformers",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "ggml-org/llama.cpp",
+      "category_id": "ai-llm",
+      "name": "llama.cpp",
+      "description": "纯 C/C++ 实现的高性能本地 LLM 推理",
+      "repo_url": "https://github.com/ggml-org/llama.cpp",
+      "language": "C++",
+      "featured": true
+    },
+    {
+      "id": "microsoft/DeepSpeed",
+      "category_id": "ai-llm",
+      "name": "DeepSpeed",
+      "description": "微软出品的深度学习优化与大规模训练库",
+      "repo_url": "https://github.com/microsoft/DeepSpeed",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "comfyanonymous/ComfyUI",
+      "category_id": "ai-llm",
+      "name": "ComfyUI",
+      "description": "节点式 Stable Diffusion 工作流编辑器",
+      "repo_url": "https://github.com/comfyanonymous/ComfyUI",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "langgenius/dify",
+      "category_id": "ai-llm",
+      "name": "Dify",
+      "description": "生产级 LLM 应用创新平台,可视化编排",
+      "repo_url": "https://github.com/langgenius/dify",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "Significant-Gravitas/AutoGPT",
+      "category_id": "ai-llm",
+      "name": "AutoGPT",
+      "description": "让 GPT 自主完成复杂任务的实验性框架",
+      "repo_url": "https://github.com/Significant-Gravitas/AutoGPT",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "openai/codex",
+      "category_id": "ai-llm",
+      "name": "OpenAI Codex CLI",
+      "description": "OpenAI 官方的终端 AI 编程助手",
+      "repo_url": "https://github.com/openai/codex",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "HqWu-HITCS/Awesome-Chinese-LLM",
+      "category_id": "ai-llm",
+      "name": "Chinese-LLM",
+      "description": "中文大模型资源合集",
+      "repo_url": "https://github.com/HqWu-HITCS/Awesome-Chinese-LLM",
+      "language": "Markdown"
+    },
+    {
+      "id": "microsoft/vscode",
+      "category_id": "dev-tools",
+      "name": "VS Code",
+      "description": "微软开源的跨平台代码编辑器",
+      "repo_url": "https://github.com/microsoft/vscode",
+      "language": "TypeScript",
+      "featured": true
+    },
+    {
+      "id": "neovim/neovim",
+      "category_id": "dev-tools",
+      "name": "Neovim",
+      "description": "重构版 Vim,现代插件生态的终端编辑器",
+      "repo_url": "https://github.com/neovim/neovim",
+      "language": "Vim Script",
+      "featured": true
+    },
+    {
+      "id": "junegunn/fzf",
+      "category_id": "dev-tools",
+      "name": "fzf",
+      "description": "通用命令行模糊查找器,万物可搜",
+      "repo_url": "https://github.com/junegunn/fzf",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "sharkdp/bat",
+      "category_id": "dev-tools",
+      "name": "bat",
+      "description": "带语法高亮与 git 集成的 cat 替代",
+      "repo_url": "https://github.com/sharkdp/bat",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "sharkdp/fd",
+      "category_id": "dev-tools",
+      "name": "fd",
+      "description": "更快、更友好的 find 替代",
+      "repo_url": "https://github.com/sharkdp/fd",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "BurntSushi/ripgrep",
+      "category_id": "dev-tools",
+      "name": "ripgrep",
+      "description": "按行递归搜索的正则利器,速度极快",
+      "repo_url": "https://github.com/BurntSushi/ripgrep",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "jqlang/jq",
+      "category_id": "dev-tools",
+      "name": "jq",
+      "description": "命令行 JSON 处理瑞士军刀",
+      "repo_url": "https://github.com/jqlang/jq",
+      "language": "C",
+      "featured": true
+    },
+    {
+      "id": "starship/starship",
+      "category_id": "dev-tools",
+      "name": "Starship",
+      "description": "跨 shell 的极速可定制命令提示符",
+      "repo_url": "https://github.com/starship/starship",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "denoland/deno",
+      "category_id": "dev-tools",
+      "name": "Deno",
+      "description": "安全的现代 JS/TS 运行时",
+      "repo_url": "https://github.com/denoland/deno",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "astral-sh/uv",
+      "category_id": "dev-tools",
+      "name": "uv",
+      "description": "Astral 出品的极速 Python 包与项目管理器",
+      "repo_url": "https://github.com/astral-sh/uv",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "ohmyzsh/ohmyzsh",
+      "category_id": "dev-tools",
+      "name": "oh-my-zsh",
+      "description": "最受欢迎的 Zsh 配置框架",
+      "repo_url": "https://github.com/ohmyzsh/ohmyzsh",
+      "language": "Shell",
+      "featured": true
+    },
+    {
+      "id": "pingcap/tidb",
+      "category_id": "databases",
+      "name": "TiDB",
+      "description": "开源分布式 HTAP 数据库,兼容 MySQL",
+      "repo_url": "https://github.com/pingcap/tidb",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "redis/redis",
+      "category_id": "databases",
+      "name": "Redis",
+      "description": "内存键值数据库,缓存与消息队列利器",
+      "repo_url": "https://github.com/redis/redis",
+      "language": "C",
+      "featured": true
+    },
+    {
+      "id": "ClickHouse/ClickHouse",
+      "category_id": "databases",
+      "name": "ClickHouse",
+      "description": "高性能列式 OLAP 数据库",
+      "repo_url": "https://github.com/ClickHouse/ClickHouse",
+      "language": "C++",
+      "featured": true
+    },
+    {
+      "id": "elastic/elasticsearch",
+      "category_id": "databases",
+      "name": "Elasticsearch",
+      "description": "分布式搜索与分析引擎",
+      "repo_url": "https://github.com/elastic/elasticsearch",
+      "language": "Java",
+      "featured": true
+    },
+    {
+      "id": "prometheus/prometheus",
+      "category_id": "databases",
+      "name": "Prometheus",
+      "description": "云原生监控与时序数据库标准",
+      "repo_url": "https://github.com/prometheus/prometheus",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "influxdata/influxdb",
+      "category_id": "databases",
+      "name": "InfluxDB",
+      "description": "专为指标与事件打造的时序数据库",
+      "repo_url": "https://github.com/influxdata/influxdb",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "duckdb/duckdb",
+      "category_id": "databases",
+      "name": "DuckDB",
+      "description": "嵌入式分析型 SQL 数据库,快如闪电",
+      "repo_url": "https://github.com/duckdb/duckdb",
+      "language": "C++",
+      "featured": true
+    },
+    {
+      "id": "timescale/timescaledb",
+      "category_id": "databases",
+      "name": "TimescaleDB",
+      "description": "基于 PostgreSQL 的开源时序数据库",
+      "repo_url": "https://github.com/timescale/timescaledb",
+      "language": "C",
+      "featured": true
+    },
+    {
+      "id": "cockroachdb/cockroach",
+      "category_id": "databases",
+      "name": "CockroachDB",
+      "description": "云原生分布式 SQL 数据库",
+      "repo_url": "https://github.com/cockroachdb/cockroach",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "citusdata/citus",
+      "category_id": "databases",
+      "name": "Citus",
+      "description": "PostgreSQL 的分布式扩展,水平扩展分析负载",
+      "repo_url": "https://github.com/citusdata/citus",
+      "language": "C"
+    },
+    {
+      "id": "nextcloud/server",
+      "category_id": "self-hosted",
+      "name": "Nextcloud",
+      "description": "自托管文件同步与协作平台,私有云首选",
+      "repo_url": "https://github.com/nextcloud/server",
+      "language": "PHP",
+      "featured": true
+    },
+    {
+      "id": "immich-app/immich",
+      "category_id": "self-hosted",
+      "name": "Immich",
+      "description": "自托管的高性能照片与视频备份方案",
+      "repo_url": "https://github.com/immich-app/immich",
+      "language": "TypeScript",
+      "featured": true
+    },
+    {
+      "id": "jellyfin/jellyfin",
+      "category_id": "self-hosted",
+      "name": "Jellyfin",
+      "description": "完全免费的自托管媒体系统",
+      "repo_url": "https://github.com/jellyfin/jellyfin",
+      "language": "C#",
+      "featured": true
+    },
+    {
+      "id": "home-assistant/core",
+      "category_id": "self-hosted",
+      "name": "Home Assistant",
+      "description": "本地优先的开源家庭自动化平台",
+      "repo_url": "https://github.com/home-assistant/core",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "go-gitea/gitea",
+      "category_id": "self-hosted",
+      "name": "Gitea",
+      "description": "轻量级自托管 Git 服务,极省资源",
+      "repo_url": "https://github.com/go-gitea/gitea",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "forgejo/forgejo",
+      "category_id": "self-hosted",
+      "name": "Forgejo",
+      "description": "社区驱动的 Gitea 硬分支,完全去中心化",
+      "repo_url": "https://github.com/forgejo/forgejo",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "minio/minio",
+      "category_id": "self-hosted",
+      "name": "MinIO",
+      "description": "高性能 S3 兼容对象存储",
+      "repo_url": "https://github.com/minio/minio",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "wiretrustee/wiretrustee",
+      "category_id": "self-hosted",
+      "name": "WireTrustee",
+      "description": "自托管的零信任内网组网工具",
+      "repo_url": "https://github.com/wiretrustee/wiretrustee",
+      "language": "Go"
+    },
+    {
+      "id": "searxng/searxng",
+      "category_id": "self-hosted",
+      "name": "SearXNG",
+      "description": "自托管的隐私元搜索引擎",
+      "repo_url": "https://github.com/searxng/searxng",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "umami-software/umami",
+      "category_id": "self-hosted",
+      "name": "Umami",
+      "description": "简洁的自托管网站流量分析",
+      "repo_url": "https://github.com/umami-software/umami",
+      "language": "JavaScript"
+    },
+    {
+      "id": "dani-garcia/vaultwarden",
+      "category_id": "self-hosted",
+      "name": "Vaultwarden",
+      "description": "轻量 Bitwarden 兼容密码管理服务",
+      "repo_url": "https://github.com/dani-garcia/vaultwarden",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "n8n-io/n8n",
+      "category_id": "self-hosted",
+      "name": "n8n",
+      "description": "可自托管的工作流自动化平台",
+      "repo_url": "https://github.com/n8n-io/n8n",
+      "language": "TypeScript",
+      "featured": true
+    },
+    {
+      "id": "openssl/openssl",
+      "category_id": "security",
+      "name": "OpenSSL",
+      "description": "主流的 TLS/SSL 与加密算法库",
+      "repo_url": "https://github.com/openssl/openssl",
+      "language": "C",
+      "featured": true
+    },
+    {
+      "id": "tailscale/tailscale",
+      "category_id": "security",
+      "name": "Tailscale",
+      "description": "基于 WireGuard 的零配置组网工具",
+      "repo_url": "https://github.com/tailscale/tailscale",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "wireguard/wireguard-go",
+      "category_id": "security",
+      "name": "wireguard-go",
+      "description": "WireGuard 的纯 Go 实现",
+      "repo_url": "https://github.com/WireGuard/wireguard-go",
+      "language": "Go"
+    },
+    {
+      "id": "signalapp/Signal-Android",
+      "category_id": "security",
+      "name": "Signal Android",
+      "description": "端到端加密的开源即时通讯客户端",
+      "repo_url": "https://github.com/signalapp/Signal-Android",
+      "language": "Java",
+      "featured": true
+    },
+    {
+      "id": "godotengine/godot",
+      "category_id": "games-engine",
+      "name": "Godot",
+      "description": "完全免费的全功能开源游戏引擎",
+      "repo_url": "https://github.com/godotengine/godot",
+      "language": "C++",
+      "featured": true
+    },
+    {
+      "id": "Cataclysm-DDA/Cataclysm-DDA",
+      "category_id": "games-engine",
+      "name": "Cataclysm: DDA",
+      "description": "深度的后末日 roguelike 生存游戏",
+      "repo_url": "https://github.com/Cataclysm-DDA/Cataclysm-DDA",
+      "language": "C++"
+    },
+    {
+      "id": "etlegacy/etlegacy",
+      "category_id": "games-engine",
+      "name": "ET: Legacy",
+      "description": "重返德军总部多人游戏的开源重制",
+      "repo_url": "https://github.com/etlegacy/etlegacy",
+      "language": "C"
+    },
+    {
+      "id": "mltframework/shotcut",
+      "category_id": "games-engine",
+      "name": "Shotcut",
+      "description": "跨平台开源非线性视频编辑器",
+      "repo_url": "https://github.com/mltframework/shotcut",
+      "language": "C++",
+      "featured": true
+    },
+    {
+      "id": "minetest/minetest",
+      "category_id": "games-engine",
+      "name": "Minetest",
+      "description": "开源体素沙盒游戏引擎与游戏",
+      "repo_url": "https://github.com/minetest/minetest",
+      "language": "C++",
+      "featured": true
+    },
+    {
+      "id": "pcsx2/pcsx2",
+      "category_id": "games-engine",
+      "name": "PCSX2",
+      "description": "PlayStation 2 开源模拟器",
+      "repo_url": "https://github.com/pcsx2/pcsx2",
+      "language": "C++",
+      "featured": true
+    },
+    {
+      "id": "dolphin-emu/dolphin",
+      "category_id": "games-engine",
+      "name": "Dolphin",
+      "description": "GameCube/Wii 开源模拟器",
+      "repo_url": "https://github.com/dolphin-emu/dolphin",
+      "language": "C++",
+      "featured": true
+    },
+    {
+      "id": "FFmpeg/FFmpeg",
+      "category_id": "media",
+      "name": "FFmpeg",
+      "description": "音视频处理事实标准的命令行套件",
+      "repo_url": "https://github.com/FFmpeg/FFmpeg",
+      "language": "C",
+      "featured": true
+    },
+    {
+      "id": "obsproject/obs-studio",
+      "category_id": "media",
+      "name": "OBS Studio",
+      "description": "开源直播推流与录屏软件",
+      "repo_url": "https://github.com/obsproject/obs-studio",
+      "language": "C++",
+      "featured": true
+    },
+    {
+      "id": "HandBrake/HandBrake",
+      "category_id": "media",
+      "name": "HandBrake",
+      "description": "popular 开源视频转码工具",
+      "repo_url": "https://github.com/HandBrake/HandBrake",
+      "language": "C",
+      "featured": true
+    },
+    {
+      "id": "mpv-player/mpv",
+      "category_id": "media",
+      "name": "mpv",
+      "description": "极客向免费开源跨平台播放器",
+      "repo_url": "https://github.com/mpv-player/mpv",
+      "language": "C",
+      "featured": true
+    },
+    {
+      "id": "audacity/audacity",
+      "category_id": "media",
+      "name": "Audacity",
+      "description": "免费开源的数字音频编辑软件",
+      "repo_url": "https://github.com/audacity/audacity",
+      "language": "C++",
+      "featured": true
+    },
+    {
+      "id": "pnggroup/libpng",
+      "category_id": "media",
+      "name": "libpng",
+      "description": "PNG 图像编解码参考库",
+      "repo_url": "https://github.com/pnggroup/libpng",
+      "language": "C"
+    },
+    {
+      "id": "excalidraw/excalidraw",
+      "category_id": "productivity",
+      "name": "Excalidraw",
+      "description": "手绘风格的在线虚拟白板",
+      "repo_url": "https://github.com/excalidraw/excalidraw",
+      "language": "TypeScript",
+      "featured": true
+    },
+    {
+      "id": "AppFlowy-IO/AppFlowy",
+      "category_id": "productivity",
+      "name": "AppFlowy",
+      "description": "开源的 Notion 替代品,本地优先",
+      "repo_url": "https://github.com/AppFlowy-IO/AppFlowy",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "mattermost-community/focalboard",
+      "category_id": "productivity",
+      "name": "Focalboard",
+      "description": "开源项目与任务管理看板",
+      "repo_url": "https://github.com/mattermost-community/focalboard",
+      "language": "TypeScript"
+    },
+    {
+      "id": "logseq/logseq",
+      "category_id": "productivity",
+      "name": "Logseq",
+      "description": "隐私优先的开源知识管理与笔记",
+      "repo_url": "https://github.com/logseq/logseq",
+      "language": "Clojure",
+      "featured": true
+    },
+    {
+      "id": "siyuan-note/siyuan",
+      "category_id": "productivity",
+      "name": "思源笔记",
+      "description": "本地优先的双链块级笔记应用",
+      "repo_url": "https://github.com/siyuan-note/siyuan",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "toeverything/AFFiNE",
+      "category_id": "productivity",
+      "name": "AFFiNE",
+      "description": "开源的下一代文档与知识图谱协作",
+      "repo_url": "https://github.com/toeverything/AFFiNE",
+      "language": "TypeScript",
+      "featured": true
+    },
+    {
+      "id": "outline/outline",
+      "category_id": "productivity",
+      "name": "Outline",
+      "description": "团队知识库与 Wiki 协作工具",
+      "repo_url": "https://github.com/outline/outline",
+      "language": "TypeScript",
+      "featured": true
+    },
+    {
+      "id": "mattermost/mattermost",
+      "category_id": "productivity",
+      "name": "Mattermost",
+      "description": "开源的团队沟通协作平台",
+      "repo_url": "https://github.com/mattermost/mattermost",
+      "language": "Go",
+      "featured": true
+    },
+    {
+      "id": "jlevy/the-art-of-command-line",
+      "category_id": "learning",
+      "name": "命令行艺术",
+      "description": "最流行的命令行技巧中文教程",
+      "repo_url": "https://github.com/jlevy/the-art-of-command-line",
+      "language": "Markdown",
+      "featured": true
+    },
+    {
+      "id": "ossu/computer-science",
+      "category_id": "learning",
+      "name": "OSSU CS",
+      "description": "自学计算机科学学位的自由课程路径",
+      "repo_url": "https://github.com/ossu/computer-science",
+      "language": "HTML",
+      "featured": true
+    },
+    {
+      "id": "freeCodeCamp/freeCodeCamp",
+      "category_id": "learning",
+      "name": "freeCodeCamp",
+      "description": "开源的编程学习与认证平台",
+      "repo_url": "https://github.com/freeCodeCamp/freeCodeCamp",
+      "language": "TypeScript",
+      "featured": true
+    },
+    {
+      "id": "codecrafters-io/build-your-own-x",
+      "category_id": "learning",
+      "name": "Build Your Own X",
+      "description": "从零实现各类经典技术的教程合集",
+      "repo_url": "https://github.com/codecrafters-io/build-your-own-x",
+      "language": "Markdown",
+      "featured": true
+    },
+    {
+      "id": "kamranahmedse/design-patterns-for-humans",
+      "category_id": "learning",
+      "name": "Design Patterns for Humans",
+      "description": "给普通人的设计模式图解教程",
+      "repo_url": "https://github.com/kamranahmedse/design-patterns-for-humans",
+      "language": "HTML"
+    },
+    {
+      "id": "jwasham/coding-interview-university",
+      "category_id": "learning",
+      "name": "Coding Interview University",
+      "description": "工程师面试准备学习计划",
+      "repo_url": "https://github.com/jwasham/coding-interview-university",
+      "language": "Markdown"
+    },
+    {
+      "id": "EbookFoundation/free-programming-books",
+      "category_id": "learning",
+      "name": "免费编程书籍",
+      "description": "按语言分类的免费编程书籍合集",
+      "repo_url": "https://github.com/EbookFoundation/free-programming-books",
+      "language": "Markdown",
+      "featured": true
+    },
+    {
+      "id": "tmux/tmux",
+      "category_id": "system-tools",
+      "name": "tmux",
+      "description": "终端复用器,会话保持与分屏",
+      "repo_url": "https://github.com/tmux/tmux",
+      "language": "C",
+      "featured": true
+    },
+    {
+      "id": "zellij-org/zellij",
+      "category_id": "system-tools",
+      "name": "Zellij",
+      "description": "Rust 编写的现代终端工作区",
+      "repo_url": "https://github.com/zellij-org/zellij",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "htop-dev/htop",
+      "category_id": "system-tools",
+      "name": "htop",
+      "description": "curses 交互式进程查看器",
+      "repo_url": "https://github.com/htop-dev/htop",
+      "language": "C",
+      "featured": true
+    },
+    {
+      "id": "aristocratos/bpytop",
+      "category_id": "system-tools",
+      "name": "bpytop",
+      "description": "美观的资源监控终端工具",
+      "repo_url": "https://github.com/aristocratos/bpytop",
+      "language": "Python",
+      "featured": true
+    },
+    {
+      "id": "topgrade-rs/topgrade",
+      "category_id": "system-tools",
+      "name": "topgrade",
+      "description": "一站式系统升级工具",
+      "repo_url": "https://github.com/topgrade-rs/topgrade",
+      "language": "Rust",
+      "featured": true
+    },
+    {
+      "id": "snapcore/snapd",
+      "category_id": "system-tools",
+      "name": "snapd",
+      "description": "Ubuntu 的 snap 包管理守护进程",
+      "repo_url": "https://github.com/snapcore/snapd",
+      "language": "Go"
+    },
+    {
+      "id": "systemd/systemd",
+      "category_id": "system-tools",
+      "name": "systemd",
+      "description": "Linux 系统与服务管理器",
+      "repo_url": "https://github.com/systemd/systemd",
+      "language": "C",
+      "featured": true
+    }
+  ]
+}

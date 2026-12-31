@@ -3,6 +3,7 @@ mod api;
 mod config;
 mod events;
 mod evolution;
+mod gitbest;
 mod gitguard;
 mod hosts;
 mod herdr;
@@ -290,6 +291,16 @@ async fn main() -> anyhow::Result<()> {
     let otel_provider = init_tracing()?;
 
     let cfg = Config::from_env();
+    // Finding #3 (pre-existing, deployment-mitigated): the API token defaults
+    // to a well-known dev value when PANS_API_TOKEN is unset. Production .env
+    // sets a real token, but a misconfigured deploy would expose the API
+    // unauthenticated — make that visible at startup instead of silent.
+    if cfg.api_token == "pans-dev-api-token" {
+        tracing::warn!(
+            "PANS_API_TOKEN is not set — using the default dev token; \
+             set a strong token in production"
+        );
+    }
     let workspace = PathBuf::from(&cfg.workspace_dir);
     std::fs::create_dir_all(&workspace).context("create workspace dir")?;
     std::fs::create_dir_all(&cfg.artifacts_dir).context("create artifacts dir")?;
@@ -372,6 +383,20 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("task checkpoints schema")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0019_gitbest.sql"))
+        .execute(&pool)
+        .await
+        .context("gitbest catalog schema")?;
+    {
+        // GitBest seed: idempotent (ON CONFLICT DO NOTHING), never overwrites.
+        let seed = gitbest::SeedData::parse(gitbest::SEED_JSON)
+            .context("parse gitbest seed")?;
+        gitbest::validate_seed(&seed).map_err(|e| anyhow::anyhow!("validate gitbest seed: {e}"))?;
+        let n = gitbest::apply_seed(&pool, &seed).await.context("apply gitbest seed")?;
+        if n > 0 {
+            tracing::info!("gitbest seed: inserted {n} new rows");
+        }
+    }
     let local_label = crate::models::local_machine_label(&cfg);
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = '' OR host = $2")
         .bind(&local_label)
@@ -440,6 +465,8 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(mine::run_mine(st.clone()));
             // Self-evolution daily window loop (EVOLUTION_ENABLED gate, default off).
             tokio::spawn(evolution::run(st.clone(), evo));
+            // GitBest daily star refresh (04:00 UTC+8; idle without GITHUB_TOKEN).
+            tokio::spawn(gitbest::run(st.clone()));
             // Periodic Herdr runtime status refresh (agents changed outside the kernel).
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -495,6 +522,9 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Authenticated API routes. The auth gate is a route_layer (not a layer),
+    // so it applies only to the routes defined below it — this lets the public
+    // GitBest GET routes ride the same /pans/api nest without inheriting auth.
     let api_routes: Router<AppState> = Router::new()
         .route("/agents", get(api::list_agents).post(api::register_agent))
         .route("/agent-context", get(api::agent_context))
@@ -529,13 +559,22 @@ async fn main() -> anyhow::Result<()> {
         .route("/plugins/{id}", get(api::get_plugin).patch(api::patch_plugin))
         .route("/plugins/{id}/check", post(api::check_plugin))
         .route("/plugins/{id}/update", post(api::update_plugin))
+        .route("/plugins", post(api::create_plugin))
+        .route("/gitbest/refresh", post(api::gitbest_refresh))
         .route("/hosts/memory", get(api::host_memory))
         .route("/evolution/report", get(api::evolution_report))
         .route("/kernel/restart", post(api::restart_kernel))
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             api::api_auth,
         ));
+
+    // GitBest catalog read-only query routes: no auth, same as /pans/healthz.
+    // They live in api_routes (single /pans/api nest) *after* the auth
+    // route_layer, so route_layer semantics leave them unauthenticated.
+    let api_routes = api_routes
+        .route("/gitbest/categories", get(api::gitbest_categories))
+        .route("/gitbest/projects", get(api::gitbest_projects));
 
     let index = PathBuf::from(&cfg.frontend_dir).join("index.html");
     let static_service = ServeDir::new(&cfg.frontend_dir).fallback(ServeFile::new(index));
