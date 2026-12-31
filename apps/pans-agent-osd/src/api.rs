@@ -1843,3 +1843,44 @@ pub async fn mcp_auth(
 pub fn internal_error(e: impl std::fmt::Display) -> ApiError {
     ApiError(e.to_string())
 }
+
+// --- GitBest catalog --------------------------------------------------------
+
+pub async fn gitbest_categories(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::gitbest::categories(&state).await?))
+}
+
+pub async fn gitbest_projects(
+    State(state): State<AppState>,
+    Query(q): Query<Value>,
+) -> ApiResult<Json<Value>> {
+    let category = q.get("category").and_then(|v| v.as_str());
+    let query = q.get("q").and_then(|v| v.as_str());
+    let sort = q.get("sort").and_then(|v| v.as_str());
+    let order = q.get("order").and_then(|v| v.as_str());
+    Ok(Json(crate::gitbest::projects(&state, category, query, sort, order).await?))
+}
+
+pub async fn gitbest_refresh(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let fetcher = match crate::gitbest::GitHubStarFetcher::from_env() {
+        Some(f) => f,
+        None => {
+            return Ok(Json(json!({
+                "ok": false,
+                "message": "GITHUB_TOKEN is not set; star refresh disabled",
+            })));
+        }
+    };
+    let updated = crate::gitbest::refresh_all(&state.pool, &fetcher).await?;
+    Ok(Json(json!({ "ok": true, "updated": updated })))
+}
+
+pub async fn create_plugin(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    match crate::plugins::create(&state, &body).await {
+        Ok(v) => Ok(Json(v).into_response()),
+        Err(e) => Ok((StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response()),
+    }
+}

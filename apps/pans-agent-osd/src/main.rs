@@ -3,6 +3,7 @@ mod api;
 mod config;
 mod events;
 mod evolution;
+mod gitbest;
 mod gitguard;
 mod hosts;
 mod herdr;
@@ -368,6 +369,20 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("task checkpoints schema")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0019_gitbest.sql"))
+        .execute(&pool)
+        .await
+        .context("gitbest catalog schema")?;
+    {
+        // GitBest seed: idempotent (ON CONFLICT DO NOTHING), never overwrites.
+        let seed = gitbest::SeedData::parse(gitbest::SEED_JSON)
+            .context("parse gitbest seed")?;
+        gitbest::validate_seed(&seed).map_err(|e| anyhow::anyhow!("validate gitbest seed: {e}"))?;
+        let n = gitbest::apply_seed(&pool, &seed).await.context("apply gitbest seed")?;
+        if n > 0 {
+            tracing::info!("gitbest seed: inserted {n} new rows");
+        }
+    }
     let local_label = crate::models::local_machine_label(&cfg);
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = '' OR host = $2")
         .bind(&local_label)
@@ -436,6 +451,8 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(mine::run_mine(st.clone()));
             // Self-evolution daily window loop (EVOLUTION_ENABLED gate, default off).
             tokio::spawn(evolution::run(st.clone(), evo));
+            // GitBest daily star refresh (04:00 UTC+8; idle without GITHUB_TOKEN).
+            tokio::spawn(gitbest::run(st.clone()));
             // Periodic Herdr runtime status refresh (agents changed outside the kernel).
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -525,6 +542,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/plugins/{id}", get(api::get_plugin).patch(api::patch_plugin))
         .route("/plugins/{id}/check", post(api::check_plugin))
         .route("/plugins/{id}/update", post(api::update_plugin))
+        .route("/plugins", post(api::create_plugin))
+        .route("/gitbest/refresh", post(api::gitbest_refresh))
         .route("/hosts/memory", get(api::host_memory))
         .route("/evolution/report", get(api::evolution_report))
         .route("/kernel/restart", post(api::restart_kernel))
@@ -532,6 +551,12 @@ async fn main() -> anyhow::Result<()> {
             state.clone(),
             api::api_auth,
         ));
+
+    // GitBest catalog: read-only query routes (no auth, like /pans/healthz);
+    // the manual refresh POST rides the authenticated api_routes below.
+    let gitbest_routes: Router<AppState> = Router::new()
+        .route("/gitbest/categories", get(api::gitbest_categories))
+        .route("/gitbest/projects", get(api::gitbest_projects));
 
     let index = PathBuf::from(&cfg.frontend_dir).join("index.html");
     let static_service = ServeDir::new(&cfg.frontend_dir).fallback(ServeFile::new(index));
@@ -556,6 +581,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/mcp", any(legacy_moved))
         .route("/api/{*rest}", any(legacy_moved))
         .route("/pans/healthz", get(api::health))
+        .nest("/pans/api", gitbest_routes)
         .nest("/pans/api", api_routes)
         .merge(mcp_routes)
         .fallback_service(static_service)
