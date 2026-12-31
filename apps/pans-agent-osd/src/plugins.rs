@@ -435,17 +435,63 @@ pub fn repo_to_slug(input: &str) -> Option<String> {
     Some(format!("{owner}/{repo}"))
 }
 
+/// Error from input validation in create() — the API layer maps this to
+/// 400. Any other error (DB, etc.) stays a 500.
+#[derive(Debug)]
+pub struct ValidationError(pub String);
+
+impl std::fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for ValidationError {}
+
+/// Error type for plugins::create: validation failures map to 400 at the API
+/// layer; DB failures propagate as 500.
+#[derive(Debug)]
+pub enum CreateError {
+    Validation(ValidationError),
+    Db(sqlx::Error),
+}
+
+impl From<sqlx::Error> for CreateError {
+    fn from(e: sqlx::Error) -> Self {
+        CreateError::Db(e)
+    }
+}
+
+impl std::fmt::Display for CreateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CreateError::Validation(e) => write!(f, "{e}"),
+            CreateError::Db(e) => write!(f, "database error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for CreateError {}
+
 /// Register a repo into pans_plugins (MVP: registry only, no code install).
 /// Idempotent: ON CONFLICT DO NOTHING. Returns the registry row state.
-pub async fn create(state: &AppState, body: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+/// Input validation failures are `ValidationError`; DB failures are not.
+pub async fn create(
+    state: &AppState,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value, CreateError> {
     let raw = body
         .get("repo_url")
         .and_then(|v| v.as_str())
         .or_else(|| body.get("id").and_then(|v| v.as_str()))
         .map(|s| s.to_string())
-        .ok_or_else(|| anyhow::anyhow!("body must contain repo_url or id"))?;
+        .ok_or_else(|| {
+            CreateError::Validation(ValidationError("body must contain repo_url or id".into()))
+        })?;
     let id = repo_to_slug(&raw).ok_or_else(|| {
-        anyhow::anyhow!("invalid repo: `{raw}` (expected owner/repo or github.com URL)")
+        CreateError::Validation(ValidationError(format!(
+            "invalid repo: `{raw}` (expected owner/repo or github.com URL)"
+        )))
     })?;
     // Catalog metadata (if this repo is in the GitBest catalog) becomes the
     // manifest in the registry row's config, so list/status can show name,
@@ -525,6 +571,34 @@ mod tests {
         let s = default_manifest("my-tool");
         assert_eq!(s["id"], json!("my-tool"));
         assert_eq!(s["name"], json!("my-tool"));
+    }
+
+    /// Finding #5: create() must distinguish validation failures (API -> 400)
+    /// from DB failures (API -> 500). The validation arm is testable without
+    /// a database; the Db arm is exercised by the DB-gated tests above.
+    #[tokio::test]
+    async fn create_validation_errors_are_typed() {
+        // No DB needed: validation fails before any query runs.
+        let state = AppState {
+            cfg: Arc::new(crate::config::Config::from_env()),
+            pool: sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_lazy("postgres://invalid/invalid")
+                .expect("lazy pool builds"),
+            http: reqwest::Client::new(),
+            herdr: crate::herdr::HerdrCore::new("/nonexistent/herdr-core".into()),
+            plugins: crate::plugins::PluginManager::new(),
+            host_monitor: crate::hosts::HostMonitor::new("test-node".into(), vec![]),
+            evolution: None,
+        };
+        let missing = create(&state, &json!({})).await.unwrap_err();
+        assert!(matches!(missing, CreateError::Validation(_)), "{missing}");
+        assert!(missing.to_string().contains("body must contain"));
+        let bad = create(&state, &json!({"repo_url": "not a repo"})).await.unwrap_err();
+        assert!(matches!(bad, CreateError::Validation(_)), "{bad}");
+        assert!(bad.to_string().contains("invalid repo"));
+        // Display passes through the inner message (api.rs client_error path).
+        assert_eq!(ValidationError("x".into()).to_string(), "x");
     }
 
     #[test]

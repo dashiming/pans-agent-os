@@ -1881,6 +1881,9 @@ pub async fn create_plugin(
 ) -> ApiResult<Response> {
     match crate::plugins::create(&state, &body).await {
         Ok(v) => Ok(Json(v).into_response()),
-        Err(e) => Ok((StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response()),
+        // Validation failures are the caller's fault -> 400; anything else
+        // (database errors, ...) is a server fault -> 500 via ApiError.
+        Err(crate::plugins::CreateError::Validation(e)) => Ok(client_error(e.to_string())),
+        Err(crate::plugins::CreateError::Db(e)) => Err(ApiError::from(e)),
     }
 }
