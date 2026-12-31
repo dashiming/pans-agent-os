@@ -137,6 +137,9 @@ pub async fn enqueue_downstream(
 /// different tasks past MAX_ACTIVE_TASKS.
 #[tracing::instrument(name = "scheduler.dispatch", skip_all)]
 pub async fn dispatch_queued_chains(state: &AppState) -> anyhow::Result<()> {
+    if crate::lifecycle::shutting_down() {
+        return Ok(());
+    }
     let mut tx = state.pool.begin().await?;
     // Serializes concurrent dispatchers on the active-task rows themselves.
     sqlx::query("LOCK TABLE pans_tasks IN SHARE ROW EXCLUSIVE MODE")
@@ -200,6 +203,10 @@ pub async fn run_chain_dispatcher(state: AppState) {
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
+        if crate::lifecycle::shutting_down() {
+            tracing::info!("chain dispatcher stopping: kernel is shutting down");
+            return;
+        }
         if let Err(e) = dispatch_queued_chains(&state).await {
             tracing::warn!("chain dispatcher error: {e:#}");
         }
