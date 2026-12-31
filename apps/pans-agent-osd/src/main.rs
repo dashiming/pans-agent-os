@@ -291,6 +291,16 @@ async fn main() -> anyhow::Result<()> {
     let otel_provider = init_tracing()?;
 
     let cfg = Config::from_env();
+    // Finding #3 (pre-existing, deployment-mitigated): the API token defaults
+    // to a well-known dev value when PANS_API_TOKEN is unset. Production .env
+    // sets a real token, but a misconfigured deploy would expose the API
+    // unauthenticated — make that visible at startup instead of silent.
+    if cfg.api_token == "pans-dev-api-token" {
+        tracing::warn!(
+            "PANS_API_TOKEN is not set — using the default dev token; \
+             set a strong token in production"
+        );
+    }
     let workspace = PathBuf::from(&cfg.workspace_dir);
     std::fs::create_dir_all(&workspace).context("create workspace dir")?;
     std::fs::create_dir_all(&cfg.artifacts_dir).context("create artifacts dir")?;
