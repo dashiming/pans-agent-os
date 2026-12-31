@@ -206,7 +206,10 @@ pub async fn refresh_all(pool: &sqlx::PgPool, fetcher: &dyn StarFetcher) -> anyh
                      WHERE id = $1",
                 )
                 .bind(&id)
-                .bind(stars as i64)
+                // pans_gitbest_projects.stars is INT4 (migration 0019): bind as
+                // i32 (sqlx Postgres mapping) and saturate implausibly huge
+                // counts at i32::MAX instead of failing the whole refresh.
+                .bind(i32::try_from(stars).unwrap_or(i32::MAX))
                 .execute(pool)
                 .await?;
                 updated += 1;
@@ -301,7 +304,7 @@ pub async fn projects(
                 OR p.language ILIKE '%' || $2 || '%') \
          ORDER BY {sort_col} {dir}, p.id ASC"
     );
-    let rows: Vec<(String, String, String, String, String, Option<String>, Option<String>, i64, Option<chrono::DateTime<chrono::Utc>>, Option<String>, bool, String)> =
+    let rows: Vec<(String, String, String, String, String, Option<String>, Option<String>, i32, Option<chrono::DateTime<chrono::Utc>>, Option<String>, bool, String)> =
         sqlx::query_as(&sql)
             .bind(category.map(|s| s.trim()).filter(|s| !s.is_empty()))
             .bind(q.map(|s| s.trim()).filter(|s| !s.is_empty()))
@@ -486,6 +489,19 @@ mod tests {
         // Unknown values fall back to the defaults (no SQL injection surface).
         assert_eq!(project_sort_order(Some("stars; DROP TABLE"), Some("desc'--")), ("p.stars", "DESC"));
         assert_eq!(project_sort_order(Some("name"), Some("bogus")), ("p.name", "DESC"));
+    }
+
+    /// pans_gitbest_projects.stars is INT4; the refresh binds i32 and
+    /// saturates values beyond i32::MAX instead of erroring the refresh.
+    #[test]
+    fn stars_bind_is_i32_with_saturation() {
+        let bound = |stars: u64| -> i32 { i32::try_from(stars).unwrap_or(i32::MAX) };
+        assert_eq!(bound(0), 0);
+        assert_eq!(bound(42_000), 42_000);
+        assert_eq!(bound(i32::MAX as u64), i32::MAX);
+        // Absurd counts (beyond i32) saturate rather than wrap or fail.
+        assert_eq!(bound((i32::MAX as u64) + 1), i32::MAX);
+        assert_eq!(bound(u64::MAX), i32::MAX);
     }
 
     #[tokio::test]
