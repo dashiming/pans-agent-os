@@ -252,9 +252,14 @@ pub async fn run(state: AppState) {
         if last_refresh_day == Some(day) {
             continue;
         }
-        last_refresh_day = Some(day);
+        // Only mark the day done after a successful refresh: a failed pass
+        // leaves last_refresh_day unset so the loop retries on the next tick
+        // (within the same 04:00 hour window) instead of waiting a day.
         match refresh_all(&state.pool, fetcher.as_ref()).await {
-            Ok(n) => tracing::info!("gitbest refresh: updated stars for {n} projects"),
+            Ok(n) => {
+                last_refresh_day = Some(day);
+                tracing::info!("gitbest refresh: updated stars for {n} projects");
+            }
             Err(e) => tracing::warn!("gitbest refresh failed: {e:#}"),
         }
     }
