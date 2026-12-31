@@ -70,6 +70,13 @@ pub fn validate_seed(seed: &SeedData) -> Result<(), String> {
         seed.categories.iter().map(|c| c.id.as_str()).collect();
     let mut ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for p in &seed.projects {
+        // Finding #9: ids must be clean — no leading/trailing whitespace or
+        // inner spaces. The old check only required two non-empty segments,
+        // so `" EbookFoundation/free-programming-books"` slipped through and
+        // would ship as a DB primary key with a leading space.
+        if p.id != p.id.trim() || p.id.chars().any(char::is_whitespace) {
+            return Err(format!("project id `{}` contains whitespace", p.id));
+        }
         let parts: Vec<&str> = p.id.split('/').collect();
         if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
             return Err(format!("project id `{}` is not owner/repo", p.id));
@@ -457,6 +464,35 @@ mod tests {
         let dup = s.projects[0].clone();
         s.projects.push(dup);
         assert!(validate_seed(&s).is_err());
+    }
+
+    /// Finding #9: whitespace in ids must be rejected — the seed once carried
+    /// `" EbookFoundation/free-programming-books"` (leading space) past the
+    /// old two-non-empty-segments check.
+    #[test]
+    fn validate_seed_rejects_whitespace_in_ids() {
+        let mut s = seed();
+        s.projects[0].id = " owner/repo".into();
+        assert!(validate_seed(&s).is_err(), "leading space must be rejected");
+        s.projects[0].id = "owner/repo ".into();
+        assert!(validate_seed(&s).is_err(), "trailing space must be rejected");
+        s.projects[0].id = "own er/repo".into();
+        assert!(validate_seed(&s).is_err(), "inner space must be rejected");
+        s.projects[0].id = "owner/re po".into();
+        assert!(validate_seed(&s).is_err(), "inner space in repo must be rejected");
+        // Sanity: the clean embedded seed still validates.
+        assert!(validate_seed(&seed()).is_ok());
+    }
+
+    /// Finding #9 regression: the embedded seed must not carry any id with
+    /// leading/trailing whitespace (the shipped bug was exactly that).
+    #[test]
+    fn seed_ids_have_no_stray_whitespace() {
+        for p in seed().projects {
+            assert_eq!(p.id, p.id.trim(), "id has stray whitespace: {:?}", p.id);
+            assert!(!p.id.chars().any(char::is_whitespace), "id has inner whitespace: {:?}", p.id);
+            assert_eq!(p.repo_url, p.repo_url.trim(), "repo_url has stray whitespace: {:?}", p.repo_url);
+        }
     }
 
     #[test]
