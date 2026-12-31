@@ -332,3 +332,189 @@ pub async fn patch(state: &AppState, id: &str, enabled: bool) -> anyhow::Result<
     if res.rows_affected() == 0 { bail!(format!("plugin {id} not found")); }
     status(state, id).await
 }
+/// Validate a plugin id: 1-64 chars of [a-z0-9._-].
+fn valid_plugin_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-')
+}
+
+/// Parse "owner/repo" (case-insensitive) from a GitHub URL or bare slug.
+/// Returns the lowercase "owner/repo" slug used as the plugin id.
+/// GitHub repo names are case-insensitive; uppercase is folded to lowercase.
+pub fn repo_to_slug(input: &str) -> Option<String> {
+    let s = input.trim().trim_end_matches('/');
+    if s.is_empty() {
+        return None;
+    }
+    // Bare owner/repo slug (allow uppercase, fold to lowercase).
+    if s.contains('/') && !s.contains("://") {
+        let parts: Vec<&str> = s.split('/').collect();
+        if parts.len() != 2 {
+            return None;
+        }
+        let owner = parts[0].to_lowercase();
+        let repo = parts[1].to_lowercase();
+        if valid_plugin_id(&owner) && valid_plugin_id(&repo) {
+            return Some(format!("{owner}/{repo}"));
+        }
+        return None;
+    }
+    // https://github.com/owner/repo[.git]
+    let rest = s
+        .strip_prefix("https://github.com/")
+        .or_else(|| s.strip_prefix("http://github.com/"))
+        .or_else(|| s.strip_prefix("www.github.com/"))?;
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let mut parts = rest.split('/').filter(|p| !p.is_empty());
+    let owner = parts.next()?.to_lowercase();
+    let repo = parts.next()?.to_lowercase();
+    if parts.next().is_some() {
+        return None;
+    }
+    if !valid_plugin_id(&owner) || !valid_plugin_id(&repo) {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+/// Register a repo into pans_plugins (MVP: registry only, no code install).
+/// Idempotent: ON CONFLICT DO NOTHING. Returns the registry row state.
+pub async fn create(state: &AppState, body: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    let raw = body
+        .get("repo_url")
+        .and_then(|v| v.as_str())
+        .or_else(|| body.get("id").and_then(|v| v.as_str()))
+        .map(|s| s.to_string())
+        .ok_or_else(|| anyhow::anyhow!("body must contain repo_url or id"))?;
+    let id = repo_to_slug(&raw).ok_or_else(|| {
+        anyhow::anyhow!("invalid repo: `{raw}` (expected owner/repo or github.com URL)")
+    })?;
+    let res = sqlx::query(
+        "INSERT INTO pans_plugins (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(&id)
+    .execute(&state.pool)
+    .await?;
+    let created = res.rows_affected() > 0;
+    let row: Option<(bool,)> = sqlx::query_as("SELECT enabled FROM pans_plugins WHERE id = $1")
+        .bind(&id)
+        .fetch_optional(&state.pool)
+        .await?;
+    Ok(json!({
+        "ok": true,
+        "created": created,
+        "id": id,
+        "enabled": row.map(|(e,)| e).unwrap_or(true),
+        "message": if created {
+            format!("已登记插件 {id}(仅登记,不安装代码)")
+        } else {
+            format!("插件 {id} 已在登记表中")
+        },
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slug_from_github_url() {
+        assert_eq!(repo_to_slug("https://github.com/ollama/ollama").as_deref(), Some("ollama/ollama"));
+        assert_eq!(repo_to_slug("https://github.com/Ollama/Ollama").as_deref(), Some("ollama/ollama"));
+        assert_eq!(repo_to_slug("https://github.com/ollama/ollama.git").as_deref(), Some("ollama/ollama"));
+        assert_eq!(repo_to_slug("http://github.com/ollama/ollama/").as_deref(), Some("ollama/ollama"));
+        assert_eq!(repo_to_slug("ollama/ollama").as_deref(), Some("ollama/ollama"));
+        assert_eq!(repo_to_slug("Ollama/Ollama").as_deref(), Some("ollama/ollama"));
+    }
+
+    #[test]
+    fn slug_rejects_invalid() {
+        assert_eq!(repo_to_slug(""), None);
+        assert_eq!(repo_to_slug("   "), None);
+        assert_eq!(repo_to_slug("https://gitlab.com/foo/bar"), None);
+        assert_eq!(repo_to_slug("owner/repo/extra"), None);
+        assert_eq!(repo_to_slug("owner"), None);
+        assert_eq!(repo_to_slug("https://github.com/owner/repo/tree/main"), None);
+        // Special chars in slug segments are rejected (uppercase folds).
+        assert_eq!(repo_to_slug("owner/re po"), None);
+        assert_eq!(repo_to_slug("owner/re-po_x.y"), Some("owner/re-po_x.y".to_string()));
+        // Overly long segment (>64 chars) rejected.
+        let long = "a".repeat(65);
+        assert_eq!(repo_to_slug(&format!("owner/{long}")), None);
+        let ok_long = "a".repeat(64);
+        assert!(repo_to_slug(&format!("owner/{ok_long}")).is_some());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DB integration test (gated on PANS_TEST_DATABASE_URL; skipped otherwise).
+// Exercises the stateful seam the unit tests cannot reach: duplicate
+// registration idempotency against a real pans_plugins table. No network.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod db {
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+    use std::sync::Arc;
+
+    fn test_url() -> Option<String> {
+        std::env::var("PANS_TEST_DATABASE_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    async fn fresh_state() -> AppState {
+        let url = test_url().expect("PANS_TEST_DATABASE_URL set (gated module)");
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&url)
+            .await
+            .expect("connect to test database (migrations applied?)");
+        // The test schema under test is pans_plugins only.
+        let cfg = crate::config::Config {
+            database_url: url,
+            ..crate::config::Config::from_env()
+        };
+        AppState {
+            cfg: Arc::new(cfg),
+            pool,
+            http: reqwest::Client::new(),
+            herdr: crate::herdr::HerdrCore::new("/nonexistent/herdr-core".into()),
+            plugins: crate::plugins::PluginManager::new(),
+            host_monitor: crate::hosts::HostMonitor::new("test-node".into(), vec![]),
+            evolution: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn create_is_idempotent() {
+        let Some(_) = test_url() else { return };
+        let state = fresh_state().await;
+        let id = format!("gitbest-test-{}", uuid::Uuid::new_v4());
+        let repo = format!("{id}/repo");
+        let body = json!({"repo_url": format!("https://github.com/{repo}")});
+        let first = create(&state, &body).await.unwrap();
+        assert_eq!(first["created"], json!(true), "{first}");
+        assert_eq!(first["id"], json!(repo));
+        let second = create(&state, &body).await.unwrap();
+        assert_eq!(second["created"], json!(false), "{second}");
+        assert_eq!(second["id"], json!(repo));
+        // Clean up the rows this test created.
+        let _ = sqlx::query("DELETE FROM pans_plugins WHERE id = $1")
+            .bind(&repo)
+            .execute(&state.pool)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn create_rejects_invalid_repo() {
+        let Some(_) = test_url() else { return };
+        let state = fresh_state().await;
+        let bad = create(&state, &json!({"repo_url": "not a repo"})).await;
+        assert!(bad.is_err());
+        let missing = create(&state, &json!({})).await;
+        assert!(missing.is_err());
+    }
+}
