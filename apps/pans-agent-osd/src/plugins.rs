@@ -42,7 +42,18 @@ fn default_manifest(id: &str) -> Value {
             "upstream": "yetone/magpie", "update_url": "https://api.github.com/repos/yetone/magpie/releases/latest",
             "bin_env": "MAGPIE_BIN", "capabilities": ["model-gateway","usage-stats","agent-model-config","core-update"]
         }),
-        _ => json!({"id": id, "name": id, "source": "unknown"}),
+        // Registered repos (owner/repo or slug): registry-only placeholder.
+        // Real catalog metadata is merged in by status() from the registry row.
+        _ => {
+            let (owner, repo) = id.split_once('/').unwrap_or(("", id));
+            json!({
+                "id": id, "name": repo, "kind": "registered-repo",
+                "description": format!("已登记的开源仓库 {id}(仅登记,不安装代码)"),
+                "source": "gitbest-registry", "upstream": id,
+                "repo_url": format!("https://github.com/{id}"),
+                "owner": owner, "capabilities": ["registry-only"],
+            })
+        }
     }
 }
 
@@ -52,6 +63,13 @@ fn read_manifest(plugin_dir: &str, id: &str) -> Value {
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .unwrap_or_else(|| default_manifest(id))
+}
+
+/// Built-in plugin ids with real status plumbing (herdr, magpie). Everything
+/// else in the pans_plugins registry is a GitBest-registered repo (or a
+/// hand-registered slug): registry-only, no code install.
+fn is_builtin_plugin(id: &str) -> bool {
+    matches!(id, "herdr" | "magpie")
 }
 
 async fn registry_rows(state: &AppState) -> HashMap<String, Value> {
@@ -106,13 +124,29 @@ async fn magpie_latest(state: &AppState) -> anyhow::Result<String> {
 
 pub async fn status(state: &AppState, id: &str) -> anyhow::Result<Value> {
     let registry = registry_rows(state).await;
-    let manifest = read_manifest(&state.cfg.plugin_dir, id);
+    let registered = registry.contains_key(id);
+    // Registered repos (GitBest or hand-registered) carry their manifest in
+    // the registry row's config; built-ins and unknown ids use the
+    // on-disk/default manifest.
+    // create() stores catalog metadata at config.manifest; surfaces it as the
+    // manifest for registered repos. Built-ins keep their real manifests.
+    let reg_manifest = registry
+        .get(id)
+        .and_then(|r| r.get("config"))
+        .and_then(|c| c.get("manifest"))
+        .filter(|m| m.is_object())
+        .cloned();
+    let manifest = match reg_manifest {
+        Some(cfg) if !is_builtin_plugin(id) => cfg,
+        _ => read_manifest(&state.cfg.plugin_dir, id),
+    };
     let reg = registry.get(id).cloned().unwrap_or_else(|| json!({"enabled": true, "config": {}}));
     let enabled = reg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
     let mut base = json!({
         "id": id,
         "manifest": manifest,
         "enabled": enabled,
+        "registered": registered,
         "registry": reg,
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -153,17 +187,40 @@ pub async fn status(state: &AppState, id: &str) -> anyhow::Result<Value> {
             }
             base["plugin"] = gateway;
         }
+        // Registered repos (GitBest or hand-registered slugs) are
+        // registry-only: no code install, so no live plugin status. The
+        // manifest + registry state above is the full picture.
+        _ if registered => {
+            base["plugin"] = json!({"registered_only": true});
+        }
         _ => bail!(format!("unknown plugin {id}")),
     }
     Ok(base)
 }
 
 pub async fn list(state: &AppState) -> anyhow::Result<Value> {
+    // Built-ins first, then everything else in the pans_plugins registry
+    // (GitBest-registered repos, hand-registered slugs) so registered repos
+    // are visible and manageable instead of silently absent.
+    let mut plugins = vec![
+        status(state, "herdr").await?,
+        status(state, "magpie").await?,
+    ];
+    let registry = registry_rows(state).await;
+    let mut extra_ids: Vec<String> = registry
+        .keys()
+        .filter(|id| !is_builtin_plugin(id))
+        .cloned()
+        .collect();
+    extra_ids.sort();
+    for id in extra_ids {
+        // A row that fails to build (shouldn't happen) must not sink the list.
+        if let Ok(s) = status(state, &id).await {
+            plugins.push(s);
+        }
+    }
     Ok(json!({
-        "plugins": [
-            status(state, "herdr").await?,
-            status(state, "magpie").await?,
-        ],
+        "plugins": plugins,
         "checked_at": chrono::Utc::now().to_rfc3339(),
     }))
 }
@@ -390,10 +447,34 @@ pub async fn create(state: &AppState, body: &serde_json::Value) -> anyhow::Resul
     let id = repo_to_slug(&raw).ok_or_else(|| {
         anyhow::anyhow!("invalid repo: `{raw}` (expected owner/repo or github.com URL)")
     })?;
-    let res = sqlx::query(
-        "INSERT INTO pans_plugins (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
+    // Catalog metadata (if this repo is in the GitBest catalog) becomes the
+    // manifest in the registry row's config, so list/status can show name,
+    // description, stars, and repo_url without re-joining the catalog.
+    let catalog: Option<Value> = sqlx::query_as::<_, (Value,)>(
+        "SELECT jsonb_build_object(
+                'id', p.id, 'name', p.name, 'description', p.description,
+                'repo_url', p.repo_url, 'language', p.language,
+                'homepage', p.homepage, 'install_hint', p.install_hint,
+                'featured', p.featured, 'stars', p.stars,
+                'source', 'gitbest-catalog')
+         FROM pans_gitbest_projects p WHERE p.id = $1",
     )
     .bind(&id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten()
+    .map(|(v,)| v);
+    let config = match &catalog {
+        Some(c) => json!({"manifest": c}),
+        None => json!({}),
+    };
+    let res = sqlx::query(
+        "INSERT INTO pans_plugins (id, config) VALUES ($1, $2) \
+         ON CONFLICT (id) DO UPDATE SET config = COALESCE(NULLIF(pans_plugins.config, '{}'::jsonb), EXCLUDED.config)",
+    )
+    .bind(&id)
+    .bind(&config)
     .execute(&state.pool)
     .await?;
     let created = res.rows_affected() > 0;
@@ -417,6 +498,34 @@ pub async fn create(state: &AppState, body: &serde_json::Value) -> anyhow::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_detection() {
+        assert!(is_builtin_plugin("herdr"));
+        assert!(is_builtin_plugin("magpie"));
+        assert!(!is_builtin_plugin("ollama/ollama"));
+        assert!(!is_builtin_plugin("some-slug"));
+        assert!(!is_builtin_plugin(""));
+    }
+
+    #[test]
+    fn registered_repo_manifest_shape() {
+        // The fallback manifest for a registered repo must carry the fields
+        // the plugins UI renders: id, name, repo_url, source.
+        let m = default_manifest("ollama/ollama");
+        assert_eq!(m["id"], json!("ollama/ollama"));
+        assert_eq!(m["name"], json!("ollama"));
+        assert_eq!(m["source"], json!("gitbest-registry"));
+        assert_eq!(m["repo_url"], json!("https://github.com/ollama/ollama"));
+        assert_eq!(m["kind"], json!("registered-repo"));
+        // Built-ins keep their manifests.
+        let h = default_manifest("herdr");
+        assert_eq!(h["source"], json!("built-in"));
+        // A bare slug (no owner/) still produces a usable manifest.
+        let s = default_manifest("my-tool");
+        assert_eq!(s["id"], json!("my-tool"));
+        assert_eq!(s["name"], json!("my-tool"));
+    }
 
     #[test]
     fn slug_from_github_url() {
@@ -516,5 +625,67 @@ mod db {
         assert!(bad.is_err());
         let missing = create(&state, &json!({})).await;
         assert!(missing.is_err());
+    }
+
+    /// Finding #4: a repo registered through the GitBest catalog must show up
+    /// in list() and status() with its catalog manifest, not 404 as unknown.
+    #[tokio::test]
+    async fn registered_repo_visible_in_list_and_status() {
+        let Some(_) = test_url() else { return };
+        let state = fresh_state().await;
+        let id = format!("gitbest-vis-{}", uuid::Uuid::new_v4());
+        let repo = format!("{id}/repo");
+        // Ensure a catalog row exists so create() can attach its manifest.
+        let _ = sqlx::query(
+            "INSERT INTO pans_gitbest_categories (id, name, sort) VALUES ($1, $1, 0) \
+             ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(format!("{id}-cat"))
+        .execute(&state.pool)
+        .await;
+        let _ = sqlx::query(
+            "INSERT INTO pans_gitbest_projects (id, category_id, name, description, repo_url) \
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(&repo)
+        .bind(format!("{id}-cat"))
+        .bind("Vis Test Repo")
+        .bind("visibility fixture")
+        .bind(format!("https://github.com/{repo}"))
+        .execute(&state.pool)
+        .await;
+
+        let created = create(&state, &json!({"repo_url": format!("https://github.com/{repo}")}))
+            .await
+            .unwrap();
+        assert_eq!(created["created"], json!(true), "{created}");
+
+        // status() resolves the registered repo with its catalog manifest.
+        let s = status(&state, &repo).await.expect("registered repo must not 404");
+        assert_eq!(s["id"], json!(repo));
+        assert_eq!(s["registered"], json!(true));
+        assert_eq!(s["plugin"], json!({"registered_only": true}));
+        assert_eq!(s["manifest"]["name"], json!("Vis Test Repo"), "{s}");
+        assert_eq!(s["manifest"]["source"], json!("gitbest-catalog"));
+
+        // list() includes it alongside the built-ins.
+        let l = list(&state).await.unwrap();
+        let ids: Vec<&str> = l["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"herdr"), "built-in herdr missing: {ids:?}");
+        assert!(ids.contains(&"magpie"), "built-in magpie missing: {ids:?}");
+        assert!(ids.contains(&repo.as_str()), "registered repo missing from list: {ids:?}");
+
+        // Clean up.
+        let _ = sqlx::query("DELETE FROM pans_plugins WHERE id = $1").bind(&repo).execute(&state.pool).await;
+        let _ = sqlx::query("DELETE FROM pans_gitbest_projects WHERE id = $1").bind(&repo).execute(&state.pool).await;
+        let _ = sqlx::query("DELETE FROM pans_gitbest_categories WHERE id = $1")
+            .bind(format!("{id}-cat"))
+            .execute(&state.pool)
+            .await;
     }
 }
