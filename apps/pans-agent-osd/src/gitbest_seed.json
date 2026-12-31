@@ -393,15 +393,6 @@
       "featured": true
     },
     {
-      "id": "forgejo/forgejo",
-      "category_id": "self-hosted",
-      "name": "Forgejo",
-      "description": "社区驱动的 Gitea 硬分支,完全去中心化",
-      "repo_url": "https://github.com/forgejo/forgejo",
-      "language": "Go",
-      "featured": true
-    },
-    {
       "id": "minio/minio",
       "category_id": "self-hosted",
       "name": "MinIO",
@@ -498,11 +489,11 @@
       "featured": true
     },
     {
-      "id": "Cataclysm-DDA/Cataclysm-DDA",
+      "id": "CleverRaven/Cataclysm-DDA",
       "category_id": "games-engine",
       "name": "Cataclysm: DDA",
       "description": "深度的后末日 roguelike 生存游戏",
-      "repo_url": "https://github.com/Cataclysm-DDA/Cataclysm-DDA",
+      "repo_url": "https://github.com/CleverRaven/Cataclysm-DDA",
       "language": "C++"
     },
     {
