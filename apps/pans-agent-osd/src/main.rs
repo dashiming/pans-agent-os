@@ -336,6 +336,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("run session agents migration")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0009_plugins.sql"))
+        .execute(&pool)
+        .await
+        .context("run plugins migration")?;
     sqlx::raw_sql(include_str!("../../../migrations/0010_memories_v2.sql"))
         .execute(&pool)
         .await
