@@ -13,6 +13,10 @@
   let error = $state('');
   let registering = $state({});
   let msg = $state('');
+  // Finding #8: request sequence guard — loadProjects can be re-entered
+  // (search, sort, category switches, refresh) while earlier fetches are
+  // still in flight; only the newest response may write state.
+  let reqSeq = 0;
 
   async function api(path, opts = {}) {
     const headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + getToken().trim(), ...(opts.headers || {}) };
@@ -28,10 +32,14 @@
     try {
       const d = await api('/gitbest/categories');
       categories = d.categories || [];
-    } catch (e) { error = e.message; }
+    } catch (e) {
+      // Never clobber a fresher error set by loadProjects (finding #8).
+      if (!error) error = e.message;
+    }
   }
 
   async function loadProjects() {
+    const mySeq = ++reqSeq;
     loading = true; error = '';
     try {
       const params = new URLSearchParams();
@@ -40,9 +48,16 @@
       params.set('sort', sort);
       params.set('order', order);
       const d = await api('/gitbest/projects?' + params.toString());
+      // A newer request superseded this one: drop the stale result instead
+      // of overwriting the fresher state it raced with.
+      if (mySeq !== reqSeq) return;
       projects = d.projects || [];
-    } catch (e) { error = e.message; projects = []; }
-    finally { loading = false; }
+    } catch (e) {
+      if (mySeq !== reqSeq) return;
+      error = e.message; projects = [];
+    } finally {
+      if (mySeq === reqSeq) loading = false;
+    }
   }
 
   async function registerPlugin(p) {
