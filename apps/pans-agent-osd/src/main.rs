@@ -18,6 +18,7 @@ mod root;
 mod scheduler;
 mod state;
 mod wecom;
+mod worker;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -88,22 +89,28 @@ async fn legacy_moved() -> (axum::http::StatusCode, axum::Json<serde_json::Value
     )
 }
 
-/// Startup classification of tasks left in flight by the previous process.
-/// Never blindly replay a task whose side effects are unknown:
-/// - `cancelling`  → cancelled (the cancellation was already accepted; finish it).
-/// - `running`     → interrupted (side effects unknown; needs manual resume).
-/// - `queued` with no parent → interrupted (normal create_task tasks start
-///   immediately, so this only catches a crash between INSERT and start_task).
-/// - `queued` chain task (parent_task_id set) → left as queued; the chain
-///   dispatcher re-dispatches it.
+/// Startup classification of tasks left in flight from the previous process.
+/// With P2 worker isolation, kernel restarts no longer kill task execution:
+/// workers live in their own process and hold DB leases. Never blindly replay
+/// a task whose side effects are unknown:
+/// - `running` with a live lease (`lease_until > now()`) → untouched; the
+///   worker process is still executing it across the kernel restart.
+/// - `running` with an expired/missing lease → interrupted (side effects
+///   unknown; needs manual resume).
+/// - `cancelling` with an expired/missing lease → cancelled (the cancellation
+///   was already accepted; finish it). Live-lease cancelling tasks are left
+///   for the worker / recovery loop.
+/// - `queued` → left as queued in ALL cases; the worker claim loop consumes
+///   the queue (the old orphan/chain-queued split no longer applies).
 /// - `waiting_approval` → left untouched; the approval row persists and the
 ///   user can decide or cancel.
 async fn recover_in_flight_tasks(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     let cancelled = sqlx::query(
         "UPDATE pans_tasks SET status = 'cancelled', \
-         error = COALESCE(error, 'kernel restarted while task was cancelling'), \
+         error = COALESCE(error, 'worker lease expired while task was cancelling'), \
          updated_at = now(), finished_at = now() \
-         WHERE status = 'cancelling' AND finished_at IS NULL",
+         WHERE status = 'cancelling' AND finished_at IS NULL \
+           AND (lease_until IS NULL OR lease_until < now())",
     )
     .execute(pool)
     .await?
@@ -111,26 +118,23 @@ async fn recover_in_flight_tasks(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 
     let interrupted = sqlx::query(
         "UPDATE pans_tasks SET status = 'interrupted', \
-         error = COALESCE(error, 'kernel restarted while task was in flight; needs manual resume'), \
+         error = COALESCE(error, 'worker lease expired while task was in flight; needs manual resume'), \
          updated_at = now(), finished_at = now() \
-         WHERE status = 'running' AND finished_at IS NULL",
+         WHERE status = 'running' AND finished_at IS NULL \
+           AND (lease_until IS NULL OR lease_until < now())",
     )
     .execute(pool)
     .await?
     .rows_affected();
 
-    let orphan_queued = sqlx::query(
-        "UPDATE pans_tasks SET status = 'interrupted', \
-         error = COALESCE(error, 'kernel restarted before task started; please resend'), \
-         updated_at = now(), finished_at = now() \
-         WHERE status = 'queued' AND parent_task_id IS NULL AND finished_at IS NULL",
+    let active_workers_tasks: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL \
+         AND lease_until IS NOT NULL AND lease_until > now()",
     )
-    .execute(pool)
-    .await?
-    .rows_affected();
-
-    let chain_queued: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pans_tasks WHERE status = 'queued' AND parent_task_id IS NOT NULL AND finished_at IS NULL",
+    .fetch_one(pool)
+    .await?;
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pans_tasks WHERE status = 'queued' AND finished_at IS NULL",
     )
     .fetch_one(pool)
     .await?;
@@ -140,18 +144,23 @@ async fn recover_in_flight_tasks(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     .fetch_one(pool)
     .await?;
 
-    if cancelled > 0 || interrupted > 0 || orphan_queued > 0 {
+    if cancelled > 0 || interrupted > 0 {
         tracing::warn!(
             cancelled,
             interrupted,
-            orphan_queued,
-            "startup recovery: classified in-flight tasks from previous process"
+            "startup recovery: classified in-flight tasks with expired worker leases"
         );
     }
-    if chain_queued > 0 {
+    if active_workers_tasks > 0 {
         tracing::info!(
-            chain_queued,
-            "startup recovery: {chain_queued} queued chain task(s) left for the dispatcher"
+            active_workers_tasks,
+            "startup recovery: {active_workers_tasks} running task(s) hold live worker leases; left to their workers"
+        );
+    }
+    if queued > 0 {
+        tracing::info!(
+            queued,
+            "startup recovery: {queued} queued task(s) left for the worker claim loop"
         );
     }
     if waiting > 0 {
@@ -215,9 +224,11 @@ async fn drain_running_tasks(pool: &sqlx::PgPool) {
         .unwrap_or(30)
         .min(600);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(grace_secs);
+    // Worker-owned tasks (worker_id set) keep running in the worker process;
+    // the kernel only drains tasks it executed itself.
     let count_running = || async {
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL",
+            "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL AND worker_id IS NULL",
         )
         .fetch_one(pool)
         .await
@@ -253,7 +264,7 @@ async fn drain_running_tasks(pool: &sqlx::PgPool) {
             "UPDATE pans_tasks SET \
              error = COALESCE(error, 'kernel shutdown grace period expired while task was in flight; needs manual resume'), \
              updated_at = now() \
-             WHERE status = 'running' AND finished_at IS NULL",
+             WHERE status = 'running' AND finished_at IS NULL AND worker_id IS NULL",
         )
         .execute(pool)
         .await;
@@ -270,7 +281,7 @@ async fn watch_deferred_restart(pool: sqlx::PgPool) {
             continue;
         }
         let running: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL",
+            "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL AND worker_id IS NULL",
         )
         .fetch_one(&pool)
         .await
@@ -285,20 +296,58 @@ async fn watch_deferred_restart(pool: sqlx::PgPool) {
     }
 }
 
+async fn connect_pool(cfg: &Config) -> anyhow::Result<sqlx::PgPool> {
+    PgPoolOptions::new()
+        .max_connections(10)
+        .connect(&cfg.database_url)
+        .await
+        .with_context(|| format!("connect to {}", cfg.database_url))
+}
+
+/// Worker-mode AppState: same shape as the kernel's, but no migrations, no
+/// host sampler, no evolution client — the worker only executes tasks.
+fn build_worker_state(cfg: &Config, pool: sqlx::PgPool) -> anyhow::Result<AppState> {
+    let local_label = crate::models::local_machine_label(cfg);
+    Ok(AppState {
+        cfg: Arc::new(cfg.clone()),
+        pool,
+        http: reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(120))
+            .build()?,
+        herdr: crate::herdr::HerdrCore::new(cfg.herdr_bin.clone()),
+        plugins: crate::plugins::PluginManager::new(),
+        host_monitor: crate::hosts::HostMonitor::new(local_label, cfg.host_monitors.clone()),
+        evolution: None,
+    })
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let otel_provider = init_tracing()?;
+
+    // Worker mode: same binary, separate process (`pans-agent-osd --worker`).
+    // No migrations, no HTTP server, no kernel recovery loops — just the
+    // advisory-lock singleton, registration, heartbeats, and the claim loop.
+    if std::env::args().any(|a| a == "--worker") {
+        let cfg = Config::from_env();
+        let workspace = PathBuf::from(&cfg.workspace_dir);
+        std::fs::create_dir_all(&workspace).context("create workspace dir")?;
+        std::fs::create_dir_all(&cfg.artifacts_dir).context("create artifacts dir")?;
+        let pool = connect_pool(&cfg).await?;
+        let state = build_worker_state(&cfg, pool)?;
+        let result = worker::run(state).await;
+        if let Some(p) = otel_provider {
+            let _ = p.shutdown();
+        }
+        return result;
+    }
 
     let cfg = Config::from_env();
     let workspace = PathBuf::from(&cfg.workspace_dir);
     std::fs::create_dir_all(&workspace).context("create workspace dir")?;
     std::fs::create_dir_all(&cfg.artifacts_dir).context("create artifacts dir")?;
 
-    let pool = PgPoolOptions::new()
-        .max_connections(10)
-        .connect(&cfg.database_url)
-        .await
-        .with_context(|| format!("connect to {}", cfg.database_url))?;
+    let pool = connect_pool(&cfg).await?;
 
     sqlx::raw_sql(include_str!("../../../migrations/0000_rename_legacy.sql"))
         .execute(&pool)
@@ -368,6 +417,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("task checkpoints schema")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0019_task_leases_workers.sql"))
+        .execute(&pool)
+        .await
+        .context("task leases/workers schema")?;
     let local_label = crate::models::local_machine_label(&cfg);
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = '' OR host = $2")
         .bind(&local_label)
@@ -406,16 +459,20 @@ async fn main() -> anyhow::Result<()> {
         evolution: evolution.map(std::sync::Arc::new),
     };
 
+    // Auto-start the worker process (P2). Runs after migrations/recovery so a
+    // fresh DB schema is in place; a duplicate exits immediately on the
+    // advisory-lock check, so an already-running worker is not disturbed.
+    match worker::spawn_worker_process("") {
+        Ok(true) => {}
+        Ok(false) => tracing::info!("worker autostart disabled (PANS_WORKER_AUTOSTART)"),
+        Err(e) => tracing::warn!("failed to spawn worker process: {e}"),
+    }
+
     // WeCom adapter (optional; enabled when WECOM_* env vars are set).
     let wecom_state: Option<Arc<wecom::WecomState>> = match wecom::WecomConfig::from_env() {
         Some(cfg) => {
             wecom::ensure_schema(&state.pool).await?;
-            let ws = Arc::new(wecom::WecomState::new(
-                cfg,
-                state.pool.clone(),
-                state.http.clone(),
-                Arc::new(state.clone()),
-            ));
+            let ws = Arc::new(wecom::WecomState::new(cfg, state.pool.clone(), state.http.clone()));
             wecom::spawn_poller(ws.clone());
             tracing::info!("wecom adapter enabled");
             Some(ws)
@@ -429,8 +486,11 @@ async fn main() -> anyhow::Result<()> {
         let st = state.clone();
         let evo = st.evolution.clone();
         tokio::spawn(async move {
-            // Queued chain dispatcher.
-            tokio::spawn(scheduler::run_chain_dispatcher(st.clone()));
+            // Worker lease recovery (kernel side): expired-lease tasks are
+            // classified here; the worker process itself never recovers.
+            tokio::spawn(worker::run_recovery_loop(st.clone()));
+            // Worker auto-start safety net: spawn a worker when none is online.
+            tokio::spawn(worker::ensure_worker_loop(st.clone()));
             // Memories v2: auto-ingest conversations + mine insights.
             tokio::spawn(ingest::run_ingest(st.clone()));
             tokio::spawn(mine::run_mine(st.clone()));

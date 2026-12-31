@@ -285,35 +285,8 @@ pub async fn create_task(
     )
     .await?;
 
-    match agent::start_task(&state, id, &agent_id, &input, session_id.as_deref()).await {
-        Ok(run_id) => {
-            append_event(
-                &state.pool,
-                id,
-                "task.dispatched",
-                "kernel",
-                json!({"run_id": run_id}),
-            )
-            .await?;
-        }
-        Err(e) => {
-            complete_task(&state, id, "failed", None, Some(&e.to_string())).await?;
-            append_event(
-                &state.pool,
-                id,
-                "task.failed",
-                "kernel",
-                json!({"error": e.to_string()}),
-            )
-            .await?;
-            let t = task_json(&state, id).await?;
-            return Ok((
-                StatusCode::BAD_GATEWAY,
-                Json(t.unwrap_or_else(|| json!({"error": e.to_string()}))),
-            )
-                .into_response());
-        }
-    }
+    // P2: the task is queued; the worker process claims it (kernel never
+    // executes tasks in-process anymore).
     let t = task_json(&state, id).await?;
     Ok((StatusCode::CREATED, Json(t.unwrap_or_else(|| json!({"id": id})))).into_response())
 }
@@ -1134,7 +1107,7 @@ pub async fn resume_task(
     .bind(id)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((agent_id, prompt, session_id, status)) = task else {
+    let Some((agent_id, _prompt, _session_id, status)) = task else {
         return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "task not found"}))).into_response());
     };
     if status != "interrupted" {
@@ -1207,30 +1180,12 @@ pub async fn resume_task(
     )
     .await?;
 
-    match agent::start_task(&state, id, &agent_id, &prompt, session_id.as_deref()).await {
-        Ok(_run_id) => Ok((
-            StatusCode::ACCEPTED,
-            Json(task_json(&state, id).await?.unwrap_or_else(|| json!({"id": id}))),
-        )
-            .into_response()),
-        Err(e) => {
-            complete_task(&state, id, "failed", None, Some(&e.to_string())).await?;
-            append_event(
-                &state.pool,
-                id,
-                "task.failed",
-                "kernel",
-                json!({"error": e.to_string()}),
-            )
-            .await?;
-            let t = task_json(&state, id).await?;
-            Ok((
-                StatusCode::BAD_GATEWAY,
-                Json(t.unwrap_or_else(|| json!({"error": e.to_string()}))),
-            )
-                .into_response())
-        }
-    }
+    // P2: requeued; the worker claims it and root.rs replays from the checkpoint.
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(task_json(&state, id).await?.unwrap_or_else(|| json!({"id": id}))),
+    )
+        .into_response())
 }
 
 pub async fn list_approvals(
@@ -1787,8 +1742,10 @@ pub async fn restart_kernel(
         .and_then(|Json(v)| v.get("force"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    // Worker-owned tasks keep running in the worker process; only kernel-owned
+    // tasks (worker_id IS NULL) hold up a kernel restart.
     let running: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL",
+        "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL AND worker_id IS NULL",
     )
     .fetch_one(&state.pool)
     .await?;
