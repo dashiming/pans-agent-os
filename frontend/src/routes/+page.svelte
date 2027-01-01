@@ -209,12 +209,22 @@
   let magpieEntry = $derived((plugins?.plugins || []).find((p) => p.id === 'magpie') || null);
   let herdr = $derived(herdrEntry?.plugin || null);
   let magpie = $derived(magpieEntry?.plugin || null);
+  let nanochatEntry = $derived((plugins?.plugins || []).find((p) => p.id === 'nanochat') || null);
+  let nanochat = $derived(nanochatEntry?.plugin || null);
+  let autoresearchEntry = $derived((plugins?.plugins || []).find((p) => p.id === 'autoresearch') || null);
+  let autoresearch = $derived(autoresearchEntry?.plugin || null);
   let herdrOk = $derived(!!herdr?.core_version && !herdr?.update_available);
   let herdrColor = $derived(!herdr?.core_installed ? chartStatusColors().danger : herdr?.update_available ? chartStatusColors().warning : chartStatusColors().success);
   let herdrRingPct = $derived(herdrOk ? 100 : herdr?.core_installed ? 72 : 22);
   let magpieOk = $derived(!!magpie?.online && !magpie?.update_available);
   let magpieColor = $derived(!magpie?.online ? chartStatusColors().danger : magpie?.update_available ? chartStatusColors().warning : chartStatusColors().success);
   let magpieRingPct = $derived(magpieOk ? 100 : magpie?.online ? 72 : 22);
+  let nanochatOk = $derived(!!nanochat?.installed && !nanochat?.update_available);
+  let nanochatColor = $derived(!nanochat?.installed ? chartStatusColors().danger : nanochat?.update_available ? chartStatusColors().warning : chartStatusColors().success);
+  let nanochatRingPct = $derived(nanochatOk ? 100 : nanochat?.installed ? 72 : 22);
+  let autoresearchOk = $derived(!!autoresearch?.installed && !autoresearch?.update_available);
+  let autoresearchColor = $derived(!autoresearch?.installed ? chartStatusColors().danger : autoresearch?.update_available ? chartStatusColors().warning : chartStatusColors().success);
+  let autoresearchRingPct = $derived(autoresearchOk ? 100 : autoresearch?.installed ? 72 : 22);
   const APPROVAL_C = 2 * Math.PI * 38;
 
   let timer = null;
@@ -498,7 +508,7 @@
     pluginBusy = true; setPluginMsg(id, '升级中…');
     try {
       const r = await api(`/plugins/${id}/update`, { method: 'POST', body: JSON.stringify({}) });
-      setPluginMsg(id, r.updated ? `已升级：${r.from_version || '?'} → ${r.to_version}` : (r.message || '已是最新版本'));
+      setPluginMsg(id, r.message || (r.updated ? `已升级：${r.from_version || '?'} → ${r.to_version}` : '已是最新版本'));
       await loadPlugins();
     } catch (e) { setPluginMsg(id, e.message); alert(e.message); }
     finally { pluginBusy = false; }
@@ -2381,6 +2391,58 @@
                 <button class="ghost mini" onclick={addMagpieEndpoint}>加入模型列表</button>
                 <button class="ghost mini" onclick={assignPiMagpie}>pi 切到 Magpie</button>
               {/if}
+            </div>
+          </section>
+          <section class="chart-card">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <h2>Nanochat <span class="muted map-sub">· Karpathy LLM 训练 harness</span></h2>
+              <span class="pill {nanochatEntry?.enabled === false ? 'status-error' : (nanochat?.installed ? (nanochat?.update_available ? 'status-working' : 'status-idle') : 'status-error')}">{nanochatEntry?.enabled === false ? '已停用' : nanochat?.installed ? (nanochat?.update_available ? '可更新' : '已就绪') : '未安装'}</span>
+            </div>
+            <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">
+              <Gauge percent={nanochatRingPct} color={nanochatColor} size={92} text={nanochat?.commit ? String(nanochat.commit).slice(0, 7) : 'N/A'} sub="源码 commit" />
+              <div style="flex:1;min-width:220px">
+                <div class="chart-legend">
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[0]}"></span><span class="legend-label">类型</span><span class="legend-val">{nanochatEntry?.manifest?.kind || 'llm-training-harness'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[1]}"></span><span class="legend-label">上游</span><span class="legend-val">{nanochatEntry?.manifest?.upstream || 'karpathy/nanochat'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[2]}"></span><span class="legend-label">最新提交</span><span class="legend-val" title={nanochat?.latest_commit || ''}>{nanochat?.latest_commit ? String(nanochat.latest_commit).slice(0, 7) : '—'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{nanochatColor}"></span><span class="legend-label">状态</span><span class="legend-val">{nanochat?.installed ? (nanochat?.update_available ? '源码可更新' : '源码已就绪') : '源码未安装'}</span></div>
+                </div>
+                <div class="muted" style="font-size:12px;margin-top:6px;word-break:break-all">源码目录：{nanochat?.dir || '—'} · uv：{nanochat?.uv_version || '未安装'} · venv：{nanochat?.venv ? '已创建' : '未创建'}{#if nanochat?.checked_at} · 检查于 {fmtClock(Date.parse(nanochat.checked_at))}{/if}</div>
+                {#if nanochat?.last_error}<div class="muted" style="font-size:12px;color:#f45a52">· {nanochat.last_error}</div>{/if}
+                {#if pluginMsg.nanochat}<div class="muted" style="font-size:12px;color:#56e3c2">· {pluginMsg.nanochat}</div>{/if}
+                <div class="muted" style="font-size:12px;margin-top:4px">当前只做源码管理与版本检查；训练 / 推理接口后续接入。</div>
+              </div>
+            </div>
+            <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+              <button class="ghost mini" onclick={() => checkPlugin('nanochat')} disabled={pluginBusy}>检查更新</button>
+              <button class="mini" onclick={() => updatePlugin('nanochat')} disabled={pluginBusy}>{nanochat?.installed ? '同步源码' : '安装源码'}</button>
+              <button class="ghost mini" onclick={() => togglePlugin('nanochat', nanochatEntry?.enabled === false)} disabled={pluginBusy}>{nanochatEntry?.enabled === false ? '启用' : '停用'}</button>
+            </div>
+          </section>
+          <section class="chart-card">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <h2>Autoresearch <span class="muted map-sub">· Karpathy 自动研究 harness</span></h2>
+              <span class="pill {autoresearchEntry?.enabled === false ? 'status-error' : (autoresearch?.installed ? (autoresearch?.update_available ? 'status-working' : 'status-idle') : 'status-error')}">{autoresearchEntry?.enabled === false ? '已停用' : autoresearch?.installed ? (autoresearch?.update_available ? '可更新' : '已就绪') : '未安装'}</span>
+            </div>
+            <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">
+              <Gauge percent={autoresearchRingPct} color={autoresearchColor} size={92} text={autoresearch?.commit ? String(autoresearch.commit).slice(0, 7) : 'N/A'} sub="源码 commit" />
+              <div style="flex:1;min-width:220px">
+                <div class="chart-legend">
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[0]}"></span><span class="legend-label">类型</span><span class="legend-val">{autoresearchEntry?.manifest?.kind || 'autonomous-research-harness'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[1]}"></span><span class="legend-label">上游</span><span class="legend-val">{autoresearchEntry?.manifest?.upstream || 'karpathy/autoresearch'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[2]}"></span><span class="legend-label">最新提交</span><span class="legend-val" title={autoresearch?.latest_commit || ''}>{autoresearch?.latest_commit ? String(autoresearch.latest_commit).slice(0, 7) : '—'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{autoresearchColor}"></span><span class="legend-label">状态</span><span class="legend-val">{autoresearch?.installed ? (autoresearch?.update_available ? '源码可更新' : '源码已就绪') : '源码未安装'}</span></div>
+                </div>
+                <div class="muted" style="font-size:12px;margin-top:6px;word-break:break-all">源码目录：{autoresearch?.dir || '—'} · uv：{autoresearch?.uv_version || '未安装'} · venv：{autoresearch?.venv ? '已创建' : '未创建'}{#if autoresearch?.checked_at} · 检查于 {fmtClock(Date.parse(autoresearch.checked_at))}{/if}</div>
+                {#if autoresearch?.last_error}<div class="muted" style="font-size:12px;color:#f45a52">· {autoresearch.last_error}</div>{/if}
+                {#if pluginMsg.autoresearch}<div class="muted" style="font-size:12px;color:#56e3c2">· {pluginMsg.autoresearch}</div>{/if}
+                <div class="muted" style="font-size:12px;margin-top:4px">当前只做源码管理与版本检查；实验 / 训练接口后续接入。</div>
+              </div>
+            </div>
+            <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+              <button class="ghost mini" onclick={() => checkPlugin('autoresearch')} disabled={pluginBusy}>检查更新</button>
+              <button class="mini" onclick={() => updatePlugin('autoresearch')} disabled={pluginBusy}>{autoresearch?.installed ? '同步源码' : '安装源码'}</button>
+              <button class="ghost mini" onclick={() => togglePlugin('autoresearch', autoresearchEntry?.enabled === false)} disabled={pluginBusy}>{autoresearchEntry?.enabled === false ? '启用' : '停用'}</button>
             </div>
           </section>
         </div>
