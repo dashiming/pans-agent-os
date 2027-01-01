@@ -2,11 +2,12 @@
 """Rebuild ~/pans-agent-os/.env on Spark if it was lost.
 
 Reuses the PostgreSQL password from the existing .env or from the running container,
-recovers the Hermes API key from the Hermes config, and keeps any extra keys already present.
+takes the Hermes API key from the existing .env or the HERMES_API_KEY environment,
+and keeps any extra keys already present. It never reads files outside the kernel .env.
 """
 import json
+import os
 import pathlib
-import re
 import secrets
 import subprocess
 
@@ -35,18 +36,9 @@ if not pw:
 api = existing.get("PANS_API_TOKEN") or secrets.token_hex(20)
 mcp = existing.get("PANS_MCP_TOKEN") or secrets.token_hex(20)
 
-hermes_key = existing.get("HERMES_API_KEY")
+hermes_key = existing.get("HERMES_API_KEY") or os.environ.get("HERMES_API_KEY")
 if not hermes_key:
-    cfg = home / ".hermes" / "config.yaml"
-    if cfg.exists():
-        m = re.search(
-            r"api_server:\s*\n(?:[ \t]+.*\n)*?[ \t]+key:\s*([0-9a-fA-F]+)",
-            cfg.read_text(),
-        )
-        if m:
-            hermes_key = m.group(1)
-if not hermes_key:
-    raise SystemExit("cannot determine HERMES_API_KEY (set it in .env or ~/.hermes/config.yaml)")
+    raise SystemExit("cannot determine HERMES_API_KEY (set it in .env or export HERMES_API_KEY)")
 
 ds = existing.get("DEEPSEEK_API_KEY")
 key_file = pathlib.Path("/tmp/deepseek_key_line")

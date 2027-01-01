@@ -3,12 +3,10 @@
 import json, os, re, subprocess, sys, time
 
 prompt = sys.argv[1] if len(sys.argv) > 1 else "只回复: PI_RPC_OK"
-# load DEEPSEEK_API_KEY from hermes .env for the test only
+# The smoke test never reads credentials from home-directory dotfiles: pass the key explicitly.
 env = os.environ.copy()
-if "DEEPSEEK_API_KEY" not in env:
-    for line in open(os.path.expanduser("~/.hermes/.env")):
-        if line.startswith("DEEPSEEK_API_KEY="):
-            env["DEEPSEEK_API_KEY"] = line.split("=", 1)[1].strip()
+if not env.get("DEEPSEEK_API_KEY"):
+    raise SystemExit("DEEPSEEK_API_KEY must be set in the environment (the smoke test does not read ~/.hermes/.env)")
 
 cmd = [
     "pi", "--mode", "rpc",

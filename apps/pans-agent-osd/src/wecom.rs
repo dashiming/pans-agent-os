@@ -137,10 +137,22 @@ fn xml_field(xml: &str, tag: &str) -> Option<String> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) if e.local_name().as_ref() == tag_bytes => in_tag = true,
-            Ok(Event::Text(ref e)) if in_tag => match e.unescape() {
+            Ok(Event::Text(ref e)) if in_tag => match e.decode() {
                 Ok(t) => out.extend_from_slice(t.as_bytes()),
                 Err(_) => return None,
             },
+            // quick-xml 0.41 emits entity references as separate GeneralRef events.
+            Ok(Event::GeneralRef(ref e)) if in_tag => {
+                let name = match e.decode() {
+                    Ok(n) => n,
+                    Err(_) => return None,
+                };
+                let raw = format!("&{name};");
+                match quick_xml::escape::unescape(&raw) {
+                    Ok(t) => out.extend_from_slice(t.as_bytes()),
+                    Err(_) => return None,
+                }
+            }
             Ok(Event::End(ref e)) if e.local_name().as_ref() == tag_bytes => {
                 return String::from_utf8(out).ok()
             }
