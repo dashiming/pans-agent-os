@@ -1755,6 +1755,144 @@ pub async fn memories_recall(
     Ok(Json(json!({"digest": digest, "memories": memories})))
 }
 
+/// Normalize user-supplied knowledge tags: array of strings, or a
+/// comma/newline-separated string. Trims, drops empties, dedupes.
+fn normalize_tags(v: Option<&Value>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |t: String| {
+        let t = t.trim().to_string();
+        if !t.is_empty() && !out.contains(&t) {
+            out.push(t);
+        }
+    };
+    match v {
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    push(s.to_string());
+                }
+            }
+        }
+        Some(Value::String(s)) => {
+            for part in s.split([',', '，', '\n']) {
+                push(part.to_string());
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// GET /pans/api/knowledge?q=&limit= — user-authored long-term knowledge entries.
+pub async fn list_knowledge(
+    State(state): State<AppState>,
+    Query(q): Query<Value>,
+) -> ApiResult<Json<Value>> {
+    let query = q.get("q").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(100)
+        .clamp(1, 200) as i64;
+    let base = "SELECT id, content, metadata, created_at FROM pans_memories WHERE memory_type = 'knowledge'";
+    type KnowledgeRow = (Uuid, String, Value, chrono::DateTime<chrono::Utc>);
+    let rows: Vec<KnowledgeRow> = if query.is_empty() {
+        let sql = format!("{base} ORDER BY created_at DESC LIMIT {limit}");
+        sqlx::query_as::<_, KnowledgeRow>(&sql)
+            .fetch_all(&state.pool)
+            .await?
+    } else {
+        let like = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+        let sql = format!(
+            "{base} AND (content ILIKE $1 ESCAPE '\\' \
+             OR metadata->>'title' ILIKE $1 ESCAPE '\\') ORDER BY created_at DESC LIMIT {limit}"
+        );
+        sqlx::query_as::<_, KnowledgeRow>(&sql)
+            .bind(&like)
+            .fetch_all(&state.pool)
+            .await?
+    };
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, content, metadata, created_at)| {
+            let title = metadata
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            json!({
+                "id": id,
+                "title": title,
+                "content": content,
+                "tags": normalize_tags(metadata.get("tags")),
+                "memory_type": "knowledge",
+                "created_at": created_at.to_rfc3339(),
+                "metadata": metadata,
+            })
+        })
+        .collect();
+    Ok(Json(Value::Array(items)))
+}
+
+/// POST /pans/api/knowledge — add a user-authored knowledge entry.
+pub async fn create_knowledge(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let content = body
+        .get("content")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if content.is_empty() {
+        return Ok(client_error("content is required"));
+    }
+    let title = body
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let tags = normalize_tags(body.get("tags"));
+    let metadata = json!({"title": title, "tags": tags, "source": "console-knowledge-base"});
+    let (id, embedded) = insert_memory(&state, &content, "knowledge", &metadata).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id,
+            "embedded": embedded,
+            "title": title,
+            "content": content,
+            "tags": tags,
+            "created_at": chrono::Utc::now().to_rfc3339(),
+        })),
+    )
+        .into_response())
+}
+
+/// DELETE /pans/api/knowledge/{id} — remove one knowledge entry.
+pub async fn delete_knowledge(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return Ok(client_error("invalid knowledge id"));
+    };
+    let deleted: Option<Uuid> = sqlx::query_scalar(
+        "DELETE FROM pans_memories WHERE id = $1 AND memory_type = 'knowledge' RETURNING id",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if deleted.is_none() {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "knowledge entry not found"})),
+        )
+            .into_response());
+    }
+    Ok(Json(json!({"deleted": true, "id": id})).into_response())
+}
+
 /// GET /pans/api/evolution/report?format=markdown — daily evolution report (JSON default).
 pub async fn evolution_report(
     State(state): State<AppState>,
@@ -1929,5 +2067,29 @@ pub async fn create_plugin(
         // (database errors, ...) is a server fault -> 500 via ApiError.
         Err(crate::plugins::CreateError::Validation(e)) => Ok(client_error(e.to_string())),
         Err(crate::plugins::CreateError::Db(e)) => Err(ApiError::from(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_tags_accepts_array() {
+        let v = json!(["rust", " 性能 ", "", "rust"]);
+        assert_eq!(normalize_tags(Some(&v)), vec!["rust", "性能"]);
+    }
+
+    #[test]
+    fn normalize_tags_accepts_comma_string() {
+        let v = json!("a, b，c\nd ,, ");
+        assert_eq!(normalize_tags(Some(&v)), vec!["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn normalize_tags_missing_or_wrong_type() {
+        assert!(normalize_tags(None).is_empty());
+        assert!(normalize_tags(Some(&json!(42))).is_empty());
+        assert!(normalize_tags(Some(&json!(["", "  "]))).is_empty());
     }
 }

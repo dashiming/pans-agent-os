@@ -123,6 +123,14 @@
   let memResults = $state([]);
   let minedInsights = $state([]);
   let mineBusy = $state(false);
+  let knowledgeQuery = $state('');
+  let knowledgeItems = $state([]);
+  let knowledgeTitle = $state('');
+  let knowledgeContent = $state('');
+  let knowledgeTags = $state('');
+  let knowledgeBusy = $state(false);
+  let knowledgeLoading = $state(false);
+  let knowledgeMsg = $state('');
   let agentContext = $state(null);
   let activeUserMsg = $state(0);
   let railVisible = $state(false);
@@ -1537,6 +1545,45 @@
     try { minedInsights = await api('/memories/mined'); } catch { minedInsights = []; }
   }
 
+  async function loadKnowledge() {
+    knowledgeLoading = true;
+    try {
+      const q = knowledgeQuery.trim();
+      knowledgeItems = await api('/knowledge' + (q ? '?q=' + encodeURIComponent(q) : ''));
+    } catch { knowledgeItems = []; }
+    finally { knowledgeLoading = false; }
+  }
+
+  async function extractKnowledge() {
+    await loadKnowledge();
+  }
+
+  async function addKnowledge() {
+    if (knowledgeBusy) return;
+    const content = knowledgeContent.trim();
+    if (!content) { knowledgeMsg = '内容不能为空'; return; }
+    knowledgeBusy = true;
+    knowledgeMsg = '';
+    try {
+      await api('/knowledge', { method: 'POST', body: JSON.stringify({ title: knowledgeTitle.trim(), content, tags: knowledgeTags.trim() }) });
+      knowledgeTitle = '';
+      knowledgeContent = '';
+      knowledgeTags = '';
+      knowledgeMsg = '已添加到知识库';
+      await Promise.all([loadKnowledge(), loadStats()]);
+    } catch (e) {
+      knowledgeMsg = e.message;
+    } finally { knowledgeBusy = false; }
+  }
+
+  async function deleteKnowledge(id) {
+    if (!confirm('删除这条知识库内容？')) return;
+    try {
+      await api('/knowledge/' + id, { method: 'DELETE' });
+      await Promise.all([loadKnowledge(), loadStats()]);
+    } catch (e) { knowledgeMsg = e.message; }
+  }
+
   async function refreshAll() {
     await Promise.all([loadHealth(), loadAgents(), loadLinks(), loadModels(), loadPlugins(), loadHostMemory(), loadSessions(), loadChat(), loadApprovals(), loadStats(), loadArtifacts(), loadAgentContext()]);
     if (tab === 'console' || tab === 'dashboard' || tab === 'memory') {
@@ -1556,7 +1603,7 @@
     }
     if (next === 'console' || next === 'dashboard') loadLinks();
     if (next === 'models') { loadModels(); loadAgents(); }
-    if (next === 'memory') loadMined();
+    if (next === 'memory') { loadMined(); loadKnowledge(); }
     if (next === 'dashboard') loadAgentContext();
     if (next === 'plugins') loadPlugins();
     if (next === 'chat') {
@@ -1588,6 +1635,7 @@
     const savedTab = localStorage.getItem(TAB_KEY);
     if (['chat', 'dashboard', 'models', 'plugins', 'memory', 'console'].includes(savedTab)) tab = savedTab;
     chatMounted = tab === 'chat';
+    if (tab === 'memory') { loadMined(); loadKnowledge(); }
     // 用户滚轮/触摸接管时立刻停止圆点跳转动画并解除圆点锁定
     window.addEventListener('wheel', () => { cancelScrollAnim(); releasePin(); }, { capture: true, passive: true });
     window.addEventListener('touchstart', () => { cancelScrollAnim(); releasePin(); }, { capture: true, passive: true });
@@ -2525,6 +2573,61 @@
           </div>
         </div>
         <div class="chart-grid" style="margin-top:10px">
+          <section class="chart-card mem-knowledge-card" style="grid-column: 1 / -1">
+            <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+              <h2 style="margin:0">知识库 <span class="muted map-sub">· 自定义长期记忆：保存后所有 Agent 可通过 memory_search 检索</span></h2>
+              <span class="pill status-idle">共 {knowledgeItems.length} 条</span>
+            </div>
+            <div class="mem-knowledge-form">
+              <div class="mem-knowledge-form-row">
+                <Input bind:value={knowledgeTitle} placeholder="标题（可选）" />
+                <Input bind:value={knowledgeTags} placeholder="标签（逗号分隔，可选）" />
+              </div>
+              <textarea
+                class="mem-knowledge-textarea"
+                bind:value={knowledgeContent}
+                placeholder="内容（支持 Markdown）…"
+              ></textarea>
+              <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
+                <Button type="button" onclick={addKnowledge} disabled={knowledgeBusy || !knowledgeContent.trim()}>{knowledgeBusy ? '添加中…' : '添加到知识库'}</Button>
+                {#if knowledgeMsg}<span class="muted" style="font-size:12px">{knowledgeMsg}</span>{/if}
+              </div>
+            </div>
+            <div class="mem-search-row" style="margin-top:10px">
+              <div class="mem-search-field">
+                <span class="mem-search-icon"><IconSearch class="size-4" /></span>
+                <Input class="mem-search-input" bind:value={knowledgeQuery} placeholder="输入关键词提取知识…" onkeydown={(e) => e.key === 'Enter' && extractKnowledge()} />
+              </div>
+              <Button type="button" size="lg" class="mem-search-btn" onclick={extractKnowledge}>提取</Button>
+              {#if knowledgeQuery}
+                <button type="button" class="ghost mini" onclick={() => { knowledgeQuery = ''; loadKnowledge(); }}>清空</button>
+              {/if}
+            </div>
+            <div class="mem-results">
+              {#if knowledgeLoading}
+                <div class="mem-empty">加载中…</div>
+              {:else if knowledgeItems.length === 0}
+                <div class="mem-empty">{knowledgeQuery.trim() ? '没有匹配的知识。' : '还没有知识。添加第一条自定义长期记忆吧。'}</div>
+              {:else}
+                {#each knowledgeItems as k (k.id)}
+                  <div class="mem-item">
+                    <div class="mem-item-head">
+                      <b style="font-size:var(--type-ui)">{k.title || '未命名'}</b>
+                      {#each k.tags || [] as t}
+                        <span class="pill mini-pill">{t}</span>
+                      {/each}
+                      <span class="pill mem-type-knowledge">knowledge</span>
+                      {#if k.created_at}<span class="muted mem-time">{fmtTime(k.created_at)}</span>{/if}
+                    </div>
+                    <div class="mem-content"><SvelteMarkdown source={k.content} /></div>
+                    <div class="row" style="justify-content:flex-end;margin-top:6px">
+                      <button type="button" class="ghost mini" onclick={() => deleteKnowledge(k.id)}>删除</button>
+                    </div>
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          </section>
           <section class="chart-card mem-types-card">
             <h2>记忆类型分布</h2>
             {#if Object.keys(stats?.memory_types || {}).length === 0}
