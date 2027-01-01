@@ -543,6 +543,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/memories/mined", get(api::list_mined_memories))
         .route("/memories/recall", get(api::memories_recall))
         .route("/memories/search", get(api::search_memories))
+        .route("/knowledge", get(api::list_knowledge).post(api::create_knowledge))
+        .route("/knowledge/{id}", delete(api::delete_knowledge))
         .route("/artifacts", get(api::list_artifacts))
         .route("/stats", get(api::stats))
         .route("/sessions", get(api::list_sessions))
