@@ -190,23 +190,15 @@ pub struct WecomState {
     pub cfg: WecomConfig,
     pub pool: PgPool,
     pub http: reqwest::Client,
-    /// Shared kernel state used to dispatch tasks.
-    pub kernel: Arc<crate::state::AppState>,
     tok: tokio::sync::Mutex<Option<TokenCache>>,
 }
 
 impl WecomState {
-    pub fn new(
-        cfg: WecomConfig,
-        pool: PgPool,
-        http: reqwest::Client,
-        kernel: Arc<crate::state::AppState>,
-    ) -> Self {
+    pub fn new(cfg: WecomConfig, pool: PgPool, http: reqwest::Client) -> Self {
         Self {
             cfg,
             pool,
             http,
-            kernel,
             tok: tokio::sync::Mutex::new(None),
         }
     }
@@ -327,8 +319,8 @@ pub async fn callback_post(
     let task_id = Uuid::new_v4();
     let idem = format!("wecom-{task_id}");
     let insert = sqlx::query(
-        "INSERT INTO pans_tasks (id, agent_id, prompt, status, idempotency_key) \
-         VALUES ($1,'white',$2,'queued',$3)",
+        "INSERT INTO pans_tasks (id, agent_id, prompt, status, claimable, idempotency_key) \
+         VALUES ($1,'white',$2,'queued',true,$3)",
     )
     .bind(task_id)
     .bind(&content)
@@ -346,23 +338,9 @@ pub async fn callback_post(
             .bind(&from_user)
             .execute(&state.pool)
             .await;
-            match crate::agent::start_task(&state.kernel, task_id, "white", &content, None).await
-            {
-                Ok(run_id) => {
-                    let _ = crate::events::append_event(
-                        &state.pool,
-                        task_id,
-                        "task.dispatched",
-                        "kernel",
-                        json!({"run_id": run_id, "source": "wecom", "user": from_user}),
-                    )
-                    .await;
-                }
-                Err(e) => {
-                    tracing::error!("wecom dispatch failed: {e}");
-                    let _ = state.send_text(&from_user, "任务派发失败，请稍后重试").await;
-                }
-            }
+            // P2: the task is queued; the worker process claims it. The result
+            // poller pushes the outcome back to WeCom when it finishes.
+            tracing::info!(%task_id, "wecom task queued (worker will claim)");
         }
         Err(e) => {
             tracing::error!("wecom task insert failed: {e}");

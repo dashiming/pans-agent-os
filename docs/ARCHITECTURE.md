@@ -99,7 +99,7 @@ Agent 不可信；内核只暴露受管工具。当前策略为全放行（全�
 - **API**：`GET /pans/api/links` · `POST /pans/api/links {from_agent, to_agent, label?}`（重复对更新 label） · `DELETE /pans/api/links/{id}`；`GET /pans/api/stats` 增加 `agent_links` 计数。
 - **智能体地图（Console 页顶部）**：每个已注册 Agent 一张大图标卡片（E / H / π / ⇄，按 kind 着色），**左右各有一个小圆点端口**（左=输入、右=输出，悬停高亮放大），SVG 箭头连线；**点击连线**：点节点或任一端口即从右侧输出口拉出一条蓝色流动**虚线**跟随鼠标，点击目标 Agent 完成连线（方向 源→目标；点击同一节点/空白或按 Esc 取消，悬停目标高亮并显示「连线中：A → B」）；同时保留**拖拽连线**：拖动节点到另一 Agent 上松开建立连线（拖动中目标高亮，连线后节点弹回，已有同向连线跳过）；**拖到空白处**调整位置（localStorage `pans_agent_os_map_positions_v2` 存自定义坐标，默认 2×3 网格）；**点击连线取消**：每条连线有 18px 透明热区、悬停变红、点击删除；底部连线胶囊 × 也可删除；节点保留「派任务」按钮。
 - **连线上状态流动**：地图连线根据上游 Agent 的 `status` 变色/动画（`working` 蓝色流动虚线，`blocked` 琥珀色，`idle` 暗色）。
-- **已实现自动串联**：任务 `completed` 后，`events::complete_task` 调用 `scheduler::enqueue_downstream`，按 `pans_agent_links` 出边（目标 `enabled=true` 且 `depth < MAX_CHAIN_DEPTH`，默认 3）创建下游任务：`status='queued'`、`parent_task_id`、`chain_depth`、`source_link_id`，prompt 带原始任务、上游结果（截断 6000 字符）和 link label；源任务追加 `chain.spawned`，下游记录 `task.created`（actor=scheduler）。后台 `run_chain_dispatcher` 每 800ms 按容量（`MAX_ACTIVE_TASKS`）认领并启动 queued 串联任务；禁用目标不入队；循环由深度上限截断；每个环节仍是独立 task，可审批/审计；`session_id` 沿用源任务，便于在对话框看到整条链。
+- **已实现自动串联**：任务 `completed` 后，`events::complete_task` 调用 `scheduler::enqueue_downstream`，按 `pans_agent_links` 出边（目标 `enabled=true` 且 `depth < MAX_CHAIN_DEPTH`，默认 3）创建下游任务：`status='queued'`、`parent_task_id`、`chain_depth`、`source_link_id`，prompt 带原始任务、上游结果（截断 6000 字符）和 link label；源任务追加 `chain.spawned`，下游记录 `task.created`（actor=scheduler，与插入同事务）。worker 领取循环（`worker::claim_one`，`FOR UPDATE SKIP LOCKED`）按容量（`MAX_ACTIVE_TASKS`）认领 queued 任务（含串联 hop，插入时即 `claimable=true`）；禁用目标不入队；循环由深度上限截断；每个环节仍是独立 task，可审批/审计；`session_id` 沿用源任务，便于在对话框看到整条链。
 
 ### 5.2 Herdr 终端核心（上游 herdr）
 
@@ -155,7 +155,7 @@ Herdr 适配器细节：派发前检查目标核心 agent 必须 `idle/done`（`
 - 旧记忆补建：启动时若配置了 `EMBEDDING_API_URL`，后台为 `embedding IS NULL` 的记忆补写向量。
 - Phase 1 验收项：创建任务(API+Web)、Hermes 统一调度、第二种 Agent 不改内核（Echo + Pi）、实时事件（1.5s 轮询事件/工具活动）、权限拒绝、写入审批、并发/超时/工具量限制、记忆检索、审计追溯、重启恢复（interrupted）——均已实现。
 - 界面：顶部 6 个标签 `对话 / 智能体 / 纵览 / 大模型 / 插件 / 记忆`。纵览为总览（主机内存监控、任务/Agent/模型状态分布、关键指标、Agent 主机分布、产物大小、最近任务、运行健康）；智能体 tab 专注 Agent 协调地图（大图标/实时状态/主机/模型/连线动画/拖拽/派任务）与新增/编辑 Agent；记忆 tab 含记忆管理面板与最近任务 table（点击行打开任务详情）；「插件」标签含 Herdr 核心 / Magpie 面板（版本检查/升级核心）。
-- 运行态与串联：`pans_agent_profiles.status` 实时显示 空闲/执行中/阻塞/异常；`MAX_CHAIN_DEPTH` 控制自动串联最大深度；`events::complete_task` 触发 `scheduler::enqueue_downstream`，`run_chain_dispatcher` 后台派发 queued 下游任务。
+- 运行态与串联：`pans_agent_profiles.status` 实时显示 空闲/执行中/阻塞/异常；`MAX_CHAIN_DEPTH` 控制自动串联最大深度；`events::complete_task` 触发 `scheduler::enqueue_downstream`，worker 领取循环后台派发 queued 下游任务。
 
 ## 10. Phase 1 明确未包含
 

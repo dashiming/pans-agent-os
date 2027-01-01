@@ -156,8 +156,8 @@ pub async fn maybe_recover_overflow(
         digest, prompt
     );
     sqlx::query(
-        "INSERT INTO pans_tasks (id, agent_id, prompt, session_id, status, parent_task_id, chain_depth) \
-         VALUES ($1,$2,$3,$4,'queued',$5,$6)",
+        "INSERT INTO pans_tasks (id, agent_id, prompt, session_id, status, claimable, parent_task_id, chain_depth) \
+         VALUES ($1,$2,$3,$4,'queued',true,$5,$6)",
     )
     .bind(new_id)
     .bind(agent_id)

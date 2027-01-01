@@ -1,11 +1,8 @@
-use std::time::Duration;
-
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::agent;
-use crate::events::{append_event, complete_task};
+use crate::events::append_event;
 use crate::state::AppState;
 
 fn truncate(s: &str, n: usize) -> String {
@@ -78,34 +75,41 @@ pub async fn enqueue_downstream(
         let id = Uuid::new_v4();
         let child_depth = depth + 1;
         let input = chain_prompt(from_agent, upstream_prompt, result, &label, child_depth);
-        sqlx::query(
-            "INSERT INTO pans_tasks \
-             (id, agent_id, prompt, session_id, status, parent_task_id, chain_depth, source_link_id) \
-             VALUES ($1,$2,$3,$4,'queued',$5,$6,$7)",
-        )
-        .bind(id)
-        .bind(&to_agent)
-        .bind(&input)
-        .bind(session_id)
-        .bind(source_task)
-        .bind(child_depth)
-        .bind(link_id)
-        .execute(&state.pool)
-        .await?;
-        append_event(
-            &state.pool,
-            id,
-            "task.created",
-            "scheduler",
-            json!({
-                "agent": to_agent,
-                "parent_task_id": source_task,
-                "chain_depth": child_depth,
-                "label": label,
-                "input": truncate(&input, 600),
-            }),
-        )
-        .await?;
+        // Insert + creation event commit together so a chain hop can never be
+        // dispatched (or missed) without its task.created event; claimable puts
+        // the hop straight into the worker claim loop's queue.
+        {
+            let mut tx = state.pool.begin().await?;
+            sqlx::query(
+                "INSERT INTO pans_tasks \
+                 (id, agent_id, prompt, session_id, status, claimable, parent_task_id, chain_depth, source_link_id) \
+                 VALUES ($1,$2,$3,$4,'queued',true,$5,$6,$7)",
+            )
+            .bind(id)
+            .bind(&to_agent)
+            .bind(&input)
+            .bind(session_id)
+            .bind(source_task)
+            .bind(child_depth)
+            .bind(link_id)
+            .execute(&mut *tx)
+            .await?;
+            crate::events::append_event_conn(
+                &mut tx,
+                id,
+                "task.created",
+                "scheduler",
+                json!({
+                    "agent": to_agent,
+                    "parent_task_id": source_task,
+                    "chain_depth": child_depth,
+                    "label": label,
+                    "input": truncate(&input, 600),
+                }),
+            )
+            .await?;
+            tx.commit().await?;
+        }
         append_event(
             &state.pool,
             source_task,
@@ -129,88 +133,6 @@ pub async fn enqueue_downstream(
         );
     }
     Ok(())
-}
-
-/// Claim at most one queued chain task and dispatch it when capacity allows.
-/// The capacity check and the claim run in one transaction with the tasks table
-/// locked, so two osd instances can never both observe spare capacity and claim
-/// different tasks past MAX_ACTIVE_TASKS.
-#[tracing::instrument(name = "scheduler.dispatch", skip_all)]
-pub async fn dispatch_queued_chains(state: &AppState) -> anyhow::Result<()> {
-    if crate::lifecycle::shutting_down() {
-        return Ok(());
-    }
-    let mut tx = state.pool.begin().await?;
-    // Serializes concurrent dispatchers on the active-task rows themselves.
-    sqlx::query("LOCK TABLE pans_tasks IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *tx)
-        .await?;
-    let active: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pans_tasks WHERE finished_at IS NULL \
-         AND status IN ('queued','running','waiting_approval','cancelling') \
-         AND NOT (status = 'queued' AND parent_task_id IS NOT NULL)",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    if active >= state.cfg.max_active_tasks {
-        tx.commit().await?;
-        return Ok(());
-    }
-    let claimed: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
-        "UPDATE pans_tasks SET status = 'running', updated_at = now() \
-         WHERE id = ( \
-             SELECT t.id FROM pans_tasks t \
-             JOIN pans_agent_profiles a ON a.id = t.agent_id AND a.enabled = true \
-             WHERE t.status = 'queued' AND t.parent_task_id IS NOT NULL \
-             ORDER BY t.created_at, t.id LIMIT 1 \
-         ) AND status = 'queued' \
-         RETURNING id, agent_id, prompt, session_id",
-    )
-    .fetch_optional(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    if let Some((id, agent_id, prompt, session_id)) = claimed {
-        match agent::start_task(state, id, &agent_id, &prompt, session_id.as_deref()).await {
-            Ok(run_id) => {
-                append_event(
-                    &state.pool,
-                    id,
-                    "task.dispatched",
-                    "scheduler",
-                    json!({"run_id": run_id, "chain": true}),
-                )
-                .await?;
-            }
-            Err(e) => {
-                complete_task(state, id, "failed", None, Some(&e.to_string())).await?;
-                append_event(
-                    &state.pool,
-                    id,
-                    "task.failed",
-                    "scheduler",
-                    json!({"error": e.to_string()}),
-                )
-                .await?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Background loop: dispatch queued chain tasks (and refresh Herdr runtime status).
-pub async fn run_chain_dispatcher(state: AppState) {
-    let mut ticker = tokio::time::interval(Duration::from_millis(800));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        ticker.tick().await;
-        if crate::lifecycle::shutting_down() {
-            tracing::info!("chain dispatcher stopping: kernel is shutting down");
-            return;
-        }
-        if let Err(e) = dispatch_queued_chains(&state).await {
-            tracing::warn!("chain dispatcher error: {e:#}");
-        }
-    }
 }
 
 /// Refresh runtime status of Herdr-backed agents that are idle/not running a task
