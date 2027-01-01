@@ -13,6 +13,7 @@ pub struct PluginManager {
     magpie: Arc<Mutex<MagpieCache>>,
     nanochat: Arc<Mutex<NanochatCache>>,
     autoresearch: Arc<Mutex<NanochatCache>>,
+    pi_web: Arc<Mutex<NanochatCache>>,
 }
 
 #[derive(Clone, Default)]
@@ -38,6 +39,7 @@ impl PluginManager {
             magpie: Arc::new(Mutex::new(MagpieCache::default())),
             nanochat: Arc::new(Mutex::new(NanochatCache::default())),
             autoresearch: Arc::new(Mutex::new(NanochatCache::default())),
+            pi_web: Arc::new(Mutex::new(NanochatCache::default())),
         }
     }
 }
@@ -74,6 +76,15 @@ fn default_manifest(id: &str) -> Value {
             "bin_env": "AUTORESEARCH_DIR",
             "capabilities": ["autonomous-research","llm-training-harness","program-md","source-checkout"]
         }),
+        "pi-web" => json!({
+            "id": "pi-web", "name": "Pi Web", "kind": "coding-agent-web-ui", "version": "0.1.0",
+            "description": "Pi Web：Pi coding agent 的本地 Web UI（浏览/恢复会话、运行 agent、配置模型、查看项目文件）",
+            "source": "built-in",
+            "upstream": "agegr/pi-web", "repo_url": "https://github.com/agegr/pi-web",
+            "update_url": "https://api.github.com/repos/agegr/pi-web/commits/main",
+            "bin_env": "PI_WEB_BIN",
+            "capabilities": ["source-management","web-ui"]
+        }),
         // Registered repos (owner/repo or slug): registry-only placeholder.
         // Real catalog metadata is merged in by status() from the registry row.
         _ => {
@@ -101,7 +112,7 @@ fn read_manifest(plugin_dir: &str, id: &str) -> Value {
 /// else in the pans_plugins registry is a GitBest-registered repo (or a
 /// hand-registered slug): registry-only, no code install.
 fn is_builtin_plugin(id: &str) -> bool {
-    matches!(id, "herdr" | "magpie" | "nanochat" | "autoresearch")
+    matches!(id, "herdr" | "magpie" | "nanochat" | "autoresearch" | "pi-web")
 }
 
 async fn registry_rows(state: &AppState) -> HashMap<String, Value> {
@@ -226,7 +237,20 @@ fn autoresearch_dir(state: &AppState) -> PathBuf {
         .unwrap_or_else(|| Path::new(&state.cfg.plugin_dir).join("autoresearch"))
 }
 
-async fn git_harness_update(label: &str, dir: &Path, repo_url: &str, force: bool) -> anyhow::Result<Value> {
+fn pi_web_dir(state: &AppState) -> PathBuf {
+    std::env::var("PI_WEB_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(&state.cfg.plugin_dir).join("pi-web"))
+}
+
+async fn pi_web_latest(_state: &AppState) -> anyhow::Result<(String, Option<String>)> {
+    git_remote_head("https://github.com/agegr/pi-web.git", "main").await
+}
+
+async fn git_harness_update(label: &str, dir: &Path, repo_url: &str, branch: &str, force: bool) -> anyhow::Result<Value> {
     let dir = dir.to_path_buf();
     let is_git = dir.join(".git").exists();
     if !is_git && dir.exists() {
@@ -241,7 +265,7 @@ async fn git_harness_update(label: &str, dir: &Path, repo_url: &str, force: bool
             std::fs::create_dir_all(parent)?;
         }
         let out = tokio::process::Command::new("git")
-            .args(["clone", "--depth", "1", repo_url])
+            .args(["clone", "--depth", "1", "--branch", branch, repo_url])
             .arg(&dir)
             .output()
             .await?;
@@ -262,7 +286,7 @@ async fn git_harness_update(label: &str, dir: &Path, repo_url: &str, force: bool
         }
         let fetch = tokio::process::Command::new("git")
             .arg("-C").arg(&dir)
-            .args(["fetch", "--depth", "1", "origin", "master"])
+            .args(["fetch", "--depth", "1", "origin", branch])
             .output()
             .await?;
         if !fetch.status.success() {
@@ -427,6 +451,38 @@ pub async fn status(state: &AppState, id: &str) -> anyhow::Result<Value> {
                 "training_available": false,
             });
         }
+        "pi-web" => {
+            let dir = pi_web_dir(state);
+            let installed = dir.join("package.json").is_file()
+                && dir.join("app").is_dir()
+                && dir.join("lib").is_dir();
+            let commit = if installed { git_head_short(&dir).await } else { None };
+            let commit_date = if installed { git_head_date(&dir).await } else { None };
+            let node_modules = dir.join("node_modules").is_dir();
+            let cache = state.plugins.pi_web.lock().await;
+            let latest = cache.latest_commit.clone();
+            let latest_at = cache.latest_commit_at.clone();
+            let checked_at = cache.checked_at.clone();
+            let last_error = cache.last_error.clone();
+            drop(cache);
+            let update_available = match (&commit, &latest) {
+                (Some(c), Some(l)) => !(l.starts_with(c.as_str()) || c.starts_with(l.as_str())),
+                (None, Some(_)) => installed,
+                _ => false,
+            };
+            base["plugin"] = json!({
+                "dir": dir.display().to_string(),
+                "installed": installed,
+                "commit": commit,
+                "commit_date": commit_date,
+                "node_modules": node_modules,
+                "latest_commit": latest,
+                "latest_commit_at": latest_at,
+                "checked_at": checked_at,
+                "last_error": last_error,
+                "update_available": update_available,
+            });
+        }
         // Registered repos (GitBest or hand-registered slugs) are
         // registry-only: no code install, so no live plugin status. The
         // manifest + registry state above is the full picture.
@@ -447,6 +503,7 @@ pub async fn list(state: &AppState) -> anyhow::Result<Value> {
         status(state, "magpie").await?,
         status(state, "nanochat").await?,
         status(state, "autoresearch").await?,
+        status(state, "pi-web").await?,
     ];
     let registry = registry_rows(state).await;
     let mut extra_ids: Vec<String> = registry
@@ -532,6 +589,28 @@ pub async fn check(state: &AppState, id: &str) -> anyhow::Result<Value> {
                     c.last_error = Some(e.to_string());
                     drop(c);
                     let _ = sqlx::query("UPDATE pans_plugins SET last_checked_at = now(), last_error = $1 WHERE id = 'autoresearch'")
+                        .bind(e.to_string()).execute(&state.pool).await;
+                    return Err(e);
+                }
+            }
+        }
+        "pi-web" => {
+            match pi_web_latest(state).await {
+                Ok((sha, at)) => {
+                    let mut c = state.plugins.pi_web.lock().await;
+                    c.latest_commit = Some(sha);
+                    c.latest_commit_at = at;
+                    c.checked_at = Some(chrono::Utc::now().to_rfc3339());
+                    c.last_error = None;
+                    drop(c);
+                    let _ = sqlx::query("UPDATE pans_plugins SET last_checked_at = now(), last_error = NULL WHERE id = 'pi-web'")
+                        .execute(&state.pool).await;
+                }
+                Err(e) => {
+                    let mut c = state.plugins.pi_web.lock().await;
+                    c.last_error = Some(e.to_string());
+                    drop(c);
+                    let _ = sqlx::query("UPDATE pans_plugins SET last_checked_at = now(), last_error = $1 WHERE id = 'pi-web'")
                         .bind(e.to_string()).execute(&state.pool).await;
                     return Err(e);
                 }
@@ -659,8 +738,9 @@ pub async fn update(state: &AppState, id: &str, force: bool) -> anyhow::Result<V
     match id {
         "herdr" => state.herdr.update(force).await,
         "magpie" => magpie_update(state, force).await,
-        "nanochat" => git_harness_update("nanochat", &nanochat_dir(state), "https://github.com/karpathy/nanochat.git", force).await,
-        "autoresearch" => git_harness_update("autoresearch", &autoresearch_dir(state), "https://github.com/karpathy/autoresearch.git", force).await,
+        "nanochat" => git_harness_update("nanochat", &nanochat_dir(state), "https://github.com/karpathy/nanochat.git", "master", force).await,
+        "autoresearch" => git_harness_update("autoresearch", &autoresearch_dir(state), "https://github.com/karpathy/autoresearch.git", "master", force).await,
+        "pi-web" => git_harness_update("pi-web", &pi_web_dir(state), "https://github.com/agegr/pi-web.git", "main", force).await,
         _ => bail!(format!("unknown plugin {id}")),
     }
 }
@@ -839,6 +919,7 @@ mod tests {
         assert!(is_builtin_plugin("magpie"));
         assert!(is_builtin_plugin("nanochat"));
         assert!(is_builtin_plugin("autoresearch"));
+        assert!(is_builtin_plugin("pi-web"));
         assert!(!is_builtin_plugin("ollama/ollama"));
         assert!(!is_builtin_plugin("some-slug"));
         assert!(!is_builtin_plugin(""));
@@ -862,6 +943,20 @@ mod tests {
         assert_eq!(m["bin_env"], "AUTORESEARCH_DIR");
         assert_eq!(m["kind"], "autonomous-research-harness");
         assert!(m["capabilities"].as_array().unwrap().iter().any(|c| c == "autonomous-research"));
+    }
+
+    #[test]
+    fn pi_web_manifest_is_builtin_web_ui() {
+        let m = default_manifest("pi-web");
+        assert_eq!(m["id"], "pi-web");
+        assert_eq!(m["upstream"], "agegr/pi-web");
+        assert_eq!(m["repo_url"], "https://github.com/agegr/pi-web");
+        assert_eq!(m["update_url"], "https://api.github.com/repos/agegr/pi-web/commits/main");
+        assert_eq!(m["bin_env"], "PI_WEB_BIN");
+        assert_eq!(m["kind"], "coding-agent-web-ui");
+        let caps = m["capabilities"].as_array().unwrap();
+        assert!(caps.iter().any(|c| c == "source-management"));
+        assert!(caps.iter().any(|c| c == "web-ui"));
     }
 
     #[test]

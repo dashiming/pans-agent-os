@@ -213,6 +213,8 @@
   let nanochat = $derived(nanochatEntry?.plugin || null);
   let autoresearchEntry = $derived((plugins?.plugins || []).find((p) => p.id === 'autoresearch') || null);
   let autoresearch = $derived(autoresearchEntry?.plugin || null);
+  let piWebEntry = $derived((plugins?.plugins || []).find((p) => p.id === 'pi-web') || null);
+  let piWeb = $derived(piWebEntry?.plugin || null);
   let herdrOk = $derived(!!herdr?.core_version && !herdr?.update_available);
   let herdrColor = $derived(!herdr?.core_installed ? chartStatusColors().danger : herdr?.update_available ? chartStatusColors().warning : chartStatusColors().success);
   let herdrRingPct = $derived(herdrOk ? 100 : herdr?.core_installed ? 72 : 22);
@@ -225,6 +227,9 @@
   let autoresearchOk = $derived(!!autoresearch?.installed && !autoresearch?.update_available);
   let autoresearchColor = $derived(!autoresearch?.installed ? chartStatusColors().danger : autoresearch?.update_available ? chartStatusColors().warning : chartStatusColors().success);
   let autoresearchRingPct = $derived(autoresearchOk ? 100 : autoresearch?.installed ? 72 : 22);
+  let piWebOk = $derived(!!piWeb?.installed && !piWeb?.update_available);
+  let piWebColor = $derived(!piWeb?.installed ? chartStatusColors().danger : piWeb?.update_available ? chartStatusColors().warning : chartStatusColors().success);
+  let piWebRingPct = $derived(piWebOk ? 100 : piWeb?.installed ? 72 : 22);
   const APPROVAL_C = 2 * Math.PI * 38;
 
   let timer = null;
@@ -2443,6 +2448,32 @@
               <button class="ghost mini" onclick={() => checkPlugin('autoresearch')} disabled={pluginBusy}>检查更新</button>
               <button class="mini" onclick={() => updatePlugin('autoresearch')} disabled={pluginBusy}>{autoresearch?.installed ? '同步源码' : '安装源码'}</button>
               <button class="ghost mini" onclick={() => togglePlugin('autoresearch', autoresearchEntry?.enabled === false)} disabled={pluginBusy}>{autoresearchEntry?.enabled === false ? '启用' : '停用'}</button>
+            </div>
+          </section>
+          <section class="chart-card">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <h2>Pi Web <span class="muted map-sub">· Pi coding agent Web UI</span></h2>
+              <span class="pill {piWebEntry?.enabled === false ? 'status-error' : (piWeb?.installed ? (piWeb?.update_available ? 'status-working' : 'status-idle') : 'status-error')}">{piWebEntry?.enabled === false ? '已停用' : piWeb?.installed ? (piWeb?.update_available ? '可更新' : '已就绪') : '未安装'}</span>
+            </div>
+            <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">
+              <Gauge percent={piWebRingPct} color={piWebColor} size={92} text={piWeb?.commit ? String(piWeb.commit).slice(0, 7) : 'N/A'} sub="源码 commit" />
+              <div style="flex:1;min-width:220px">
+                <div class="chart-legend">
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[0]}"></span><span class="legend-label">类型</span><span class="legend-val">{piWebEntry?.manifest?.kind || 'coding-agent-web-ui'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[1]}"></span><span class="legend-label">上游</span><span class="legend-val">{piWebEntry?.manifest?.upstream || 'agegr/pi-web'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[2]}"></span><span class="legend-label">最新提交</span><span class="legend-val" title={piWeb?.latest_commit || ''}>{piWeb?.latest_commit ? String(piWeb.latest_commit).slice(0, 7) : '—'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{piWebColor}"></span><span class="legend-label">状态</span><span class="legend-val">{piWeb?.installed ? (piWeb?.update_available ? '源码可更新' : '源码已就绪') : '源码未安装'}</span></div>
+                </div>
+                <div class="muted" style="font-size:12px;margin-top:6px;word-break:break-all">源码目录：{piWeb?.dir || '—'} · node_modules：{piWeb?.node_modules ? '已安装' : '未安装'}{#if piWeb?.checked_at} · 检查于 {fmtClock(Date.parse(piWeb.checked_at))}{/if}</div>
+                {#if piWeb?.last_error}<div class="muted" style="font-size:12px;color:#f45a52">· {piWeb.last_error}</div>{/if}
+                {#if pluginMsg['pi-web']}<div class="muted" style="font-size:12px;color:#56e3c2">· {pluginMsg['pi-web']}</div>{/if}
+                <div class="muted" style="font-size:12px;margin-top:4px">当前只做源码管理与版本检查；Web UI 运行接口后续接入。</div>
+              </div>
+            </div>
+            <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+              <button class="ghost mini" onclick={() => checkPlugin('pi-web')} disabled={pluginBusy}>检查更新</button>
+              <button class="mini" onclick={() => updatePlugin('pi-web')} disabled={pluginBusy}>{piWeb?.installed ? '同步源码' : '安装源码'}</button>
+              <button class="ghost mini" onclick={() => togglePlugin('pi-web', piWebEntry?.enabled === false)} disabled={pluginBusy}>{piWebEntry?.enabled === false ? '启用' : '停用'}</button>
             </div>
           </section>
         </div>
