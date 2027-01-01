@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
@@ -1483,6 +1485,282 @@ pub(crate) async fn embed_text(text: &str) -> Option<Vec<f32>> {
     } else {
         Some(out)
     }
+}
+
+/// GET /pans/api/memories — list memories with optional filters for the
+/// shared runtime memory client (preferences, global knowledge browsing).
+/// Optional query params: memory_type, scope (metadata->>'scope'),
+/// user_id (metadata->>'user_id'), pinned, limit (default 100, 1..200).
+pub async fn list_memories(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let param = |key: &str| -> Option<String> {
+        q.get(key)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let memory_type = param("memory_type");
+    let scope = param("scope");
+    let user_id = param("user_id");
+    let pinned = param("pinned")
+        .map(|v| matches!(v.as_str(), "true" | "1"))
+        .unwrap_or(false);
+    let limit: i64 = q
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100)
+        .clamp(1, 200);
+
+    let mut conds: Vec<String> = Vec::new();
+    let mut binds: Vec<String> = Vec::new();
+    let mut next = 1;
+    let bind = |expr: &str, value: String, conds: &mut Vec<String>, binds: &mut Vec<String>, next: &mut i32| {
+        conds.push(format!("{expr} ${next}"));
+        binds.push(value);
+        *next += 1;
+    };
+    if let Some(v) = &memory_type {
+        bind("memory_type = ", v.clone(), &mut conds, &mut binds, &mut next);
+    }
+    if let Some(v) = &scope {
+        bind("metadata->>'scope' = ", v.clone(), &mut conds, &mut binds, &mut next);
+    }
+    if let Some(v) = &user_id {
+        bind("metadata->>'user_id' = ", v.clone(), &mut conds, &mut binds, &mut next);
+    }
+    if pinned {
+        conds.push("metadata->>'pinned' IN ('true','1')".to_string());
+    }
+
+    let mut sql = "SELECT COALESCE(jsonb_agg(to_jsonb(t) - 'pinned'::text), '[]'::jsonb) FROM ( \
+        SELECT id, content, memory_type, metadata, created_at, \
+               (metadata->>'pinned' IN ('true','1')) AS pinned \
+        FROM pans_memories".to_string();
+    if !conds.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&conds.join(" AND "));
+    }
+    sql.push_str(" ORDER BY pinned DESC, created_at DESC LIMIT $");
+    sql.push_str(&next.to_string());
+    sql.push_str(") t");
+    binds.push(limit.to_string());
+
+    let mut query = sqlx::query_scalar::<_, Value>(&sql);
+    for b in &binds {
+        query = query.bind(b.as_str());
+    }
+    let rows: Value = query.fetch_one(&state.pool).await?;
+    Ok(Json(rows))
+}
+
+/// Parse the body of POST /pans/api/memories/query: trimmed non-empty
+/// `query`, optional memory_type / scope / user_id filters (empty or absent
+/// means no filter), and `limit` defaulting to 5, clamped to 1..20.
+fn parse_memories_query(body: &Value) -> Result<MemoriesQuery, String> {
+    let query = body
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "query is required".to_string())?;
+    let filter = |key: &str| {
+        body.get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    Ok(MemoriesQuery {
+        query: query.to_string(),
+        memory_type: filter("memory_type"),
+        scope: filter("scope"),
+        user_id: filter("user_id"),
+        limit: body
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|v| v.clamp(1, 20) as i64)
+            .unwrap_or(5),
+    })
+}
+
+pub(crate) struct MemoriesQuery {
+    pub query: String,
+    pub memory_type: Option<String>,
+    pub scope: Option<String>,
+    pub user_id: Option<String>,
+    pub limit: i64,
+}
+
+/// POST /pans/api/memories/query — hybrid (vector + keyword, RRF-fused)
+/// memory search with optional memory_type / metadata scope / user_id
+/// filters, applied to both search legs. Used by the runtime's
+/// memory_search tool and per-turn memory prefetch.
+pub async fn memories_query(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let params = match parse_memories_query(&body) {
+        Ok(p) => p,
+        Err(msg) => return Ok(client_error(msg)),
+    };
+    let rows = query_memories_value(&state, &params).await?;
+    Ok(Json(rows).into_response())
+}
+
+/// Hybrid search over pans_memories with optional filters: same semantic
+/// (pgvector cosine, honoring the quantized halfvec candidate scan) +
+/// keyword (FTS / pg_trgm / ILIKE) legs and RRF fusion as
+/// `search_memories_value`, but both legs additionally respect
+/// memory_type / metadata scope / user_id filters.
+pub(crate) async fn query_memories_value(
+    state: &AppState,
+    p: &MemoriesQuery,
+) -> ApiResult<Value> {
+    let like = format!("%{}%", p.query.replace('%', "\\%").replace('_', "\\_"));
+
+    // Filter predicates shared by both legs, numbered $3, $4, $5 when both
+    // metadata filters are present.
+    let mut mut_conds: Vec<String> = Vec::new();
+    let mut mut_binds: Vec<String> = Vec::new();
+    if let Some(v) = &p.memory_type {
+        mut_conds.push("$1".to_string());
+        mut_binds.push(v.clone());
+    }
+    if let Some(v) = &p.scope {
+        mut_conds.push("metadata->>'scope' = $2".to_string());
+        mut_binds.push(v.clone());
+    }
+    if let Some(v) = &p.user_id {
+        mut_conds.push("metadata->>'user_id' = $3".to_string());
+        mut_binds.push(v.clone());
+    }
+    let meta = if mut_conds.is_empty() {
+        String::new()
+    } else {
+        format!(" AND {}", mut_conds.join(" AND "))
+    };
+    // Numbered tail binds: $4 like, then whichever metadata binds follow.
+    let tail: Vec<String> = std::iter::once(like.clone())
+        .chain(mut_binds.iter().cloned())
+        .collect();
+
+    // Semantic leg: only when an embedding endpoint is configured.
+    let vec_rows: Vec<Value> = if let Some(vec) = embed_text(&p.query).await {
+        let vec_val = pgvector::Vector::from(vec);
+        let sql = if state.cfg.memory_quantized {
+            format!(
+                "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+                    SELECT id, content, memory_type, metadata, created_at, \
+                           1 - (embedding <=> $1::vector) AS similarity \
+                    FROM ( \
+                        SELECT * FROM pans_memories \
+                        WHERE embedding_h IS NOT NULL{meta} \
+                        ORDER BY embedding <=> $1::vector LIMIT 120 \
+                    ) cand \
+                    ORDER BY similarity DESC LIMIT 40) t"
+            )
+        } else {
+            format!(
+                "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+                    SELECT id, content, memory_type, metadata, created_at, \
+                           1 - (embedding <=> $1::vector) AS similarity \
+                    FROM pans_memories \
+                    WHERE embedding IS NOT NULL{meta} \
+                    ORDER BY embedding <=> $1::vector LIMIT 40) t"
+            )
+        };
+        let mut q = sqlx::query_scalar::<_, Value>(&sql);
+        q = q.bind(vec_val.clone());
+        if state.cfg.memory_quantized {
+            q = q.bind(vec_val);
+        }
+        for b in &tail {
+            q = q.bind(b.as_str());
+        }
+        let rows: Value = q.fetch_one(&state.pool).await?;
+        rows.as_array().cloned().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    // Keyword leg: always run. FTS + pg_trgm + ILIKE, then the filters.
+    let kw_sql = format!(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+            SELECT id, content, memory_type, metadata, created_at, \
+                   GREATEST( \
+                     ts_rank(to_tsvector('simple', content), websearch_to_tsquery('simple', $1)), \
+                     similarity(content, $1), \
+                     CASE WHEN content ILIKE $4 ESCAPE '\\' THEN 0.5 ELSE 0 END \
+                   ) AS similarity \
+            FROM pans_memories \
+            WHERE (to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $1) \
+               OR content % $1 \
+               OR similarity(content, $1) > 0.05 \
+               OR content ILIKE $4 ESCAPE '\\'){meta} \
+            ORDER BY similarity DESC, created_at DESC LIMIT 40) t"
+    );
+    let kw_sql = kw_sql.replace("{meta}", &meta);
+    let mut kw_query = sqlx::query_scalar::<_, Value>(&kw_sql);
+    kw_query = kw_query.bind(&p.query);
+    for b in &tail {
+        kw_query = kw_query.bind(b.as_str());
+    }
+    let kw_rows: Value = match kw_query.fetch_one(&state.pool).await {
+        Ok(v) => v,
+        Err(_) => {
+            // Defensive fallback: plain ILIKE if trgm/FTS fails (e.g. missing extension).
+            let fb_sql = format!(
+                "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+                    SELECT id, content, memory_type, metadata, created_at, 0.5 AS similarity \
+                    FROM pans_memories WHERE content ILIKE $4 ESCAPE '\\'{meta} \
+                    ORDER BY created_at DESC LIMIT 40) t"
+            )
+            .replace("{meta}", &meta);
+            let mut q = sqlx::query_scalar::<_, Value>(&fb_sql).bind(&p.query);
+            for b in &tail {
+                q = q.bind(b.as_str());
+            }
+            q.fetch_one(&state.pool).await?
+        }
+    };
+    let mut kw_rows: Vec<Value> = kw_rows.as_array().cloned().unwrap_or_default();
+
+    if vec_rows.is_empty() {
+        kw_rows.truncate(p.limit as usize);
+        return Ok(Value::Array(kw_rows));
+    }
+
+    // RRF fusion: score = sum over lists of 1/(60 + 1-based rank).
+    use std::collections::HashMap;
+    let mut fused: HashMap<Uuid, (Value, f64)> = HashMap::new();
+    for (i, v) in vec_rows.iter().enumerate() {
+        let id = v.get("id").and_then(|x| x.as_str()).and_then(|s| Uuid::parse_str(s).ok());
+        if let Some(id) = id {
+            fused.insert(id, (v.clone(), 1.0 / (60.0 + i as f64 + 1.0)));
+        }
+    }
+    for (i, k) in kw_rows.iter().enumerate() {
+        let id = k.get("id").and_then(|x| x.as_str()).and_then(|s| Uuid::parse_str(s).ok());
+        let Some(id) = id else { continue };
+        let rank_score = 1.0 / (60.0 + i as f64 + 1.0);
+        match fused.get_mut(&id) {
+            Some((_obj, score)) => *score += rank_score,
+            None => {
+                fused.insert(id, (k.clone(), rank_score));
+            }
+        }
+    }
+    let mut merged: Vec<(f64, Value)> = fused
+        .into_values()
+        .map(|(mut obj, score)| {
+            obj.as_object_mut().map(|m| m.insert("rrf".into(), json!(score)));
+            (score, obj)
+        })
+        .collect();
+    merged.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    merged.truncate(p.limit as usize);
+    Ok(Value::Array(merged.into_iter().map(|(_, v)| v).collect()))
 }
 
 pub async fn search_memories(
@@ -3297,6 +3575,41 @@ pub async fn create_plugin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_memories_query_rejects_missing_or_blank_query() {
+        assert!(parse_memories_query(&json!({})).is_err());
+        assert!(parse_memories_query(&json!({"query": "   "})).is_err());
+        assert!(parse_memories_query(&json!({"query": 42})).is_err());
+    }
+
+    #[test]
+    fn parse_memories_query_defaults_and_clamps() {
+        let p = parse_memories_query(&json!({"query": "  hello  "})).unwrap();
+        assert_eq!(p.query, "hello");
+        assert_eq!(p.limit, 5);
+        assert!(p.memory_type.is_none() && p.scope.is_none() && p.user_id.is_none());
+
+        let p = parse_memories_query(&json!({"query": "q", "limit": 0})).unwrap();
+        assert_eq!(p.limit, 1);
+        let p = parse_memories_query(&json!({"query": "q", "limit": 99})).unwrap();
+        assert_eq!(p.limit, 20);
+        let p = parse_memories_query(&json!({"query": "q", "limit": "x"})).unwrap();
+        assert_eq!(p.limit, 5);
+    }
+
+    #[test]
+    fn parse_memories_query_treats_empty_filters_as_absent() {
+        let p = parse_memories_query(&json!({
+            "query": "q",
+            "memory_type": "  knowledge ",
+            "scope": "",
+            "user_id": "   ",
+        }))
+        .unwrap();
+        assert_eq!(p.memory_type.as_deref(), Some("knowledge"));
+        assert!(p.scope.is_none() && p.user_id.is_none());
+    }
 
     #[test]
     fn normalize_tags_accepts_array() {
