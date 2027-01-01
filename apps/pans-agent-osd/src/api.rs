@@ -1541,10 +1541,7 @@ pub async fn list_memories(
         sql.push_str(" WHERE ");
         sql.push_str(&conds.join(" AND "));
     }
-    sql.push_str(" ORDER BY pinned DESC, created_at DESC LIMIT $");
-    sql.push_str(&next.to_string());
-    sql.push_str(") t");
-    binds.push(limit.to_string());
+    sql.push_str(&format!(" ORDER BY pinned DESC, created_at DESC LIMIT {limit}) t"));
 
     let mut query = sqlx::query_scalar::<_, Value>(&sql);
     for b in &binds {
@@ -1619,35 +1616,34 @@ pub(crate) async fn query_memories_value(
 ) -> ApiResult<Value> {
     let like = format!("%{}%", p.query.replace('%', "\\%").replace('_', "\\_"));
 
-    // Filter predicates shared by both legs, numbered $3, $4, $5 when both
-    // metadata filters are present.
-    let mut mut_conds: Vec<String> = Vec::new();
-    let mut mut_binds: Vec<String> = Vec::new();
-    if let Some(v) = &p.memory_type {
-        mut_conds.push("$1".to_string());
-        mut_binds.push(v.clone());
-    }
-    if let Some(v) = &p.scope {
-        mut_conds.push("metadata->>'scope' = $2".to_string());
-        mut_binds.push(v.clone());
-    }
-    if let Some(v) = &p.user_id {
-        mut_conds.push("metadata->>'user_id' = $3".to_string());
-        mut_binds.push(v.clone());
-    }
-    let meta = if mut_conds.is_empty() {
-        String::new()
-    } else {
-        format!(" AND {}", mut_conds.join(" AND "))
+    // Filter predicates shared by both legs. Numbering is explicit per leg
+    // because the semantic leg reserves 1 or 2 vector params and the keyword
+    // leg reserves query + Like params before the filters.
+    let build_filters = |start: i32| -> (String, Vec<String>) {
+        let mut n = start;
+        let mut sql = String::new();
+        let mut binds: Vec<String> = Vec::new();
+        if let Some(v) = &p.memory_type {
+            sql.push_str(&format!(" AND memory_type = ${n}"));
+            binds.push(v.clone());
+            n += 1;
+        }
+        if let Some(v) = &p.scope {
+            sql.push_str(&format!(" AND metadata->>'scope' = ${n}"));
+            binds.push(v.clone());
+            n += 1;
+        }
+        if let Some(v) = &p.user_id {
+            sql.push_str(&format!(" AND metadata->>'user_id' = ${n}"));
+            binds.push(v.clone());
+        }
+        (sql, binds)
     };
-    // Numbered tail binds: $4 like, then whichever metadata binds follow.
-    let tail: Vec<String> = std::iter::once(like.clone())
-        .chain(mut_binds.iter().cloned())
-        .collect();
 
     // Semantic leg: only when an embedding endpoint is configured.
     let vec_rows: Vec<Value> = if let Some(vec) = embed_text(&p.query).await {
         let vec_val = pgvector::Vector::from(vec);
+        let (meta, filter_binds) = build_filters(if state.cfg.memory_quantized { 3 } else { 2 });
         let sql = if state.cfg.memory_quantized {
             format!(
                 "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
@@ -1656,7 +1652,7 @@ pub(crate) async fn query_memories_value(
                     FROM ( \
                         SELECT * FROM pans_memories \
                         WHERE embedding_h IS NOT NULL{meta} \
-                        ORDER BY embedding <=> $1::vector LIMIT 120 \
+                        ORDER BY embedding_h <=> $2::halfvec LIMIT 120 \
                     ) cand \
                     ORDER BY similarity DESC LIMIT 40) t"
             )
@@ -1675,7 +1671,7 @@ pub(crate) async fn query_memories_value(
         if state.cfg.memory_quantized {
             q = q.bind(vec_val);
         }
-        for b in &tail {
+        for b in &filter_binds {
             q = q.bind(b.as_str());
         }
         let rows: Value = q.fetch_one(&state.pool).await?;
@@ -1685,40 +1681,40 @@ pub(crate) async fn query_memories_value(
     };
 
     // Keyword leg: always run. FTS + pg_trgm + ILIKE, then the filters.
+    let (kw_meta, kw_binds) = build_filters(3);
     let kw_sql = format!(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
             SELECT id, content, memory_type, metadata, created_at, \
                    GREATEST( \
                      ts_rank(to_tsvector('simple', content), websearch_to_tsquery('simple', $1)), \
                      similarity(content, $1), \
-                     CASE WHEN content ILIKE $4 ESCAPE '\\' THEN 0.5 ELSE 0 END \
+                     CASE WHEN content ILIKE $2 ESCAPE '\\' THEN 0.5 ELSE 0 END \
                    ) AS similarity \
             FROM pans_memories \
             WHERE (to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $1) \
                OR content % $1 \
                OR similarity(content, $1) > 0.05 \
-               OR content ILIKE $4 ESCAPE '\\'){meta} \
+               OR content ILIKE $2 ESCAPE '\\'){kw_meta} \
             ORDER BY similarity DESC, created_at DESC LIMIT 40) t"
     );
-    let kw_sql = kw_sql.replace("{meta}", &meta);
     let mut kw_query = sqlx::query_scalar::<_, Value>(&kw_sql);
-    kw_query = kw_query.bind(&p.query);
-    for b in &tail {
+    kw_query = kw_query.bind(&p.query).bind(&like);
+    for b in &kw_binds {
         kw_query = kw_query.bind(b.as_str());
     }
     let kw_rows: Value = match kw_query.fetch_one(&state.pool).await {
         Ok(v) => v,
         Err(_) => {
             // Defensive fallback: plain ILIKE if trgm/FTS fails (e.g. missing extension).
+            let (fb_meta, fb_binds) = build_filters(3);
             let fb_sql = format!(
                 "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
                     SELECT id, content, memory_type, metadata, created_at, 0.5 AS similarity \
-                    FROM pans_memories WHERE content ILIKE $4 ESCAPE '\\'{meta} \
+                    FROM pans_memories WHERE content ILIKE $2 ESCAPE '\\'{fb_meta} \
                     ORDER BY created_at DESC LIMIT 40) t"
-            )
-            .replace("{meta}", &meta);
-            let mut q = sqlx::query_scalar::<_, Value>(&fb_sql).bind(&p.query);
-            for b in &tail {
+            );
+            let mut q = sqlx::query_scalar::<_, Value>(&fb_sql).bind(&p.query).bind(&like);
+            for b in &fb_binds {
                 q = q.bind(b.as_str());
             }
             q.fetch_one(&state.pool).await?
