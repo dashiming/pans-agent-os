@@ -12,6 +12,7 @@ use crate::state::AppState;
 pub struct PluginManager {
     magpie: Arc<Mutex<MagpieCache>>,
     nanochat: Arc<Mutex<NanochatCache>>,
+    autoresearch: Arc<Mutex<NanochatCache>>,
 }
 
 #[derive(Clone, Default)]
@@ -36,6 +37,7 @@ impl PluginManager {
         Self {
             magpie: Arc::new(Mutex::new(MagpieCache::default())),
             nanochat: Arc::new(Mutex::new(NanochatCache::default())),
+            autoresearch: Arc::new(Mutex::new(NanochatCache::default())),
         }
     }
 }
@@ -62,6 +64,15 @@ fn default_manifest(id: &str) -> Value {
             "update_url": "https://api.github.com/repos/karpathy/nanochat/commits/master",
             "bin_env": "NANOCHAT_DIR",
             "capabilities": ["llm-training-harness","llm-inference-cli","research","source-checkout"]
+        }),
+        "autoresearch" => json!({
+            "id": "autoresearch", "name": "Autoresearch", "kind": "autonomous-research-harness", "version": "0.1.0",
+            "description": "Karpathy autoresearch：AI agent 自动修改 train.py、跑固定 5 分钟单 GPU 训练并按 val_bpb 筛选实验（源码管理，训练接口待接入）",
+            "source": "built-in",
+            "upstream": "karpathy/autoresearch", "repo_url": "https://github.com/karpathy/autoresearch",
+            "update_url": "https://api.github.com/repos/karpathy/autoresearch/commits/master",
+            "bin_env": "AUTORESEARCH_DIR",
+            "capabilities": ["autonomous-research","llm-training-harness","program-md","source-checkout"]
         }),
         // Registered repos (owner/repo or slug): registry-only placeholder.
         // Real catalog metadata is merged in by status() from the registry row.
@@ -90,7 +101,7 @@ fn read_manifest(plugin_dir: &str, id: &str) -> Value {
 /// else in the pans_plugins registry is a GitBest-registered repo (or a
 /// hand-registered slug): registry-only, no code install.
 fn is_builtin_plugin(id: &str) -> bool {
-    matches!(id, "herdr" | "magpie" | "nanochat")
+    matches!(id, "herdr" | "magpie" | "nanochat" | "autoresearch")
 }
 
 async fn registry_rows(state: &AppState) -> HashMap<String, Value> {
@@ -176,16 +187,17 @@ async fn git_head_date(dir: &Path) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-async fn nanochat_latest(_state: &AppState) -> anyhow::Result<(String, Option<String>)> {
+async fn git_remote_head(repo_url: &str, branch: &str) -> anyhow::Result<(String, Option<String>)> {
     // Use git ls-remote instead of the GitHub REST API: no unauthenticated
     // rate limit (60/h) and it honors the caller's git proxy configuration.
+    let refspec = format!("refs/heads/{branch}");
     let out = tokio::process::Command::new("git")
-        .args(["ls-remote", "https://github.com/karpathy/nanochat.git", "refs/heads/master"])
+        .args(["ls-remote", repo_url, &refspec])
         .output()
         .await?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        bail!("git ls-remote nanochat failed: {}", err.lines().last().unwrap_or("unknown error"));
+        bail!("git ls-remote {repo_url} failed: {}", err.lines().last().unwrap_or("unknown error"));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let sha = text
@@ -193,17 +205,34 @@ async fn nanochat_latest(_state: &AppState) -> anyhow::Result<(String, Option<St
         .next()
         .filter(|s| s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit()))
         .map(|s| s.to_string())
-        .ok_or_else(|| anyhow::anyhow!("nanochat ls-remote returned no master commit"))?;
+        .ok_or_else(|| anyhow::anyhow!("{repo_url} ls-remote returned no {branch} commit"))?;
     Ok((sha, None))
 }
 
-async fn nanochat_update(state: &AppState, force: bool) -> anyhow::Result<Value> {
-    let dir = nanochat_dir(state);
+async fn nanochat_latest(_state: &AppState) -> anyhow::Result<(String, Option<String>)> {
+    git_remote_head("https://github.com/karpathy/nanochat.git", "master").await
+}
+
+async fn autoresearch_latest(_state: &AppState) -> anyhow::Result<(String, Option<String>)> {
+    git_remote_head("https://github.com/karpathy/autoresearch.git", "master").await
+}
+
+fn autoresearch_dir(state: &AppState) -> PathBuf {
+    std::env::var("AUTORESEARCH_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(&state.cfg.plugin_dir).join("autoresearch"))
+}
+
+async fn git_harness_update(label: &str, dir: &Path, repo_url: &str, force: bool) -> anyhow::Result<Value> {
+    let dir = dir.to_path_buf();
     let is_git = dir.join(".git").exists();
     if !is_git && dir.exists() {
         let non_empty = std::fs::read_dir(&dir).map(|mut it| it.next().is_some()).unwrap_or(false);
         if non_empty {
-            bail!("NANOCHAT_DIR {} exists but is not a git checkout", dir.display());
+            bail!("{label} dir {} exists but is not a git checkout", dir.display());
         }
     }
     let before = if is_git { git_head_short(&dir).await } else { None };
@@ -212,13 +241,13 @@ async fn nanochat_update(state: &AppState, force: bool) -> anyhow::Result<Value>
             std::fs::create_dir_all(parent)?;
         }
         let out = tokio::process::Command::new("git")
-            .args(["clone", "--depth", "1", "https://github.com/karpathy/nanochat.git"])
+            .args(["clone", "--depth", "1", repo_url])
             .arg(&dir)
             .output()
             .await?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            bail!("git clone nanochat failed: {}", err.lines().last().unwrap_or("unknown error"));
+            bail!("git clone {label} failed: {}", err.lines().last().unwrap_or("unknown error"));
         }
     } else {
         if !force {
@@ -228,7 +257,7 @@ async fn nanochat_update(state: &AppState, force: bool) -> anyhow::Result<Value>
                 .output()
                 .await?;
             if !st.stdout.is_empty() {
-                bail!("nanochat checkout has local changes; pass force=true to reset");
+                bail!("{label} checkout has local changes; pass force=true to reset");
             }
         }
         let fetch = tokio::process::Command::new("git")
@@ -238,7 +267,7 @@ async fn nanochat_update(state: &AppState, force: bool) -> anyhow::Result<Value>
             .await?;
         if !fetch.status.success() {
             let err = String::from_utf8_lossy(&fetch.stderr);
-            bail!("git fetch nanochat failed: {}", err.lines().last().unwrap_or("unknown error"));
+            bail!("git fetch {label} failed: {}", err.lines().last().unwrap_or("unknown error"));
         }
         let reset = tokio::process::Command::new("git")
             .arg("-C").arg(&dir)
@@ -247,7 +276,7 @@ async fn nanochat_update(state: &AppState, force: bool) -> anyhow::Result<Value>
             .await?;
         if !reset.status.success() {
             let err = String::from_utf8_lossy(&reset.stderr);
-            bail!("git reset nanochat failed: {}", err.lines().last().unwrap_or("unknown error"));
+            bail!("git reset {label} failed: {}", err.lines().last().unwrap_or("unknown error"));
         }
     }
     let after = git_head_short(&dir).await;
@@ -258,8 +287,8 @@ async fn nanochat_update(state: &AppState, force: bool) -> anyhow::Result<Value>
         "from_version": before,
         "to_version": after,
         "dir": dir.display().to_string(),
-        "message": if !updated { "nanochat 源码已是最新".to_string() }
-            else { format!("nanochat 源码已同步：{}", after.clone().unwrap_or_default()) },
+        "message": if !updated { format!("{label} 源码已是最新") }
+            else { format!("{label} 源码已同步：{}", after.clone().unwrap_or_default()) },
     }))
 }
 
@@ -362,6 +391,42 @@ pub async fn status(state: &AppState, id: &str) -> anyhow::Result<Value> {
                 "training_available": false,
             });
         }
+        "autoresearch" => {
+            let dir = autoresearch_dir(state);
+            let installed = dir.join("pyproject.toml").is_file()
+                && dir.join("train.py").is_file()
+                && dir.join("program.md").is_file()
+                && dir.join("prepare.py").is_file();
+            let commit = if installed { git_head_short(&dir).await } else { None };
+            let commit_date = if installed { git_head_date(&dir).await } else { None };
+            let venv = dir.join(".venv").join("bin").join("python").exists();
+            let uv_version = version_from_bin("uv").await;
+            let cache = state.plugins.autoresearch.lock().await;
+            let latest = cache.latest_commit.clone();
+            let latest_at = cache.latest_commit_at.clone();
+            let checked_at = cache.checked_at.clone();
+            let last_error = cache.last_error.clone();
+            drop(cache);
+            let update_available = match (&commit, &latest) {
+                (Some(c), Some(l)) => !(l.starts_with(c.as_str()) || c.starts_with(l.as_str())),
+                (None, Some(_)) => installed,
+                _ => false,
+            };
+            base["plugin"] = json!({
+                "dir": dir.display().to_string(),
+                "installed": installed,
+                "commit": commit,
+                "commit_date": commit_date,
+                "venv": venv,
+                "uv_version": uv_version,
+                "latest_commit": latest,
+                "latest_commit_at": latest_at,
+                "checked_at": checked_at,
+                "last_error": last_error,
+                "update_available": update_available,
+                "training_available": false,
+            });
+        }
         // Registered repos (GitBest or hand-registered slugs) are
         // registry-only: no code install, so no live plugin status. The
         // manifest + registry state above is the full picture.
@@ -381,6 +446,7 @@ pub async fn list(state: &AppState) -> anyhow::Result<Value> {
         status(state, "herdr").await?,
         status(state, "magpie").await?,
         status(state, "nanochat").await?,
+        status(state, "autoresearch").await?,
     ];
     let registry = registry_rows(state).await;
     let mut extra_ids: Vec<String> = registry
@@ -444,6 +510,28 @@ pub async fn check(state: &AppState, id: &str) -> anyhow::Result<Value> {
                     c.last_error = Some(e.to_string());
                     drop(c);
                     let _ = sqlx::query("UPDATE pans_plugins SET last_checked_at = now(), last_error = $1 WHERE id = 'nanochat'")
+                        .bind(e.to_string()).execute(&state.pool).await;
+                    return Err(e);
+                }
+            }
+        }
+        "autoresearch" => {
+            match autoresearch_latest(state).await {
+                Ok((sha, at)) => {
+                    let mut c = state.plugins.autoresearch.lock().await;
+                    c.latest_commit = Some(sha);
+                    c.latest_commit_at = at;
+                    c.checked_at = Some(chrono::Utc::now().to_rfc3339());
+                    c.last_error = None;
+                    drop(c);
+                    let _ = sqlx::query("UPDATE pans_plugins SET last_checked_at = now(), last_error = NULL WHERE id = 'autoresearch'")
+                        .execute(&state.pool).await;
+                }
+                Err(e) => {
+                    let mut c = state.plugins.autoresearch.lock().await;
+                    c.last_error = Some(e.to_string());
+                    drop(c);
+                    let _ = sqlx::query("UPDATE pans_plugins SET last_checked_at = now(), last_error = $1 WHERE id = 'autoresearch'")
                         .bind(e.to_string()).execute(&state.pool).await;
                     return Err(e);
                 }
@@ -571,7 +659,8 @@ pub async fn update(state: &AppState, id: &str, force: bool) -> anyhow::Result<V
     match id {
         "herdr" => state.herdr.update(force).await,
         "magpie" => magpie_update(state, force).await,
-        "nanochat" => nanochat_update(state, force).await,
+        "nanochat" => git_harness_update("nanochat", &nanochat_dir(state), "https://github.com/karpathy/nanochat.git", force).await,
+        "autoresearch" => git_harness_update("autoresearch", &autoresearch_dir(state), "https://github.com/karpathy/autoresearch.git", force).await,
         _ => bail!(format!("unknown plugin {id}")),
     }
 }
@@ -749,6 +838,7 @@ mod tests {
         assert!(is_builtin_plugin("herdr"));
         assert!(is_builtin_plugin("magpie"));
         assert!(is_builtin_plugin("nanochat"));
+        assert!(is_builtin_plugin("autoresearch"));
         assert!(!is_builtin_plugin("ollama/ollama"));
         assert!(!is_builtin_plugin("some-slug"));
         assert!(!is_builtin_plugin(""));
@@ -762,6 +852,16 @@ mod tests {
         assert_eq!(m["bin_env"], "NANOCHAT_DIR");
         assert_eq!(m["kind"], "llm-training-harness");
         assert!(m["capabilities"].as_array().unwrap().iter().any(|c| c == "llm-training-harness"));
+    }
+
+    #[test]
+    fn autoresearch_manifest_is_builtin_harness() {
+        let m = default_manifest("autoresearch");
+        assert_eq!(m["id"], "autoresearch");
+        assert_eq!(m["upstream"], "karpathy/autoresearch");
+        assert_eq!(m["bin_env"], "AUTORESEARCH_DIR");
+        assert_eq!(m["kind"], "autonomous-research-harness");
+        assert!(m["capabilities"].as_array().unwrap().iter().any(|c| c == "autonomous-research"));
     }
 
     #[test]

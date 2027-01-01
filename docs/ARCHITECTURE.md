@@ -75,7 +75,7 @@ Agent 不可信；内核只暴露受管工具。当前策略为全放行（全�
 
 ## 4. 数据模型（PostgreSQL）
 
-`pans_agent_profiles`（运行态：`status` idle/working/blocked/error、`current_task_id`、`last_heartbeat`、`workspace`、`session_key`、所在机器 `host`（`PANS_NODE_NAME`，注册时写入/启动回填）、模型分配 `model_endpoint_id`/`model_name`）· `pans_tasks`（含 `session_id`、`run_id`、`idempotency_key` 唯一，以及串联字段 `parent_task_id`、`chain_depth`、`source_link_id`）· `pans_task_events`（追加写，`(task_id, seq)` 唯一）· `pans_tool_calls` · `pans_approval_requests`（`external_id` 部分唯一索引去重）· `pans_memories`（`embedding vector` 无固定维度，另记 `embedding_model/dim/profile`）· `pans_artifacts` · `pans_resource_usage` · `pans_agent_links`（有向连线：`from_agent → to_agent`，`(from_agent, to_agent)` 唯一，`ON DELETE CASCADE`）· `pans_model_endpoints`（LLM 端点：`base_url` 唯一、`api_key`、`machine` 机器标注、`protocol`、`source` manual/scan、`status`、`latency_ms`、`models jsonb`、`active_requests`、`last_seen`、`last_error`；`ON DELETE` 时 Agent 的 `model_endpoint_id` 置 NULL）· `pans_plugins`（内置插件注册：herdr / magpie / nanochat）· `pans_sessions`（会话标题缓存）· `pans_mine_state`（记忆挖掘游标状态）。
+`pans_agent_profiles`（运行态：`status` idle/working/blocked/error、`current_task_id`、`last_heartbeat`、`workspace`、`session_key`、所在机器 `host`（`PANS_NODE_NAME`，注册时写入/启动回填）、模型分配 `model_endpoint_id`/`model_name`）· `pans_tasks`（含 `session_id`、`run_id`、`idempotency_key` 唯一，以及串联字段 `parent_task_id`、`chain_depth`、`source_link_id`）· `pans_task_events`（追加写，`(task_id, seq)` 唯一）· `pans_tool_calls` · `pans_approval_requests`（`external_id` 部分唯一索引去重）· `pans_memories`（`embedding vector` 无固定维度，另记 `embedding_model/dim/profile`）· `pans_artifacts` · `pans_resource_usage` · `pans_agent_links`（有向连线：`from_agent → to_agent`，`(from_agent, to_agent)` 唯一，`ON DELETE CASCADE`）· `pans_model_endpoints`（LLM 端点：`base_url` 唯一、`api_key`、`machine` 机器标注、`protocol`、`source` manual/scan、`status`、`latency_ms`、`models jsonb`、`active_requests`、`last_seen`、`last_error`；`ON DELETE` 时 Agent 的 `model_endpoint_id` 置 NULL）· `pans_plugins`（内置插件注册：herdr / magpie / nanochat / autoresearch）· `pans_sessions`（会话标题缓存）· `pans_mine_state`（记忆挖掘游标状态）。
 
 原则：**PG 存原始记录，向量是派生索引**；`pans_memories.embedding` 可随时重建。pgvector 索引暂未建（精确扫描），规模增大再加 HNSW。开启 embedding 前写入的旧记忆在启动时自动补建向量（`embedding IS NULL` 的后台回填）。
 
@@ -124,6 +124,7 @@ Root 适配器细节（默认 Agent：id=white，显示名 White）：White/root
 
 Herdr 适配器细节：派发前检查目标核心 agent 必须 `idle/done`（`working/blocked` 直接失败，避免抢占）；watcher 每 800ms 刷新 Agent 心跳与 `working/blocked` 状态；检测到 `blocked` 时按 `state_change_seq` 幂等创建 `approval_requests(kind=herdr)`（payload 含 target/session/state_change_seq/屏幕摘要），审批通过由 `decide_approval` 发 `enter`，拒绝发 `esc` 并将任务标 `cancelled`；`prompt` 已接受但 15s 内没进入 working 判 `prompt stalled`；超时发 `ctrl+c`。`scheduler::refresh_herdr_agents` 每 6s 刷新空闲 Herdr Agent 的外部状态（`working/blocked/idle/error`）。
 - **Nanochat 插件**：内置 `nanochat`（`kind: llm-training-harness`，上游 `karpathy/nanochat`）；`NANOCHAT_DIR`（默认 `<PLUGIN_DIR>/nanochat`）下检测 `pyproject.toml`/`scripts/base_train.py`、git commit、uv、`.venv`；`check` 读取 GitHub `commits/master` 最新 sha，`update` 浅克隆或 fast-forward 同步源码（有本地改动时拒绝，`force=true` 才 hard reset）；当前不提供训练/推理执行。
+- **Autoresearch 插件**：内置 `autoresearch`（`kind: autonomous-research-harness`，上游 `karpathy/autoresearch`）；`AUTORESEARCH_DIR`（默认 `<PLUGIN_DIR>/autoresearch`）下检测 `pyproject.toml`/`train.py`/`program.md`/`prepare.py`、git commit、uv、`.venv`；与 Nanochat 共用 `git ls-remote` 检查与浅克隆/同步逻辑；当前不提供实验/训练执行。
 - **Herdr 核心更新**：`herdr.rs::Herdr`（`HerdrCore`）调 `https://herdr.dev/latest.json`（支持环境代理/本地 7897 代理回退），插件统一路由 GET `/pans/api/plugins` 列插件、GET `/pans/api/plugins/{id}` 返回状态、POST `/pans/api/plugins/{id}/check` 拉取 manifest、POST `/pans/api/plugins/{id}/update` 按平台下载上游 release 资产、校验 sha256、运行 `--version` 验证、原子替换 `<CODE_DIR>/bin/herdr-core`（保留 `.prev`），不打断已运行会话；前端「插件」标签的「Herdr 核心」面板有 检查更新/升级核心 按钮。
 
 ## 7. 记忆与检索
@@ -155,7 +156,7 @@ Herdr 适配器细节：派发前检查目标核心 agent 必须 `idle/done`（`
 - `MAX_TOOL_CALLS_PER_TASK`（默认 50）：超出后工具返回 `tool call limit reached` 并记 `tool_calls(policy_decision=limit)`；每次工具调用记 `resource_usage(kind=tool_call)`，任务结束记 `duration_ms`。
 - 旧记忆补建：启动时若配置了 `EMBEDDING_API_URL`，后台为 `embedding IS NULL` 的记忆补写向量。
 - Phase 1 验收项：创建任务(API+Web)、Hermes 统一调度、第二种 Agent 不改内核（Echo + Pi）、实时事件（1.5s 轮询事件/工具活动）、权限拒绝、写入审批、并发/超时/工具量限制、记忆检索、审计追溯、重启恢复（interrupted）——均已实现。
-- 界面：顶部 6 个标签 `对话 / 智能体 / 纵览 / 大模型 / 插件 / 记忆`。纵览为总览（主机内存监控、任务/Agent/模型状态分布、关键指标、Agent 主机分布、产物大小、最近任务、运行健康）；智能体 tab 专注 Agent 协调地图（大图标/实时状态/主机/模型/连线动画/拖拽/派任务）与新增/编辑 Agent；记忆 tab 含记忆管理面板与最近任务 table（点击行打开任务详情）；「插件」标签含 Herdr 核心 / Magpie / Nanochat 面板（版本检查/升级核心；Nanochat 只做源码 checkout 与 GitHub 最新 commit 检查）。
+- 界面：顶部 6 个标签 `对话 / 智能体 / 纵览 / 大模型 / 插件 / 记忆`。纵览为总览（主机内存监控、任务/Agent/模型状态分布、关键指标、Agent 主机分布、产物大小、最近任务、运行健康）；智能体 tab 专注 Agent 协调地图（大图标/实时状态/主机/模型/连线动画/拖拽/派任务）与新增/编辑 Agent；记忆 tab 含记忆管理面板与最近任务 table（点击行打开任务详情）；「插件」标签含 Herdr 核心 / Magpie / Nanochat / Autoresearch 面板（版本检查/升级核心；Nanochat 与 Autoresearch 只做源码 checkout 与 GitHub 最新 commit 检查）。
 - 运行态与串联：`pans_agent_profiles.status` 实时显示 空闲/执行中/阻塞/异常；`MAX_CHAIN_DEPTH` 控制自动串联最大深度；`events::complete_task` 触发 `scheduler::enqueue_downstream`，worker 领取循环后台派发 queued 下游任务。
 
 ## 10. Phase 1 明确未包含
