@@ -1487,6 +1487,209 @@ pub(crate) async fn embed_text(text: &str) -> Option<Vec<f32>> {
     }
 }
 
+/// Validate and split the body of PATCH /pans/api/memories/{id}. Each field
+/// keeps its "provided but invalid" and "absent" states distinct: a field
+/// with a wrong JSON type is an error, an absent key means "leave unchanged".
+fn parse_memory_update(
+    body: &Value,
+) -> Result<(Option<String>, Option<String>, Option<Value>, Option<bool>), String> {
+    let field = |key: &str| -> Result<Option<&Value>, String> {
+        match body.get(key) {
+            None => Ok(None),
+            Some(Value::Null) => Err(format!("{key} must not be null")),
+            Some(_) => Ok(body.get(key)),
+        }
+    };
+    let content = match field("content")? {
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "content must be a string".to_string())?
+                .trim();
+            if s.is_empty() {
+                return Err("content must not be empty".to_string());
+            }
+            Some(s.to_string())
+        }
+        None => None,
+    };
+    let memory_type = match field("memory_type")? {
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "memory_type must be a string".to_string())?
+                .trim();
+            if s.is_empty() {
+                return Err("memory_type must not be empty".to_string());
+            }
+            Some(s.to_string())
+        }
+        None => None,
+    };
+    if content.is_none() && memory_type.is_none() && field("metadata")?.is_none() && field("pinned")?.is_none() {
+        return Err("nothing to update (content/memory_type/metadata/pinned)".to_string());
+    }
+    let metadata = match field("metadata")? {
+        Some(v) => {
+            if !v.is_object() {
+                return Err("metadata must be an object".to_string());
+            }
+            Some(v.clone())
+        }
+        None => None,
+    };
+    let pinned = match field("pinned")? {
+        Some(v) => Some(
+            v.as_bool()
+                .ok_or_else(|| "pinned must be a boolean".to_string())?,
+        ),
+        None => None,
+    };
+    Ok((content, memory_type, metadata, pinned))
+}
+
+/// Merge metadata per PATCH semantics: existing || provided (provided keys
+/// win), then apply `pinned` if provided. `pinned` is stored in metadata
+/// like list_memories expects (checked as 'true'/'1').
+fn merge_memory_metadata(
+    existing: &Value,
+    provided: Option<&Value>,
+    pinned: Option<bool>,
+) -> Value {
+    let existing = if existing.is_object() {
+        existing
+    } else {
+        &json!({})
+    };
+    let mut merged = existing.as_object().cloned().unwrap_or_default();
+    if let Some(obj) = provided.and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(p) = pinned {
+        merged.insert("pinned".to_string(), json!(p.to_string()));
+    }
+    Value::Object(merged)
+}
+
+/// PATCH /pans/api/memories/{id} — partial update used by the runtime's
+/// memory_update tool. Metadata merges (provided keys override); changing
+/// content re-embeds with the new text.
+pub async fn update_memory(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let (content, memory_type, metadata, pinned) = match parse_memory_update(&body) {
+        Ok(v) => v,
+        Err(msg) => return Ok(client_error(msg)),
+    };
+
+    let existing: Option<(String, String, Value)> = sqlx::query_as(
+        "SELECT memory_type, content, metadata FROM pans_memories WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((cur_type, cur_content, cur_metadata)) = existing else {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "memory not found"}))).into_response());
+    };
+
+    let new_content = content.unwrap_or_else(|| cur_content.clone());
+    let new_type = memory_type.unwrap_or(cur_type);
+    let new_metadata = merge_memory_metadata(&cur_metadata, metadata.as_ref(), pinned);
+    let content_changed = new_content != cur_content;
+
+    let embedding = if content_changed {
+        embed_text(&new_content).await
+    } else {
+        None
+    };
+    match embedding {
+        Some(vec) => {
+            let vec_val = pgvector::Vector::from(vec.clone());
+            sqlx::query_as::<_, (String, String, Value, chrono::DateTime<chrono::Utc>)>(
+                "UPDATE pans_memories \
+                 SET content = $2, memory_type = $3, metadata = $4, \
+                     embedding = $5::vector, embedding_model = $6, embedding_dim = $7, \
+                     updated_at = now() \
+                 WHERE id = $1 \
+                 RETURNING memory_type, content, metadata, created_at",
+            )
+            .bind(id)
+            .bind(&new_content)
+            .bind(&new_type)
+            .bind(&new_metadata)
+            .bind(vec_val)
+            .bind(std::env::var("EMBEDDING_MODEL").unwrap_or_default())
+            .bind(vec.len() as i32)
+            .fetch_one(&state.pool)
+            .await?;
+        }
+        None => {
+            if content_changed {
+                // Content changed but no embedding service: null out the
+                // stale vector; embedding_h is kept in sync by trigger.
+                sqlx::query(
+                    "UPDATE pans_memories \
+                     SET content = $2, memory_type = $3, metadata = $4, \
+                         embedding = NULL, embedding_model = NULL, embedding_dim = NULL, \
+                         updated_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(id)
+                .bind(&new_content)
+                .bind(&new_type)
+                .bind(&new_metadata)
+                .execute(&state.pool)
+                .await?;
+            } else {
+                sqlx::query(
+                    "UPDATE pans_memories \
+                     SET memory_type = $2, metadata = $3, updated_at = now() \
+                     WHERE id = $1",
+                )
+                .bind(id)
+                .bind(&new_type)
+                .bind(&new_metadata)
+                .execute(&state.pool)
+                .await?;
+            }
+        }
+    }
+
+    let row: (String, String, Value, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT memory_type, content, metadata, created_at FROM pans_memories WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(json!({
+        "id": id,
+        "content": row.1,
+        "memory_type": row.0,
+        "metadata": row.2,
+        "created_at": row.3,
+    }))
+    .into_response())
+}
+
+/// DELETE /pans/api/memories/{id} — used by the runtime's memory_delete tool.
+pub async fn delete_memory(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Response> {
+    let deleted: Option<Uuid> = sqlx::query_scalar("DELETE FROM pans_memories WHERE id = $1 RETURNING id")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    match deleted {
+        Some(id) => Ok(Json(json!({"deleted": true, "id": id})).into_response()),
+        None => Ok((StatusCode::NOT_FOUND, Json(json!({"error": "memory not found"}))).into_response()),
+    }
+}
+
 /// GET /pans/api/memories — list memories with optional filters for the
 /// shared runtime memory client (preferences, global knowledge browsing).
 /// Optional query params: memory_type, scope (metadata->>'scope'),
@@ -3605,6 +3808,56 @@ mod tests {
         .unwrap();
         assert_eq!(p.memory_type.as_deref(), Some("knowledge"));
         assert!(p.scope.is_none() && p.user_id.is_none());
+    }
+
+    #[test]
+    fn parse_memory_update_rejects_empty_and_invalid_bodies() {
+        assert!(parse_memory_update(&json!({})).is_err());
+        assert!(parse_memory_update(&json!({"content": "   "})).is_err());
+        assert!(parse_memory_update(&json!({"content": 42})).is_err());
+        assert!(parse_memory_update(&json!({"content": null})).is_err());
+        assert!(parse_memory_update(&json!({"memory_type": " "})).is_err());
+        assert!(parse_memory_update(&json!({"memory_type": true})).is_err());
+        assert!(parse_memory_update(&json!({"metadata": []})).is_err());
+        assert!(parse_memory_update(&json!({"pinned": "yes"})).is_err());
+        // unrelated keys alone don't count as an update
+        assert!(parse_memory_update(&json!({"foo": 1})).is_err());
+    }
+
+    #[test]
+    fn parse_memory_update_trims_and_keeps_absent_fields() {
+        let (content, mtype, meta, pinned) =
+            parse_memory_update(&json!({"content": "  new text ", "memory_type": " fact "})).unwrap();
+        assert_eq!(content.as_deref(), Some("new text"));
+        assert_eq!(mtype.as_deref(), Some("fact"));
+        assert!(meta.is_none() && pinned.is_none());
+
+        // metadata / pinned alone is a valid update
+        let (content, mtype, meta, pinned) =
+            parse_memory_update(&json!({"pinned": true})).unwrap();
+        assert!(content.is_none() && mtype.is_none());
+        assert!(meta.is_none());
+        assert_eq!(pinned, Some(true));
+    }
+
+    #[test]
+    fn merge_memory_metadata_overrides_and_pins() {
+        let existing = json!({"scope": "global", "user_id": "u1"});
+        let provided = json!({"user_id": "u2", "extra": 1});
+
+        // no pinned provided -> existing pinned untouched, merge only
+        let m = merge_memory_metadata(&existing, Some(&provided), None);
+        assert_eq!(m, json!({"scope": "global", "user_id": "u2", "extra": 1}));
+
+        // pinned provided -> stored as 'true'/'false' string like list filters
+        let m = merge_memory_metadata(&existing, None, Some(true));
+        assert_eq!(m["pinned"], json!("true"));
+        let m = merge_memory_metadata(&json!({"pinned": "true"}), None, Some(false));
+        assert_eq!(m, json!({"pinned": "false"}));
+
+        // non-object existing metadata behaves like {}
+        let m = merge_memory_metadata(&Value::Null, Some(&provided), None);
+        assert_eq!(m, provided);
     }
 
     #[test]

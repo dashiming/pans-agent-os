@@ -543,6 +543,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/approvals", get(api::list_approvals))
         .route("/approvals/{id}/decide", post(api::decide_approval))
         .route("/memories", get(api::list_memories).post(api::create_memory))
+        .route("/memories/{id}", patch(api::update_memory).delete(api::delete_memory))
         .route("/memories/query", post(api::memories_query))
         .route("/memories/mine", post(api::memories_mine))
         .route("/memories/mined", get(api::list_mined_memories))
