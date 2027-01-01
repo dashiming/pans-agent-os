@@ -75,34 +75,41 @@ pub async fn enqueue_downstream(
         let id = Uuid::new_v4();
         let child_depth = depth + 1;
         let input = chain_prompt(from_agent, upstream_prompt, result, &label, child_depth);
-        sqlx::query(
-            "INSERT INTO pans_tasks \
-             (id, agent_id, prompt, session_id, status, parent_task_id, chain_depth, source_link_id) \
-             VALUES ($1,$2,$3,$4,'queued',$5,$6,$7)",
-        )
-        .bind(id)
-        .bind(&to_agent)
-        .bind(&input)
-        .bind(session_id)
-        .bind(source_task)
-        .bind(child_depth)
-        .bind(link_id)
-        .execute(&state.pool)
-        .await?;
-        append_event(
-            &state.pool,
-            id,
-            "task.created",
-            "scheduler",
-            json!({
-                "agent": to_agent,
-                "parent_task_id": source_task,
-                "chain_depth": child_depth,
-                "label": label,
-                "input": truncate(&input, 600),
-            }),
-        )
-        .await?;
+        // Insert + creation event commit together so a chain hop can never be
+        // dispatched (or missed) without its task.created event; claimable puts
+        // the hop straight into the worker claim loop's queue.
+        {
+            let mut tx = state.pool.begin().await?;
+            sqlx::query(
+                "INSERT INTO pans_tasks \
+                 (id, agent_id, prompt, session_id, status, claimable, parent_task_id, chain_depth, source_link_id) \
+                 VALUES ($1,$2,$3,$4,'queued',true,$5,$6,$7)",
+            )
+            .bind(id)
+            .bind(&to_agent)
+            .bind(&input)
+            .bind(session_id)
+            .bind(source_task)
+            .bind(child_depth)
+            .bind(link_id)
+            .execute(&mut *tx)
+            .await?;
+            crate::events::append_event_conn(
+                &mut tx,
+                id,
+                "task.created",
+                "scheduler",
+                json!({
+                    "agent": to_agent,
+                    "parent_task_id": source_task,
+                    "chain_depth": child_depth,
+                    "label": label,
+                    "input": truncate(&input, 600),
+                }),
+            )
+            .await?;
+            tx.commit().await?;
+        }
         append_event(
             &state.pool,
             source_task,

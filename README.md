@@ -78,7 +78,8 @@ Model adapter — LAN-discovered LLM endpoints/models, active calls, and model a
   soft delete when history exists); migrated agents are `pi-session / codex-session / claude-session`.
 - **Chained dispatch (link scheduler)**: completed tasks fan out along outgoing `pans_agent_links`
   into normal downstream tasks (`parent_task_id`, `chain_depth`, `source_link_id`) carrying the
-  upstream result + label; background dispatcher starts queued hops within `MAX_ACTIVE_TASKS`;
+  upstream result + label, inserted claimable in one transaction with their `task.created` event;
+  the worker claim loop (`FOR UPDATE SKIP LOCKED`) claims queued hops within `MAX_ACTIVE_TASKS`;
   `MAX_CHAIN_DEPTH` (default 3) stops cycles. Each hop is audited/approvable on its own.
 - **Dashboard visual charts + host memory monitor**: Dashboard is all SVG charts — per-host live
   memory rings + 15-minute history sparklines (local node via sysctl/vm_stat or `/proc/meminfo`,

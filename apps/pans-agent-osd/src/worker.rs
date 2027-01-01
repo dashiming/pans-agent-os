@@ -2,10 +2,15 @@
 //! (`pans-agent-osd --worker`) coordinated through Postgres leases, so kernel
 //! restarts no longer kill in-flight tasks. The kernel becomes control plane
 //! only: it queues tasks and reclaims tasks whose worker lease expired.
+//!
+//! Claim fencing: only rows explicitly marked `claimable = true` by current
+//! producers are claimable, and every claim stamps a fresh `claim_token`
+//! (fencing token) that the execution must present on lease refreshes and
+//! completion — superseded executions can no longer act on a task.
 
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::json;
@@ -24,6 +29,108 @@ pub const HEARTBEAT_SECS: u64 = 10;
 const WORKER_ADVISORY_LOCK: i64 = 0x50414e5357;
 /// A worker counts as online while its heartbeat is fresher than this.
 const WORKER_ONLINE_SECS: i64 = 30;
+
+// ---------------------------------------------------------------------------
+// Active execution registry (process-wide)
+// ---------------------------------------------------------------------------
+
+/// One in-flight execution owned by this worker process.
+struct ActiveExecution {
+    token: Uuid,
+    aborted: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+/// Executions currently running in this process, keyed by task id. Lets
+/// `complete_task` fence superseded executions and lets the lease heartbeat
+/// signal lease loss to the execution.
+static ACTIVE: OnceLock<Mutex<std::collections::HashMap<Uuid, std::sync::Arc<ActiveExecution>>>> =
+    OnceLock::new();
+
+fn active_map() -> &'static Mutex<std::collections::HashMap<Uuid, std::sync::Arc<ActiveExecution>>> {
+    ACTIVE.get_or_init(Default::default)
+}
+
+/// Register an active execution for `task_id` under a fresh claim token.
+/// Returns the execution handle (abort flag + notify) for the caller.
+fn register_active(task_id: Uuid, token: Uuid) -> std::sync::Arc<ActiveExecution> {
+    let exec = std::sync::Arc::new(ActiveExecution {
+        token,
+        aborted: AtomicBool::new(false),
+        notify: tokio::sync::Notify::new(),
+    });
+    active_map()
+        .lock()
+        .expect("active registry poisoned")
+        .insert(task_id, exec.clone());
+    exec
+}
+
+/// Remove the execution for `task_id`, but only when the registry still holds
+/// the given token (a later claim for the same task must never be dropped by
+/// an older execution's cleanup).
+fn unregister_active(task_id: Uuid, token: Uuid) {
+    let mut map = active_map().lock().expect("active registry poisoned");
+    if let Some(exec) = map.get(&task_id) {
+        if exec.token == token {
+            map.remove(&task_id);
+        }
+    }
+}
+
+/// The claim token of the execution this process is running for `task_id`,
+/// or `None` when the task is not executing here (kernel control plane, or
+/// already finished). Consumed by `events::complete_task` to fence stale
+/// executions from completing a superseded/resumed task.
+pub fn active_claim_token(task_id: Uuid) -> Option<Uuid> {
+    active_map()
+        .lock()
+        .expect("active registry poisoned")
+        .get(&task_id)
+        .map(|e| e.token)
+}
+
+/// True once the lease heartbeat has marked this execution's lease lost.
+/// Query surface for adapter-side cooperative cancellation (not yet wired in).
+#[allow(dead_code)]
+pub fn is_task_aborted(task_id: Uuid) -> bool {
+    active_map()
+        .lock()
+        .expect("active registry poisoned")
+        .get(&task_id)
+        .is_some_and(|e| e.aborted.load(Ordering::Acquire))
+}
+
+/// Snapshot of the task ids this process is currently executing.
+fn active_ids() -> Vec<Uuid> {
+    active_map()
+        .lock()
+        .expect("active registry poisoned")
+        .keys()
+        .copied()
+        .collect()
+}
+
+impl ActiveExecution {
+    fn is_aborted(&self) -> bool {
+        self.aborted.load(Ordering::Acquire)
+    }
+
+    fn mark_aborted(&self) {
+        self.aborted.store(true, Ordering::Release);
+        self.notify.notify_one();
+    }
+}
+
+/// Wait until the execution is marked aborted (lease lost).
+async fn wait_until_aborted(exec: std::sync::Arc<ActiveExecution>) {
+    loop {
+        exec.notify.notified().await;
+        if exec.is_aborted() {
+            return;
+        }
+    }
+}
 
 /// Stable-ish unique worker id: host + pid + a random suffix so pid reuse
 /// after a crash can never collide with a live worker's row.
@@ -58,11 +165,17 @@ pub fn spawn_worker_process(_disabled_env: &str) -> anyhow::Result<bool> {
         return Ok(false);
     }
     let exe = std::env::current_exe()?;
-    let child = std::process::Command::new(exe)
+    let mut child = std::process::Command::new(exe)
         .arg("--worker")
         .stdin(Stdio::null())
         .spawn()?;
     tracing::info!(pid = child.id(), "spawned worker process");
+    // Reap the child on a blocking thread so exited workers never linger as
+    // zombies while the kernel parent stays alive.
+    std::thread::spawn(move || match child.wait() {
+        Ok(status) => tracing::info!("worker process exited: {status}"),
+        Err(e) => tracing::warn!("worker process wait failed: {e}"),
+    });
     Ok(true)
 }
 
@@ -106,57 +219,62 @@ pub fn is_lease_expired(
     lease_until.is_none_or(|t| t < now)
 }
 
-/// Kernel-side recovery: tasks whose worker lease expired while in flight are
-/// classified (running -> interrupted, cancelling -> cancelled) and stale
-/// worker rows are marked offline. Queued and waiting_approval tasks are
-/// never touched — the worker queue consumes queued tasks and approvals
-/// persist independently of any worker.
+/// Which task state an expired in-flight task is classified into, plus the
+/// matching UPDATE guard. Pure so the classification logic is unit-testable.
+fn expired_recovery_query(status: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match status {
+        "running" => Some((
+            "interrupted",
+            "worker lease expired while task was in flight; needs manual resume",
+            "WHERE id = $1 AND status = 'running' AND (lease_until IS NULL OR lease_until < now())",
+        )),
+        "cancelling" => Some((
+            "cancelled",
+            "worker lease expired while task was cancelling",
+            "WHERE id = $1 AND status = 'cancelling' AND (lease_until IS NULL OR lease_until < now())",
+        )),
+        _ => None,
+    }
+}
+
+/// Recover expired in-flight tasks per task in one transaction each: the
+/// status transition and its `task.lease_expired` event commit together, so
+/// the event history can never diverge from task state. Afterwards the
+/// affected agent profiles are reconciled with their remaining active tasks.
 pub async fn recover_expired_leases(pool: &PgPool) -> anyhow::Result<u64> {
     let mut recovered: u64 = 0;
-
-    let running_ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL \
-         AND (lease_until IS NULL OR lease_until < now())",
-    )
-    .fetch_all(pool)
-    .await?;
-    for id in running_ids {
-        let updated = sqlx::query(
-            "UPDATE pans_tasks SET status = 'interrupted', \
-             error = COALESCE(error, 'worker lease expired while task was in flight; needs manual resume'), \
-             updated_at = now(), finished_at = now() \
-             WHERE id = $1 AND status = 'running' AND (lease_until IS NULL OR lease_until < now())",
-        )
-        .bind(id)
-        .execute(pool)
-        .await?
-        .rows_affected();
-        if updated == 1 {
-            append_event(pool, id, "task.lease_expired", "kernel", json!({})).await?;
-            recovered += 1;
-        }
-    }
-
-    let cancelling_ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM pans_tasks WHERE status = 'cancelling' AND finished_at IS NULL \
-         AND (lease_until IS NULL OR lease_until < now())",
-    )
-    .fetch_all(pool)
-    .await?;
-    for id in cancelling_ids {
-        let updated = sqlx::query(
-            "UPDATE pans_tasks SET status = 'cancelled', \
-             error = COALESCE(error, 'worker lease expired while task was cancelling'), \
-             updated_at = now(), finished_at = now() \
-             WHERE id = $1 AND status = 'cancelling' AND (lease_until IS NULL OR lease_until < now())",
-        )
-        .bind(id)
-        .execute(pool)
-        .await?
-        .rows_affected();
-        if updated == 1 {
-            append_event(pool, id, "task.lease_expired", "kernel", json!({})).await?;
-            recovered += 1;
+    for source in ["running", "cancelling"] {
+        let Some((final_status, default_error, where_clause)) = expired_recovery_query(source) else {
+            continue;
+        };
+        let ids: Vec<Uuid> = sqlx::query_scalar(&format!(
+            "SELECT id FROM pans_tasks WHERE status = '{source}' AND finished_at IS NULL \
+             AND (lease_until IS NULL OR lease_until < now())"
+        ))
+        .fetch_all(pool)
+        .await?;
+        for id in ids {
+            let mut tx = pool.begin().await?;
+            let agent: Option<String> = sqlx::query_scalar(&format!(
+                "UPDATE pans_tasks SET status = '{final_status}', \
+                 error = COALESCE(error, '{default_error}'), \
+                 updated_at = now(), finished_at = now() \
+                 {where_clause} RETURNING agent_id"
+            ))
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(agent) = agent {
+                crate::events::append_event_conn(&mut tx, id, "task.lease_expired", "kernel", json!({}))
+                    .await?;
+                tx.commit().await?;
+                recovered += 1;
+                if let Err(e) = crate::events::reconcile_agent_profile(pool, &agent).await {
+                    tracing::warn!("profile reconcile failed for agent {agent}: {e:#}");
+                }
+            } else {
+                tx.rollback().await?;
+            }
         }
     }
 
@@ -176,7 +294,58 @@ pub async fn recover_expired_leases(pool: &PgPool) -> anyhow::Result<u64> {
     Ok(recovered)
 }
 
-/// Kernel background loop: run lease recovery every 5s.
+/// Fail queued tasks whose agent is missing, disabled or deleted: the claim
+/// query can never pick them up, so without this they would stay queued
+/// forever and keep consuming the API's active-task allowance. The status
+/// transition and its `task.failed` event commit in one transaction.
+pub async fn fail_tasks_for_unavailable_agents(pool: &PgPool) -> anyhow::Result<u64> {
+    const REASON: &str = "agent is disabled or deleted; task cannot be claimed";
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT t.id FROM pans_tasks t \
+         WHERE t.status = 'queued' AND t.finished_at IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM pans_agent_profiles a \
+                           WHERE a.id = t.agent_id AND a.enabled = true AND a.deleted_at IS NULL)",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut failed: u64 = 0;
+    for id in ids {
+        let mut tx = pool.begin().await?;
+        let agent: Option<String> = sqlx::query_scalar(
+            "UPDATE pans_tasks SET status = 'failed', error = $2, finished_at = now(), \
+             updated_at = now(), claimable = false \
+             WHERE id = $1 AND status = 'queued' RETURNING agent_id",
+        )
+        .bind(id)
+        .bind(REASON)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(agent) = agent {
+            crate::events::append_event_conn(
+                &mut tx,
+                id,
+                "task.failed",
+                "kernel",
+                json!({"error": REASON, "agent_id": agent}),
+            )
+            .await?;
+            tx.commit().await?;
+            failed += 1;
+            if let Err(e) = crate::events::reconcile_agent_profile(pool, &agent).await {
+                tracing::warn!("profile reconcile failed for agent {agent}: {e:#}");
+            }
+        } else {
+            tx.rollback().await?;
+        }
+    }
+    if failed > 0 {
+        tracing::warn!("worker recovery: failed {failed} queued task(s) for unavailable agent(s)");
+    }
+    Ok(failed)
+}
+
+/// Kernel background loop: run lease recovery, the unavailable-agent sweep and
+/// the profile reconciliation every 5s.
 pub async fn run_recovery_loop(state: AppState) {
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -185,6 +354,12 @@ pub async fn run_recovery_loop(state: AppState) {
         if let Err(e) = recover_expired_leases(&state.pool).await {
             tracing::warn!("lease recovery loop error: {e:#}");
         }
+        if let Err(e) = fail_tasks_for_unavailable_agents(&state.pool).await {
+            tracing::warn!("unavailable-agent sweep error: {e:#}");
+        }
+        if let Err(e) = crate::events::reconcile_all_agent_profiles(&state.pool).await {
+            tracing::warn!("agent profile reconcile error: {e:#}");
+        }
     }
 }
 
@@ -192,93 +367,298 @@ pub async fn run_recovery_loop(state: AppState) {
 // Worker mode (`pans-agent-osd --worker`)
 // ---------------------------------------------------------------------------
 
-/// Claim one queued task (FIFO) under `FOR UPDATE SKIP LOCKED` when the global
-/// active-task cap leaves spare capacity. The cap and the claim run in a single
-/// statement, so two workers can never both observe spare capacity.
-/// Returns (task_id, agent_id, prompt, session_id).
+/// A task claimed by this worker: the row data plus the fencing token the
+/// execution must present on lease refreshes and completion.
+#[derive(Clone, Debug)]
+struct ClaimedTask {
+    id: Uuid,
+    agent_id: String,
+    prompt: String,
+    session_id: Option<String>,
+    token: Uuid,
+}
+
+/// Claim one queued task (FIFO) when the global active-task cap leaves spare
+/// capacity, stamping a fresh claim token. The cap check and the claim run in
+/// one statement, and only rows explicitly marked `claimable` are visible —
+/// so two workers can never both observe spare capacity, and tasks an old
+/// kernel might still execute in-process (claimable default false) are
+/// invisible to this worker. Tasks this process is already executing are
+/// excluded via `exclude_ids`. Claiming and the `task.dispatched` event share
+/// one transaction: a failed event write rolls the claim back, and the
+/// creation event (committed by the producer before the row became claimable)
+/// always precedes dispatch.
 async fn claim_one(
     pool: &PgPool,
     worker: &str,
     max_active: i64,
-) -> anyhow::Result<Option<(Uuid, String, String, Option<String>)>> {
-    let claimed: Option<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+    exclude_ids: &[Uuid],
+) -> anyhow::Result<Option<ClaimedTask>> {
+    let token = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    let claimed: Option<ClaimedTask> = sqlx::query_as::<
+        _,
+        (Uuid, String, String, Option<String>, Uuid),
+    >(
         "WITH candidate AS ( \
            SELECT t.id FROM pans_tasks t \
            JOIN pans_agent_profiles a ON a.id = t.agent_id AND a.enabled = true AND a.deleted_at IS NULL \
-           WHERE t.status = 'queued' AND t.finished_at IS NULL \
+           WHERE t.status = 'queued' AND t.finished_at IS NULL AND t.claimable = true \
+             AND NOT (t.id = ANY($4::uuid[])) \
              AND (SELECT count(*) FROM pans_tasks x \
                   WHERE x.status IN ('running','waiting_approval','cancelling') AND x.finished_at IS NULL) < $1 \
            ORDER BY t.created_at, t.id LIMIT 1 FOR UPDATE SKIP LOCKED \
          ) \
          UPDATE pans_tasks t SET status = 'running', worker_id = $2, \
-           lease_until = now() + make_interval(secs => $3), heartbeat_at = now(), updated_at = now() \
-         WHERE t.id = (SELECT id FROM candidate) AND t.status = 'queued' \
-         RETURNING t.id, t.agent_id, t.prompt, t.session_id",
+           lease_until = now() + make_interval(secs => $3), heartbeat_at = now(), \
+           claim_token = $5, claimable = false, run_id = NULL, updated_at = now() \
+         WHERE t.id = (SELECT id FROM candidate) AND t.status = 'queued' AND t.claimable = true \
+         RETURNING t.id, t.agent_id, t.prompt, t.session_id, t.claim_token",
     )
     .bind(max_active)
     .bind(worker)
-    .bind(LEASE_SECS)
-    .fetch_optional(pool)
-    .await?;
+    .bind(LEASE_SECS as i32)
+    .bind(exclude_ids)
+    .bind(token)
+    .fetch_optional(&mut *tx)
+    .await?
+    .map(|(id, agent_id, prompt, session_id, token)| ClaimedTask {
+        id,
+        agent_id,
+        prompt,
+        session_id,
+        token,
+    });
+    if let Some(task) = &claimed {
+        crate::events::append_event_conn(
+            &mut tx,
+            task.id,
+            "task.dispatched",
+            "worker",
+            json!({"worker_id": worker}),
+        )
+        .await?;
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
     Ok(claimed)
 }
 
-/// Refresh this worker's task lease; stops (and reports false) once the task
-/// is no longer a running task owned by this worker.
-async fn refresh_task_lease(pool: &PgPool, task_id: Uuid, worker_id: &str) -> bool {
-    let updated = sqlx::query(
-        "UPDATE pans_tasks SET lease_until = now() + make_interval(secs => $3), heartbeat_at = now() \
-         WHERE id = $1 AND worker_id = $2 AND status IN ('running','waiting_approval','cancelling') AND finished_at IS NULL",
+/// Refresh this worker's task lease. Returns `Ok(true)` while the lease was
+/// renewed, `Ok(false)` once the task is no longer an in-flight task owned by
+/// this worker under this claim token, and `Err` on transient DB errors (the
+/// caller retries instead of treating a DB blip as lease loss).
+async fn refresh_task_lease(
+    pool: &PgPool,
+    task_id: Uuid,
+    worker: &str,
+    token: Uuid,
+) -> anyhow::Result<bool> {
+    let r = sqlx::query(
+        "UPDATE pans_tasks SET lease_until = now() + make_interval(secs => $4), heartbeat_at = now() \
+         WHERE id = $1 AND worker_id = $2 AND claim_token = $3 \
+           AND status IN ('running','waiting_approval','cancelling') AND finished_at IS NULL",
     )
     .bind(task_id)
-    .bind(worker_id)
+    .bind(worker)
+    .bind(token)
     .bind(LEASE_SECS)
     .execute(pool)
-    .await
-    .map(|r| r.rows_affected())
-    .unwrap_or(0);
-    updated > 0
+    .await?;
+    Ok(r.rows_affected() == 1)
 }
 
-/// Run a claimed task through the in-process agent stack. The task-lease
-/// heartbeat is spawned detached ahead of `start_task` (whose first tick is
-/// immediate) and lives on its own: `start_task` returns after spawning the
-/// agent loop for root/cli/pi/session kinds, and the heartbeat only exits once
-/// the row is no longer this worker's in-flight task.
+/// Task-lease heartbeat tied to the execution: every HEARTBEAT_SECS, refresh
+/// the lease; a confirmed lease loss marks the execution aborted (the claim
+/// loop's task watcher then aborts the child), and transient DB errors are
+/// retried every 2s until they persist for a full lease window (after which
+/// the lease is treated as expired and the execution is aborted).
+async fn heartbeat_task_lease(
+    pool: PgPool,
+    task_id: Uuid,
+    worker: String,
+    token: Uuid,
+    active: std::sync::Arc<ActiveExecution>,
+) {
+    let mut error_since: Option<tokio::time::Instant> = None;
+    let mut delay = Duration::from_secs(HEARTBEAT_SECS);
+    loop {
+        tokio::time::sleep(delay).await;
+        match refresh_task_lease(&pool, task_id, &worker, token).await {
+            Ok(true) => {
+                // Back to a clean state: the next failure restarts the
+                // continuous-error window from scratch.
+                error_since = None;
+                delay = Duration::from_secs(HEARTBEAT_SECS);
+            }
+            Ok(false) => {
+                tracing::warn!("worker lost lease for task {task_id}; aborting execution");
+                active.mark_aborted();
+                return;
+            }
+            Err(e) => {
+                let since = *error_since.get_or_insert_with(tokio::time::Instant::now);
+                tracing::warn!("lease refresh failed for task {task_id}: {e:#}; retrying");
+                if since.elapsed() >= Duration::from_secs(LEASE_SECS as u64) {
+                    tracing::warn!(
+                        "lease refresh failed continuously for over {LEASE_SECS}s for task {task_id}; treating lease as expired"
+                    );
+                    active.mark_aborted();
+                    return;
+                }
+                delay = Duration::from_secs(2);
+            }
+        }
+    }
+}
+
+/// Run a claimed task through the in-process agent stack: register the active
+/// claim token (fencing completions and lease refreshes), spawn the lease
+/// heartbeat, start the agent, and watch the execution handle so its lifetime
+/// is tied to both the lease heartbeat and lease loss.
 async fn run_claimed_task(
     state: AppState,
-    task_id: Uuid,
-    agent_id: String,
-    prompt: String,
-    session_id: Option<String>,
+    claimed: ClaimedTask,
     worker: String,
 ) {
+    let ClaimedTask {
+        id: task_id,
+        agent_id,
+        prompt,
+        session_id,
+        token,
+    } = claimed;
+    let active = register_active(task_id, token);
+
     let hb_state = state.clone();
     let hb_id = task_id;
     let hb_worker = worker.clone();
-    tokio::spawn(async move {
-        loop {
-            if !refresh_task_lease(&hb_state.pool, hb_id, &hb_worker).await {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(HEARTBEAT_SECS)).await;
-        }
+    let hb_token = token;
+    let hb_active = active.clone();
+    let heartbeat = tokio::spawn(async move {
+        heartbeat_task_lease(hb_state.pool, hb_id, hb_worker, hb_token, hb_active).await;
     });
+    let stop_heartbeat = || heartbeat.abort();
 
-    match crate::agent::start_task(&state, task_id, &agent_id, &prompt, session_id.as_deref()).await {
-        Ok(_run_id) => {}
+    match crate::agent::start_task(&state, task_id, &agent_id, &prompt, session_id.as_deref(), token).await
+    {
         Err(e) => {
             tracing::error!("task {task_id} dispatch failed: {e:#}");
-            let _ = complete_task(&state, task_id, "failed", None, Some(&e.to_string())).await;
-            let _ = append_event(
+            match complete_task(&state, task_id, "failed", None, Some(&e.to_string())).await {
+                Ok(true) => {
+                    if let Err(ee) = append_event(
+                        &state.pool,
+                        task_id,
+                        "task.failed",
+                        "worker",
+                        json!({"error": e.to_string()}),
+                    )
+                    .await
+                    {
+                        tracing::error!("task {task_id} failed-event write failed: {ee:#}");
+                    }
+                }
+                Ok(false) => {} // already terminal or superseded by a newer claim
+                Err(ce) => tracing::error!("task {task_id} failed-completion write failed: {ce:#}"),
+            }
+            stop_heartbeat();
+            unregister_active(task_id, token);
+        }
+        Ok(mut exec_handle) => {
+            if active.is_aborted() {
+                // Lease was already lost while start_task was running.
+                exec_handle.abort();
+                let _ = exec_handle.await;
+                stop_heartbeat();
+                unregister_active(task_id, token);
+                return;
+            }
+            tokio::select! {
+                res = &mut exec_handle => {
+                    stop_heartbeat();
+                    // Keep the active token registered until every terminal
+                    // write below is authorized by it (unregistering first
+                    // would let finish_unfinished bypass the claim fence).
+                    match res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            tracing::error!("task {task_id} execution ended with an error: {e:#}");
+                            finish_unfinished(&state, task_id, &e.to_string()).await;
+                        }
+                        Err(join_err) => {
+                            tracing::error!("task {task_id} execution task failed: {join_err}");
+                            finish_unfinished(
+                                &state,
+                                task_id,
+                                "worker execution task failed before recording a terminal status",
+                            )
+                            .await;
+                        }
+                    }
+                    // The watcher returned without recording a terminal status
+                    // (panic swallowed upstream, or abandoned row): fail it so
+                    // recovery never leaves it stuck as running.
+                    finish_unfinished(
+                        &state,
+                        task_id,
+                        "worker execution ended without a terminal status",
+                    )
+                    .await;
+                    unregister_active(task_id, token);
+                }
+                _ = wait_until_aborted(active.clone()) => {
+                    tracing::warn!("task {task_id} lease lost; aborting worker execution");
+                    exec_handle.abort();
+                    let _ = exec_handle.await;
+                    stop_heartbeat();
+                    unregister_active(task_id, token);
+                    // Do NOT complete: recovery or the next claim owns the task.
+                }
+            }
+        }
+    }
+}
+
+/// If the task row is still in-flight (non-terminal), fail it with the given
+/// message and record a `task.failed` event. Best-effort: the caller logs.
+async fn finish_unfinished(state: &AppState, task_id: Uuid, message: &str) {
+    // Only the currently registered claim may finish the row; once a resumed
+    // task is re-claimed under a new token, an old execution's cleanup must
+    // not complete or append events to the new generation.
+    let Some(token) = active_claim_token(task_id) else {
+        return;
+    };
+    let in_flight: bool = sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM pans_tasks WHERE id = $1 AND finished_at IS NULL \
+         AND status IN ('running','waiting_approval','cancelling') AND claim_token = $2",
+    )
+    .bind(task_id)
+    .bind(token)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten()
+    .is_some();
+    if !in_flight {
+        return;
+    }
+    match complete_task(state, task_id, "failed", None, Some(message)).await {
+        Ok(true) => {
+            if let Err(e) = append_event(
                 &state.pool,
                 task_id,
                 "task.failed",
                 "worker",
-                json!({"error": e.to_string()}),
+                json!({"error": message}),
             )
-            .await;
+            .await
+            {
+                tracing::error!("task {task_id} failed-event write failed: {e:#}");
+            }
         }
+        Ok(false) => {}
+        Err(e) => tracing::error!("task {task_id} completion write failed: {e:#}"),
     }
 }
 
@@ -311,7 +691,8 @@ pub async fn run(state: AppState) -> anyhow::Result<()> {
     .execute(&state.pool)
     .await?;
 
-    // Worker-row heartbeat; aborts when run() ends.
+    // Worker-row heartbeat; aborts only after the drain so committed claims
+    // keep a live worker row while their tasks drain.
     let hb_state = state.clone();
     let hb_id = id.clone();
     let heartbeat = tokio::spawn(async move {
@@ -343,36 +724,33 @@ pub async fn run(state: AppState) -> anyhow::Result<()> {
         }
     });
 
-    // Claim loop.
+    // Claim loop. A committed claim is never abandoned: the loop only stops
+    // between iterations (stop is checked before and after the sleep), so a
+    // claimed task is always dispatched + spawned by this loop before it ends.
     let stopping = Arc::new(AtomicBool::new(false));
+    let stop_notify = Arc::new(tokio::sync::Notify::new());
     let claim_stopping = stopping.clone();
+    let claim_notify = stop_notify.clone();
     let claim_state = state.clone();
     let claim_id = id.clone();
-    let claim_loop = tokio::spawn(async move {
+    let mut claim_loop = tokio::spawn(async move {
         let max_active = claim_state.cfg.max_active_tasks;
-        let mut ticker = tokio::time::interval(Duration::from_millis(400));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            ticker.tick().await;
             if claim_stopping.load(Ordering::Acquire) {
                 break;
             }
-            match claim_one(&claim_state.pool, &claim_id, max_active).await {
-                Ok(Some((task_id, agent_id, prompt, session_id))) => {
-                    let _ = append_event(
-                        &claim_state.pool,
-                        task_id,
-                        "task.dispatched",
-                        "worker",
-                        json!({"worker_id": claim_id}),
-                    )
-                    .await;
+            tokio::select! {
+                _ = claim_notify.notified() => {}
+                _ = tokio::time::sleep(Duration::from_millis(400)) => {}
+            }
+            if claim_stopping.load(Ordering::Acquire) {
+                break;
+            }
+            match claim_one(&claim_state.pool, &claim_id, max_active, &active_ids()).await {
+                Ok(Some(claimed)) => {
                     tokio::spawn(run_claimed_task(
                         claim_state.clone(),
-                        task_id,
-                        agent_id,
-                        prompt,
-                        session_id,
+                        claimed,
                         claim_id.clone(),
                     ));
                 }
@@ -389,8 +767,15 @@ pub async fn run(state: AppState) -> anyhow::Result<()> {
     let reason = wait_worker_signal().await;
     tracing::info!(reason, "worker shutdown requested; draining");
     stopping.store(true, Ordering::Release);
-    claim_loop.abort();
-    heartbeat.abort();
+    stop_notify.notify_one();
+    // Await (do NOT abort) the claim loop so its current iteration — including
+    // any committed claim — finishes before the drain begins. `timeout` needs
+    // `&mut`, which leaves the handle available for the abort-on-stuck path.
+    let claim_grace = tokio::time::timeout(Duration::from_secs(5), &mut claim_loop).await;
+    if claim_grace.is_err() {
+        tracing::warn!("claim loop did not finish within 5s of shutdown; aborting");
+        claim_loop.abort();
+    }
 
     let drain_secs: u64 = std::env::var("PANS_WORKER_DRAIN_SECS")
         .ok()
@@ -422,6 +807,8 @@ pub async fn run(state: AppState) -> anyhow::Result<()> {
         tracing::info!("worker drain complete");
     }
 
+    // Only after the drain: retire the worker row and release the lock.
+    heartbeat.abort();
     let _ = sqlx::query("UPDATE pans_workers SET status = 'offline', heartbeat_at = now() WHERE id = $1")
         .bind(&id)
         .execute(&state.pool)
@@ -463,6 +850,10 @@ async fn wait_worker_signal() -> &'static str {
 mod tests {
     use super::*;
 
+    /// The active registry is process-global; serialize the registry tests so
+    /// one test's entries never leak into another's assertions.
+    static REGISTRY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn worker_id_contains_pid_and_suffix() {
         let id = worker_id();
@@ -487,5 +878,78 @@ mod tests {
         let future = now + chrono::Duration::seconds(60);
         assert!(!is_lease_expired(Some(future), now), "future lease is live");
         assert!(!is_lease_expired(Some(now), now), "lease equal to now is not yet expired");
+    }
+
+    #[test]
+    fn expired_recovery_classifies_running_and_cancelling() {
+        let (status, err, guard) = expired_recovery_query("running").unwrap();
+        assert_eq!(status, "interrupted");
+        assert!(guard.contains("status = 'running'"));
+        assert!(err.contains("needs manual resume"));
+        let (status, _, guard) = expired_recovery_query("cancelling").unwrap();
+        assert_eq!(status, "cancelled");
+        assert!(guard.contains("status = 'cancelling'"));
+        // Queued/waiting_approval/terminal tasks are never lease-recovered.
+        assert!(expired_recovery_query("queued").is_none());
+        assert!(expired_recovery_query("waiting_approval").is_none());
+        assert!(expired_recovery_query("completed").is_none());
+    }
+
+    #[test]
+    fn active_registry_token_fencing() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let task_id = Uuid::new_v4();
+        let token_a = Uuid::new_v4();
+        let token_b = Uuid::new_v4();
+
+        // Unregistered tasks have no active claim.
+        assert_eq!(active_claim_token(task_id), None);
+        assert!(!is_task_aborted(task_id));
+
+        let exec_a = register_active(task_id, token_a);
+        assert_eq!(active_claim_token(task_id), Some(token_a));
+        assert_eq!(active_ids(), vec![task_id]);
+
+        // A stale execution (token mismatch) must not unregister the current one.
+        unregister_active(task_id, token_b);
+        assert_eq!(active_claim_token(task_id), Some(token_a));
+
+        // Aborting marks the shared handle and the registry lookup.
+        exec_a.mark_aborted();
+        assert!(exec_a.is_aborted());
+        assert!(is_task_aborted(task_id));
+
+        // The current token unregisters cleanly.
+        unregister_active(task_id, token_a);
+        assert_eq!(active_claim_token(task_id), None);
+        assert!(!is_task_aborted(task_id));
+        assert!(active_ids().is_empty());
+
+        // Unregistering an unknown task is a no-op.
+        unregister_active(Uuid::new_v4(), token_b);
+    }
+
+    #[tokio::test]
+    async fn wait_until_aborted_returns_after_mark() {
+        // TryLock loop: the registry mutex is only ever held briefly, and
+        // std::sync::Mutex has no async/blocking lock.
+        while REGISTRY_TEST_LOCK.try_lock().is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let task_id = Uuid::new_v4();
+        let token = Uuid::new_v4();
+        let exec = register_active(task_id, token);
+        let waiter = {
+            let exec = exec.clone();
+            tokio::spawn(async move { wait_until_aborted(exec).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        exec.mark_aborted();
+        tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("waiter should complete after mark_aborted")
+            .unwrap();
+        unregister_active(task_id, token);
     }
 }

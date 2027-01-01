@@ -15,7 +15,13 @@ use crate::models;
 use crate::scheduler;
 use crate::state::AppState;
 
-/// Start a task on the requested agent. Returns the adapter run id when one exists.
+/// Start a task on the requested agent. Returns the handle of the spawned
+/// executor/watcher task (errors bubble out of it) so the worker can tie the
+/// lease heartbeat and abort-on-lease-loss to the execution's lifetime.
+///
+/// `claim_token` must be the token this execution's claim stamped on the task
+/// row: ownership is validated atomically before anything is launched, so a
+/// cancelled/superseded/re-claimed task is never started.
 #[tracing::instrument(name = "agent.start_task", skip_all, fields(task_id = %task_id, agent = %agent_id))]
 pub async fn start_task(
     state: &AppState,
@@ -23,7 +29,31 @@ pub async fn start_task(
     agent_id: &str,
     prompt: &str,
     session_id: Option<&str>,
-) -> anyhow::Result<Option<String>> {
+    claim_token: Uuid,
+) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
+    // Ownership fence: the claim must still be current, the task must still be
+    // in the claimed running state (not cancelled/terminal), and the agent
+    // must still be enabled — checked before any runtime state is written or
+    // any process is spawned.
+    let owned: (String, Option<Uuid>, Option<bool>, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as(
+            "SELECT t.status, t.claim_token, p.enabled, p.deleted_at \
+             FROM pans_tasks t LEFT JOIN pans_agent_profiles p ON p.id = t.agent_id \
+             WHERE t.id = $1",
+        )
+        .bind(task_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| anyhow!("unknown task: {task_id}"))?;
+    let (status, row_token, agent_enabled, agent_deleted_at) = owned;
+    if status != "running" || row_token != Some(claim_token) {
+        bail!(
+            "task {task_id} no longer claimable/owned by this claim (status={status})"
+        );
+    }
+    if agent_enabled != Some(true) || agent_deleted_at.is_some() {
+        bail!("agent {agent_id} is disabled or deleted; task cannot be started");
+    }
     let row: Option<(
         String,
         Value,
@@ -45,10 +75,7 @@ pub async fn start_task(
     let kind = crate::kind::canonical_kind(&kind_raw).unwrap_or(kind_raw.as_str());
     scheduler::set_agent_runtime(&state.pool, agent_id, "working", Some(task_id)).await;
     match kind {
-        "hermes" => {
-            let run_id = start_hermes(state, task_id, prompt, session_id).await?;
-            Ok(Some(run_id))
-        }
+        "hermes" => start_hermes(state, task_id, prompt, session_id, claim_token).await,
         "pi" => {
             let mut override_model = None;
             let mname = model_name.trim();
@@ -68,17 +95,10 @@ pub async fn start_task(
                     override_model = Some((provider, mname.to_string()));
                 }
             }
-            start_pi(state, task_id, prompt, session_id, override_model).await?;
-            Ok(None)
+            start_pi(state, task_id, prompt, session_id, override_model, claim_token).await
         }
-        "session" => {
-            let run_id = start_herdr_session(state, task_id, prompt, &config).await?;
-            Ok(run_id)
-        }
-        "cli" => {
-            start_cli(state, task_id, prompt, &config).await?;
-            Ok(None)
-        }
+        "session" => start_herdr_session(state, task_id, prompt, &config, claim_token).await,
+        "cli" => start_cli(state, task_id, prompt, &config, claim_token).await,
         "root" => {
             let mut root_model = None;
             let mname = model_name.trim();
@@ -93,8 +113,8 @@ pub async fn start_task(
                     }
                 }
             }
-            crate::root::start_root(state, task_id, prompt.to_string(), &config, root_model).await?;
-            Ok(None)
+            crate::root::start_root(state, task_id, prompt.to_string(), &config, root_model, claim_token)
+                .await
         }
         other => bail!("unsupported agent kind: {other}"),
     }
@@ -105,7 +125,8 @@ async fn start_hermes(
     task_id: Uuid,
     prompt: &str,
     session_id: Option<&str>,
-) -> anyhow::Result<String> {
+    claim_token: Uuid,
+) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
     let base = state.cfg.hermes_api_url.trim_end_matches('/').to_string();
     if base.is_empty() {
         bail!("HERMES_API_URL is not configured");
@@ -139,11 +160,30 @@ Use only the managed kernel MCP tools for file or shell operations. Keep the fin
         .ok_or_else(|| anyhow!("hermes response missing run_id: {body}"))?
         .to_string();
 
-    sqlx::query("UPDATE pans_tasks SET run_id = $2, status = 'running', updated_at = now() WHERE id = $1")
-        .bind(task_id)
-        .bind(&run_id)
-        .execute(&state.pool)
-        .await?;
+    // Record the run id only while this claim still owns an in-flight task;
+    // never resurrect a task the user cancelled or a newer claim superseded.
+    let updated = sqlx::query(
+        "UPDATE pans_tasks SET run_id = $2, updated_at = now() \
+         WHERE id = $1 AND finished_at IS NULL AND claim_token = $3 \
+           AND status IN ('running','waiting_approval','cancelling')",
+    )
+    .bind(task_id)
+    .bind(&run_id)
+    .bind(claim_token)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        // The claim is gone (cancelled / superseded / recovered): stop the
+        // just-created Hermes run so it does not run untracked.
+        let _ = state
+            .http
+            .post(format!("{base}/v1/runs/{run_id}/stop"))
+            .bearer_auth(&state.cfg.hermes_api_key)
+            .send()
+            .await;
+        bail!("task {task_id} is no longer owned by this claim; hermes run {run_id} stopped");
+    }
     append_event(
         &state.pool,
         task_id,
@@ -155,12 +195,7 @@ Use only the managed kernel MCP tools for file or shell operations. Keep the fin
 
     let st = state.clone();
     let rid = run_id.clone();
-    tokio::spawn(async move {
-        if let Err(e) = hermes_watch(st, task_id, rid).await {
-            tracing::error!("hermes watcher failed for task {task_id}: {e:#}");
-        }
-    });
-    Ok(run_id)
+    Ok(tokio::spawn(async move { hermes_watch(st, task_id, rid).await }))
 }
 
 async fn hermes_watch(state: AppState, task_id: Uuid, run_id: String) -> anyhow::Result<()> {
@@ -375,7 +410,8 @@ async fn start_herdr_session(
     task_id: Uuid,
     prompt: &str,
     cfg: &Value,
-) -> anyhow::Result<Option<String>> {
+    claim_token: Uuid,
+) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
     let target = cfg
         .get("agent")
         .and_then(|v| v.as_str())
@@ -416,11 +452,22 @@ async fn start_herdr_session(
     herdr::prompt(&bin, session.as_deref(), &target, prompt).await?;
 
     let run_id = format!("herdr:{target}");
-    sqlx::query("UPDATE pans_tasks SET status = 'running', run_id = $2, updated_at = now() WHERE id = $1")
-        .bind(task_id)
-        .bind(&run_id)
-        .execute(&state.pool)
-        .await?;
+    // Record the run id only while this claim still owns an in-flight task.
+    let updated = sqlx::query(
+        "UPDATE pans_tasks SET run_id = $2, updated_at = now() \
+         WHERE id = $1 AND finished_at IS NULL AND claim_token = $3 \
+           AND status IN ('running','waiting_approval','cancelling')",
+    )
+    .bind(task_id)
+    .bind(&run_id)
+    .bind(claim_token)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        herdr_interrupt(state, session.as_deref(), &target).await;
+        bail!("task {task_id} is no longer owned by this claim; herdr prompt interrupted");
+    }
     append_event(
         &state.pool,
         task_id,
@@ -432,8 +479,8 @@ async fn start_herdr_session(
 
     let st = state.clone();
     let prompt_owned = prompt.to_string();
-    tokio::spawn(async move {
-        if let Err(e) = herdr_session_watch(
+    Ok(tokio::spawn(async move {
+        herdr_session_watch(
             st,
             task_id,
             target,
@@ -443,11 +490,7 @@ async fn start_herdr_session(
             initial_state_seq,
         )
         .await
-        {
-            tracing::error!("Herdr adapter failed for task {task_id}: {e:#}");
-        }
-    });
-    Ok(Some(run_id))
+    }))
 }
 
 
@@ -784,7 +827,8 @@ async fn start_pi(
     prompt: &str,
     session_id: Option<&str>,
     model_override: Option<(String, String)>,
-) -> anyhow::Result<()> {
+    claim_token: Uuid,
+) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
     let workspace = abs_dir(&state.cfg.workspace_dir)?;
     let agent_dir = abs_dir(&state.cfg.pi_agent_dir)?;
     let session_dir = abs_dir(&state.cfg.pi_session_dir)?;
@@ -828,11 +872,24 @@ async fn start_pi(
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("pi stdout unavailable"))?;
     let stderr = child.stderr.take().ok_or_else(|| anyhow!("pi stderr unavailable"))?;
 
-    sqlx::query("UPDATE pans_tasks SET status = 'running', run_id = $2, updated_at = now() WHERE id = $1")
-        .bind(task_id)
-        .bind(format!("pi:{pid}"))
-        .execute(&state.pool)
-        .await?;
+    // Record the run id only while this claim still owns an in-flight task.
+    let updated = sqlx::query(
+        "UPDATE pans_tasks SET run_id = $2, updated_at = now() \
+         WHERE id = $1 AND finished_at IS NULL AND claim_token = $3 \
+           AND status IN ('running','waiting_approval','cancelling')",
+    )
+    .bind(task_id)
+    .bind(format!("pi:{pid}"))
+    .bind(claim_token)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        // The claim is gone (cancelled / superseded / recovered): kill the
+        // child we just spawned (kill_on_drop covers the process group).
+        let _ = child.kill().await;
+        bail!("task {task_id} is no longer owned by this claim; pi child killed");
+    }
     append_event(
         &state.pool,
         task_id,
@@ -845,13 +902,10 @@ async fn start_pi(
     let st = state.clone();
     let prompt_owned = prompt.to_string();
     use tracing::Instrument as _;
-    tokio::spawn(async move {
+    Ok(tokio::spawn(async move {
         let _proc_group = group; // keep process-tree containment alive; drop kills all descendants
-        if let Err(e) = pi_watch(st, task_id, prompt_owned, stdin, stdout, stderr, child, pid).await {
-            tracing::error!("pi adapter failed for task {task_id}: {e:#}");
-        }
-    }.instrument(tracing::info_span!("agent.pi.run", task_id = %task_id)));
-    Ok(())
+        pi_watch(st, task_id, prompt_owned, stdin, stdout, stderr, child, pid).await
+    }.instrument(tracing::info_span!("agent.pi.run", task_id = %task_id))))
 }
 
 fn extract_text(msg: &Value) -> String {
@@ -1243,7 +1297,8 @@ async fn start_cli(
     task_id: Uuid,
     prompt: &str,
     config: &Value,
-) -> anyhow::Result<()> {
+    claim_token: Uuid,
+) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
     let command = config
         .get("command")
         .and_then(|v| v.as_str())
@@ -1297,11 +1352,24 @@ async fn start_cli(
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("cli stdout unavailable"))?;
     let stderr = child.stderr.take().ok_or_else(|| anyhow!("cli stderr unavailable"))?;
 
-    sqlx::query("UPDATE pans_tasks SET status = 'running', run_id = $2, updated_at = now() WHERE id = $1")
-        .bind(task_id)
-        .bind(format!("cli:{pid}"))
-        .execute(&state.pool)
-        .await?;
+    // Record the run id only while this claim still owns an in-flight task.
+    let updated = sqlx::query(
+        "UPDATE pans_tasks SET run_id = $2, updated_at = now() \
+         WHERE id = $1 AND finished_at IS NULL AND claim_token = $3 \
+           AND status IN ('running','waiting_approval','cancelling')",
+    )
+    .bind(task_id)
+    .bind(format!("cli:{pid}"))
+    .bind(claim_token)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    if updated != 1 {
+        // The claim is gone (cancelled / superseded / recovered): kill the
+        // child we just spawned (kill_on_drop covers the process group).
+        let _ = child.kill().await;
+        bail!("task {task_id} is no longer owned by this claim; cli child killed");
+    }
     append_event(
         &state.pool,
         task_id,
@@ -1314,14 +1382,11 @@ async fn start_cli(
     let st = state.clone();
     let prompt_owned = prompt.to_string();
     use tracing::Instrument as _;
-    tokio::spawn(async move {
+    Ok(tokio::spawn(async move {
         let _proc_group = group; // keep process-tree containment alive; drop kills all descendants
-        if let Err(e) = cli_watch(st, task_id, prompt_owned, stdout, stderr, child, pid).await {
-            tracing::error!("cli adapter failed for task {task_id}: {e:#}");
-        }
+        cli_watch(st, task_id, prompt_owned, stdout, stderr, child, pid).await
     }
-    .instrument(tracing::info_span!("agent.cli.run", task_id = %task_id)));
-    Ok(())
+    .instrument(tracing::info_span!("agent.cli.run", task_id = %task_id))))
 }
 
 async fn cli_watch(

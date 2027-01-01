@@ -19,7 +19,7 @@ use pans_agent_runtime::events::{RunAbort, RunObserver, RuntimeEvent};
 use pans_agent_runtime::llm::{self, LlmConfig};
 use pans_agent_runtime::ops::{self, ExecRequest, RootRequest};
 
-use crate::events::{append_event, complete_task, set_task_status};
+use crate::events::{append_event, complete_task};
 use crate::state::AppState;
 
 /// OpenAI-compatible model endpoint used for the root agent's LLM mode.
@@ -32,60 +32,31 @@ pub struct RootModel {
 
 /// Start a root task. With a model, the LLM tool-calling loop runs on a spawned
 /// tokio task; without one, the parse happens synchronously so malformed
-/// requests fail fast and execution continues on a spawned tokio task.
+/// requests fail fast and execution continues on a spawned tokio task. The
+/// caller owns failure recording (the worker converts errors into task.failed),
+/// so the spawned closures just bubble `Err` upward.
 pub async fn start_root(
     state: &AppState,
     task_id: Uuid,
     prompt: String,
     config: &Value,
     model: Option<RootModel>,
-) -> anyhow::Result<()> {
-    set_task_status(&state.pool, task_id, "running").await?;
+    claim_token: Uuid,
+) -> anyhow::Result<tokio::task::JoinHandle<anyhow::Result<()>>> {
     let st = state.clone();
     let config = config.clone();
     use tracing::Instrument as _;
     if let Some(model) = model {
-        tokio::spawn(
-            async move {
-                if let Err(e) = run_root_llm(st.clone(), task_id, prompt, model, config).await
-                {
-                    tracing::error!("root agent failed for task {task_id}: {e:#}");
-                    let msg = format!("{e:#}");
-                    let _ = complete_task(&st, task_id, "failed", None, Some(&msg)).await;
-                    let _ = append_event(
-                        &st.pool,
-                        task_id,
-                        "run.failed",
-                        "agent",
-                        json!({"status": "failed", "error": msg}),
-                    )
-                    .await;
-                }
-            }
-            .instrument(tracing::info_span!("agent.root.llm", task_id = %task_id)),
-        );
-        return Ok(());
+        return Ok(tokio::spawn(
+            async move { run_root_llm(st, task_id, prompt, model, config, claim_token).await }
+                .instrument(tracing::info_span!("agent.root.llm", task_id = %task_id)),
+        ));
     }
     let request = ops::parse_request(&prompt, &default_cwd(&config))?;
-    tokio::spawn(
-        async move {
-            if let Err(e) = run_deterministic(st.clone(), task_id, request).await {
-                tracing::error!("root agent failed for task {task_id}: {e:#}");
-                let msg = format!("{e:#}");
-                let _ = complete_task(&st, task_id, "failed", None, Some(&msg)).await;
-                let _ = append_event(
-                    &st.pool,
-                    task_id,
-                    "run.failed",
-                    "agent",
-                    json!({"status": "failed", "error": msg}),
-                )
-                .await;
-            }
-        }
-        .instrument(tracing::info_span!("agent.root.run", task_id = %task_id)),
-    );
-    Ok(())
+    Ok(tokio::spawn(
+        async move { run_deterministic(st, task_id, request, claim_token).await }
+            .instrument(tracing::info_span!("agent.root.run", task_id = %task_id)),
+    ))
 }
 
 /// Default working directory for a task: config.cwd (tilde-expanded) when
@@ -106,13 +77,35 @@ enum RootOutcome {
     Timeout(String),
 }
 
+/// Record a terminal outcome: the completion is fenced by the execution's claim
+/// token via `complete_task`; only when that completion changed the row do we
+/// append the matching run.* event (an old execution must not write events onto
+/// a resumed task's newer generation).
+async fn complete_with_event(
+    state: &AppState,
+    task_id: Uuid,
+    status: &str,
+    result: Option<&str>,
+    error: Option<&str>,
+    event_kind: &str,
+    event_payload: Value,
+) -> anyhow::Result<()> {
+    let changed = complete_task(state, task_id, status, result, error).await?;
+    if changed {
+        let mut conn = state.pool.acquire().await?;
+        crate::events::append_event_conn(&mut conn, task_id, event_kind, "agent", event_payload).await?;
+    }
+    Ok(())
+}
+
 async fn run_deterministic(
     state: AppState,
     task_id: Uuid,
     request: RootRequest,
+    claim_token: Uuid,
 ) -> anyhow::Result<()> {
     let outcome = match request {
-        RootRequest::Exec(req) => run_exec(&state, task_id, req).await?,
+        RootRequest::Exec(req) => run_exec(&state, task_id, req, claim_token).await?,
         RootRequest::Op(op, req) => {
             append_event(
                 &state.pool,
@@ -128,24 +121,26 @@ async fn run_deterministic(
     };
     match outcome {
         RootOutcome::Cancelled => {
-            complete_task(&state, task_id, "cancelled", None, Some("cancelled by user")).await?;
-            append_event(
-                &state.pool,
+            complete_with_event(
+                &state,
                 task_id,
+                "cancelled",
+                None,
+                Some("cancelled by user"),
                 "run.cancelled",
-                "agent",
                 json!({"status": "cancelled"}),
             )
             .await?;
         }
         RootOutcome::Timeout(msg) => {
             let _ = append_event(&state.pool, task_id, "text_delta", "agent", json!({"text": msg})).await;
-            complete_task(&state, task_id, "failed", None, Some(&msg)).await?;
-            append_event(
-                &state.pool,
+            complete_with_event(
+                &state,
                 task_id,
+                "failed",
+                None,
+                Some(&msg),
                 "run.failed",
-                "agent",
                 json!({"status": "failed", "error": msg}),
             )
             .await?;
@@ -156,23 +151,25 @@ async fn run_deterministic(
             match exit_code {
                 Some(code) if code != 0 => {
                     let err = format!("root command exited with code {code}");
-                    complete_task(&state, task_id, "failed", Some(&text), Some(&err)).await?;
-                    append_event(
-                        &state.pool,
+                    complete_with_event(
+                        &state,
                         task_id,
+                        "failed",
+                        Some(&text),
+                        Some(&err),
                         "run.failed",
-                        "agent",
                         json!({"status": "failed", "exit_code": code, "output": text}),
                     )
                     .await?;
                 }
                 _ => {
-                    complete_task(&state, task_id, "completed", Some(&text), None).await?;
-                    append_event(
-                        &state.pool,
+                    complete_with_event(
+                        &state,
                         task_id,
+                        "completed",
+                        Some(&text),
+                        None,
                         "run.completed",
-                        "agent",
                         json!({"status": "completed", "output": text}),
                     )
                     .await?;
@@ -193,6 +190,7 @@ async fn run_exec(
     state: &AppState,
     task_id: Uuid,
     req: ExecRequest,
+    claim_token: Uuid,
 ) -> anyhow::Result<RootOutcome> {
     if !req.cwd.is_dir() {
         bail!("cwd not a directory: {}", req.cwd.display());
@@ -223,32 +221,51 @@ async fn run_exec(
         .take()
         .ok_or_else(|| anyhow!("root exec stderr unavailable"))?;
 
-    sqlx::query("UPDATE pans_tasks SET status = 'running', run_id = $2, updated_at = now() WHERE id = $1")
+    // Record the run id and announce the exec only while this claim still owns
+    // an in-flight task; otherwise kill the child we just spawned (the
+    // drop-guarded process group dies with `child`).
+    let updated = {
+        let mut conn = state.pool.acquire().await?;
+        let updated = sqlx::query(
+            "UPDATE pans_tasks SET run_id = $2, updated_at = now() \
+             WHERE id = $1 AND finished_at IS NULL AND claim_token = $3 \
+               AND status IN ('running','waiting_approval','cancelling')",
+        )
         .bind(task_id)
         .bind(format!("root:{pid}"))
-        .execute(&state.pool)
-        .await?;
-    append_event(
-        &state.pool,
-        task_id,
-        "run.started",
-        "kernel",
-        json!({
-            "agent": "root",
-            "op": "exec",
-            "command": req.command,
-            "pid": pid,
-            "cwd": req.cwd.to_string_lossy(),
-        }),
-    )
-    .await?;
+        .bind(claim_token)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        if updated == 1 {
+            crate::events::append_event_conn(
+                &mut conn,
+                task_id,
+                "run.started",
+                "kernel",
+                json!({
+                    "agent": "root",
+                    "op": "exec",
+                    "command": req.command,
+                    "pid": pid,
+                    "cwd": req.cwd.to_string_lossy(),
+                }),
+            )
+            .await?;
+        }
+        updated
+    };
+    if updated != 1 {
+        let _ = child.kill().await;
+        drop(group);
+        bail!("task {task_id} is no longer owned by this claim; root exec child killed");
+    }
 
-    let _proc_group = group; // keep the process group alive; drop kills all descendants
     let mut timeout_secs = req.timeout_secs.max(1);
     if state.cfg.task_timeout_secs > 0 {
         timeout_secs = timeout_secs.min(state.cfg.task_timeout_secs);
     }
-    wait_and_collect(state, task_id, &mut child, stdout, stderr, timeout_secs).await
+    wait_and_collect(state, task_id, &mut child, stdout, stderr, timeout_secs, group).await
 }
 
 async fn wait_and_collect(
@@ -258,7 +275,13 @@ async fn wait_and_collect(
     stdout: tokio::process::ChildStdout,
     stderr: tokio::process::ChildStderr,
     timeout_secs: u64,
+    group: processkit::ProcessGroup,
 ) -> anyhow::Result<RootOutcome> {
+    // Keep the process group alive for the normal path; dropping it kills
+    // all descendants (e.g. a shell's running `sleep`), so cancellation and
+    // timeout must release it BEFORE awaiting the stdout/stderr readers —
+    // otherwise a surviving grandchild keeps the pipe open and the wait hangs.
+    let mut group = Some(group);
     // Concurrent capped readers so a chatty command can't block via full pipes.
     const CAP: u64 = 4 * 1024 * 1024;
     let out_task = tokio::spawn(async move {
@@ -282,12 +305,14 @@ async fn wait_and_collect(
                 .await?;
         if matches!(task_status.as_deref(), Some("cancelling") | Some("cancelled")) {
             let _ = child.kill().await;
+            drop(group.take());
             let _ = out_task.await;
             let _ = err_task.await;
             return Ok(RootOutcome::Cancelled);
         }
         if started.elapsed() > timeout {
             let _ = child.kill().await;
+            drop(group.take());
             let _ = out_task.await;
             let _ = err_task.await;
             return Ok(RootOutcome::Timeout(format!(
@@ -667,6 +692,7 @@ async fn run_root_llm(
     prompt: String,
     model: RootModel,
     config: Value,
+    claim_token: Uuid,
 ) -> anyhow::Result<()> {
     // Resume path: an interrupted root task keeps its checkpoint transcript
     // (startup recovery never touches it), so replay it and tell the model to
@@ -741,26 +767,32 @@ async fn run_root_llm(
     }
     let result = llm::run_turn(&state.http, &mut messages, &cfg, &cwd, &observer).await?;
 
+    // The claim token travels through start_root/run_root_llm so a future
+    // per-operation fence can present it; the completion fence itself reads the
+    // process-wide active-claim registry via complete_task.
+    let _ = claim_token;
     match result.aborted {
         Some(RunAbort::Cancelled) => {
-            complete_task(&state, task_id, "cancelled", None, Some("cancelled by user")).await?;
-            append_event(
-                &state.pool,
+            complete_with_event(
+                &state,
                 task_id,
+                "cancelled",
+                None,
+                Some("cancelled by user"),
                 "run.cancelled",
-                "agent",
                 json!({"status": "cancelled"}),
             )
             .await?;
         }
         Some(RunAbort::Timeout(msg)) => {
             let _ = append_event(&state.pool, task_id, "text_delta", "agent", json!({"text": msg})).await;
-            complete_task(&state, task_id, "failed", None, Some(&msg)).await?;
-            append_event(
-                &state.pool,
+            complete_with_event(
+                &state,
                 task_id,
+                "failed",
+                None,
+                Some(&msg),
                 "run.failed",
-                "agent",
                 json!({"status": "failed", "error": msg}),
             )
             .await?;
@@ -775,12 +807,13 @@ async fn run_root_llm(
                 json!({"text": final_text}),
             )
             .await;
-            complete_task(&state, task_id, "completed", Some(&final_text), None).await?;
-            append_event(
-                &state.pool,
+            complete_with_event(
+                &state,
                 task_id,
+                "completed",
+                Some(&final_text),
+                None,
                 "run.completed",
-                "agent",
                 json!({"status": "completed", "model": cfg.model, "output": final_text}),
             )
             .await?;

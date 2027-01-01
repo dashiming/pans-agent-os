@@ -961,9 +961,12 @@ pub async fn tick(state: &AppState, prs: &dyn PrSource) -> anyhow::Result<Option
     .await?;
     if let Some((id, status)) = existing {
         // Upgrade path: a task created before dispatch columns existed (or by
-        // an older version) must become claimable by the chain dispatcher.
+        // an older version) must become claimable by the chain dispatcher, and
+        // a queued task predating the claim-fence column must be armed for the
+        // worker claim loop.
         sqlx::query(
-            "UPDATE pans_tasks SET parent_task_id = id, chain_depth = 1, updated_at = now() \
+            "UPDATE pans_tasks SET parent_task_id = id, chain_depth = 1, \
+             claimable = true, updated_at = now() \
              WHERE id = $1 AND parent_task_id IS NULL",
         )
         .bind(id)
@@ -984,8 +987,11 @@ pub async fn tick(state: &AppState, prs: &dyn PrSource) -> anyhow::Result<Option
             .fetch_one(&state.pool)
             .await?;
             if retries == 0 {
+                // Requeue re-arms the claim fence: claimable = true, and the
+                // stale claim generation is cleared.
                 sqlx::query(
                     "UPDATE pans_tasks SET status = 'queued', finished_at = NULL, error = NULL, \
+                     claimable = true, claim_token = NULL, \
                      updated_at = now() WHERE id = $1 AND status = 'interrupted'",
                 )
                 .bind(id)
@@ -1055,8 +1061,8 @@ pub async fn tick(state: &AppState, prs: &dyn PrSource) -> anyhow::Result<Option
     let id = Uuid::new_v4();
     let mut tx = state.pool.begin().await?;
     sqlx::query(
-        "INSERT INTO pans_tasks (id, agent_id, prompt, status, parent_task_id, chain_depth, idempotency_key) \
-         VALUES ($1,$2,$3,'queued',$1,1,$4)",
+        "INSERT INTO pans_tasks (id, agent_id, prompt, status, claimable, parent_task_id, chain_depth, idempotency_key) \
+         VALUES ($1,$2,$3,'queued',true,$1,1,$4)",
     )
     .bind(id)
     .bind(AGENT_ID)
@@ -1064,21 +1070,13 @@ pub async fn tick(state: &AppState, prs: &dyn PrSource) -> anyhow::Result<Option
     .bind(&idem_key)
     .execute(&mut *tx)
     .await?;
-    let seq: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(seq), 0) + 1 FROM pans_task_events WHERE task_id = $1",
+    crate::events::append_event_conn(
+        &mut tx,
+        id,
+        "task.created",
+        AGENT_ID,
+        json!({"date": date, "source": "evolution.window"}),
     )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO pans_task_events (task_id, seq, actor, kind, payload) VALUES ($1,$2,$3,$4,$5)",
-    )
-    .bind(id)
-    .bind(seq)
-    .bind(AGENT_ID)
-    .bind("task.created")
-    .bind(json!({"date": date, "source": "evolution.window"}))
-    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     tracing::info!("evolution: created daily task {id} for {date}");
@@ -1637,15 +1635,16 @@ mod tests {
 
     #[test]
     fn evolution_task_insert_carries_dispatch_columns() {
-        // The window-created task must be dispatchable by the chain dispatcher
-        // (parent_task_id self-reference + chain_depth 1) and idempotent per day.
+        // The window-created task must be claimable by the worker claim loop
+        // (claimable = true), dispatchable as a chain hop (parent_task_id
+        // self-reference + chain_depth 1) and idempotent per day.
         let sql = include_str!("evolution.rs");
         let insert = sql
-            .split("INSERT INTO pans_tasks (id, agent_id, prompt, status, parent_task_id, chain_depth, idempotency_key)")
+            .split("INSERT INTO pans_tasks (id, agent_id, prompt, status, claimable, parent_task_id, chain_depth, idempotency_key)")
             .nth(1)
             .expect("evolution task INSERT must carry dispatch columns");
         let insert: String = insert.chars().take(200).collect();
-        assert!(insert.contains("VALUES ($1,$2,$3,'queued',$1,1,$4)"));
+        assert!(insert.contains("VALUES ($1,$2,$3,'queued',true,$1,1,$4)"));
     }
 
     #[test]

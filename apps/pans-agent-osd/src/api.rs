@@ -265,25 +265,33 @@ pub async fn create_task(
             .into_response());
     }
 
+    // Insert and creation event commit together: a queued task can never exist
+    // without its task.created event, and `claimable = true` puts it in the
+    // worker claim loop's view of the queue from the first instant.
     let id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO pans_tasks (id, agent_id, prompt, session_id, status, idempotency_key) VALUES ($1,$2,$3,$4,'queued',$5)",
-    )
-    .bind(id)
-    .bind(&agent_id)
-    .bind(&input)
-    .bind(&session_id)
-    .bind(&idem)
-    .execute(&state.pool)
-    .await?;
-    append_event(
-        &state.pool,
-        id,
-        "task.created",
-        "user",
-        json!({"agent": agent_id, "input": input}),
-    )
-    .await?;
+    {
+        let mut tx = state.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO pans_tasks (id, agent_id, prompt, session_id, status, claimable, idempotency_key) \
+             VALUES ($1,$2,$3,$4,'queued',true,$5)",
+        )
+        .bind(id)
+        .bind(&agent_id)
+        .bind(&input)
+        .bind(&session_id)
+        .bind(&idem)
+        .execute(&mut *tx)
+        .await?;
+        crate::events::append_event_conn(
+            &mut tx,
+            id,
+            "task.created",
+            "user",
+            json!({"agent": agent_id, "input": input}),
+        )
+        .await?;
+        tx.commit().await?;
+    }
 
     // P2: the task is queued; the worker process claims it (kernel never
     // executes tasks in-process anymore).
@@ -538,6 +546,17 @@ pub async fn update_agent(
     if updated == 0 {
         return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "agent not found"}))).into_response());
     }
+    // Disabling an agent can strand queued tasks it will never run: sweep them
+    // to failed immediately (best-effort; the recovery loop re-checks anyway).
+    if enabled == Some(false) {
+        match crate::worker::fail_tasks_for_unavailable_agents(&state.pool).await {
+            Ok(n) if n > 0 => {
+                tracing::warn!("disabled agent '{id}': failed {n} queued task(s) that could no longer be claimed");
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("disabled agent '{id}': queued-task sweep failed: {e:#}"),
+        }
+    }
     let row: Option<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(t) FROM (SELECT id, name, kind, enabled, config, created_at, status, current_task_id, last_heartbeat, workspace, session_key, model_endpoint_id, model_name, host FROM pans_agent_profiles WHERE id = $1) t",
     )
@@ -596,6 +615,14 @@ pub async fn delete_agent(
             .bind(&id)
             .execute(&state.pool)
             .await?;
+    }
+    // The agent is gone; sweep any queued tasks left behind (best-effort).
+    match crate::worker::fail_tasks_for_unavailable_agents(&state.pool).await {
+        Ok(n) if n > 0 => {
+            tracing::warn!("deleted agent '{id}': failed {n} queued task(s) that could no longer be claimed");
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("deleted agent '{id}': queued-task sweep failed: {e:#}"),
     }
     Ok(Json(json!({"deleted": id, "soft": soft})).into_response())
 }
@@ -1154,31 +1181,41 @@ pub async fn resume_task(
             "no checkpoint available for this task; use retry instead",
         ));
     }
-    // Atomic transition: a concurrent resume or cancellation must lose one side.
-    let moved = sqlx::query(
-        "UPDATE pans_tasks SET status = 'queued', error = NULL, result = NULL, run_id = NULL, \
-         finished_at = NULL, updated_at = now() \
-         WHERE id = $1 AND status = 'interrupted'",
-    )
-    .bind(id)
-    .execute(&state.pool)
-    .await?
-    .rows_affected();
-    if moved != 1 {
-        return Ok((
-            StatusCode::CONFLICT,
-            Json(json!({"error": "task is no longer interrupted"})),
+    // Atomic transition: a concurrent resume or cancellation must lose one
+    // side. The requeue re-arms the claim fence (claimable = true) and clears
+    // the stale claim generation (claim_token = NULL), and the task.resumed
+    // event commits in the same transaction so the requeued task and its
+    // event are never observed apart.
+    {
+        let mut tx = state.pool.begin().await?;
+        let moved = sqlx::query(
+            "UPDATE pans_tasks SET status = 'queued', claimable = true, claim_token = NULL, \
+             error = NULL, result = NULL, run_id = NULL, \
+             finished_at = NULL, updated_at = now() \
+             WHERE id = $1 AND status = 'interrupted'",
         )
-            .into_response());
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if moved != 1 {
+            tx.rollback().await?;
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(json!({"error": "task is no longer interrupted"})),
+            )
+                .into_response());
+        }
+        crate::events::append_event_conn(
+            &mut tx,
+            id,
+            "task.resumed",
+            "user",
+            json!({"from_status": "interrupted", "checkpoint_messages": checkpoint_len}),
+        )
+        .await?;
+        tx.commit().await?;
     }
-    append_event(
-        &state.pool,
-        id,
-        "task.resumed",
-        "user",
-        json!({"from_status": "interrupted", "checkpoint_messages": checkpoint_len}),
-    )
-    .await?;
 
     // P2: requeued; the worker claims it and root.rs replays from the checkpoint.
     Ok((

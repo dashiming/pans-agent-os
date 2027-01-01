@@ -307,8 +307,8 @@ pub async fn callback_post(
     let task_id = Uuid::new_v4();
     let idem = format!("wecom-{task_id}");
     let insert = sqlx::query(
-        "INSERT INTO pans_tasks (id, agent_id, prompt, status, idempotency_key) \
-         VALUES ($1,'white',$2,'queued',$3)",
+        "INSERT INTO pans_tasks (id, agent_id, prompt, status, claimable, idempotency_key) \
+         VALUES ($1,'white',$2,'queued',true,$3)",
     )
     .bind(task_id)
     .bind(&content)

@@ -90,85 +90,26 @@ async fn legacy_moved() -> (axum::http::StatusCode, axum::Json<serde_json::Value
 }
 
 /// Startup classification of tasks left in flight from the previous process.
-/// With P2 worker isolation, kernel restarts no longer kill task execution:
-/// workers live in their own process and hold DB leases. Never blindly replay
-/// a task whose side effects are unknown:
-/// - `running` with a live lease (`lease_until > now()`) → untouched; the
-///   worker process is still executing it across the kernel restart.
-/// - `running` with an expired/missing lease → interrupted (side effects
-///   unknown; needs manual resume).
-/// - `cancelling` with an expired/missing lease → cancelled (the cancellation
-///   was already accepted; finish it). Live-lease cancelling tasks are left
-///   for the worker / recovery loop.
-/// - `queued` → left as queued in ALL cases; the worker claim loop consumes
-///   the queue (the old orphan/chain-queued split no longer applies).
-/// - `waiting_approval` → left untouched; the approval row persists and the
-///   user can decide or cancel.
+/// Delegates to the worker recovery routines so startup and the periodic
+/// recovery loop take exactly the same transactional path (guarded status
+/// transition + task event in one transaction, then agent-profile reconcile):
+/// - `running` / `cancelling` with an expired or missing lease → interrupted /
+///   cancelled, each with a `task.lease_expired` event. Live leases are left
+///   to their worker processes.
+/// - `queued` tasks whose agent is disabled or deleted → failed, so the queue
+///   cannot hold tasks that can never be claimed.
+/// - everything else (`queued`, `waiting_approval`, live leases) is untouched.
 async fn recover_in_flight_tasks(pool: &sqlx::PgPool) -> anyhow::Result<()> {
-    let cancelled = sqlx::query(
-        "UPDATE pans_tasks SET status = 'cancelled', \
-         error = COALESCE(error, 'worker lease expired while task was cancelling'), \
-         updated_at = now(), finished_at = now() \
-         WHERE status = 'cancelling' AND finished_at IS NULL \
-           AND (lease_until IS NULL OR lease_until < now())",
-    )
-    .execute(pool)
-    .await?
-    .rows_affected();
-
-    let interrupted = sqlx::query(
-        "UPDATE pans_tasks SET status = 'interrupted', \
-         error = COALESCE(error, 'worker lease expired while task was in flight; needs manual resume'), \
-         updated_at = now(), finished_at = now() \
-         WHERE status = 'running' AND finished_at IS NULL \
-           AND (lease_until IS NULL OR lease_until < now())",
-    )
-    .execute(pool)
-    .await?
-    .rows_affected();
-
-    let active_workers_tasks: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pans_tasks WHERE status = 'running' AND finished_at IS NULL \
-         AND lease_until IS NOT NULL AND lease_until > now()",
-    )
-    .fetch_one(pool)
-    .await?;
-    let queued: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pans_tasks WHERE status = 'queued' AND finished_at IS NULL",
-    )
-    .fetch_one(pool)
-    .await?;
-    let waiting: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pans_tasks WHERE status = 'waiting_approval' AND finished_at IS NULL",
-    )
-    .fetch_one(pool)
-    .await?;
-
-    if cancelled > 0 || interrupted > 0 {
+    let expired = crate::worker::recover_expired_leases(pool).await?;
+    let failed = crate::worker::fail_tasks_for_unavailable_agents(pool).await?;
+    if expired > 0 || failed > 0 {
         tracing::warn!(
-            cancelled,
-            interrupted,
-            "startup recovery: classified in-flight tasks with expired worker leases"
+            expired,
+            failed,
+            "startup recovery: recovered expired-lease tasks and failed tasks of unavailable agents"
         );
     }
-    if active_workers_tasks > 0 {
-        tracing::info!(
-            active_workers_tasks,
-            "startup recovery: {active_workers_tasks} running task(s) hold live worker leases; left to their workers"
-        );
-    }
-    if queued > 0 {
-        tracing::info!(
-            queued,
-            "startup recovery: {queued} queued task(s) left for the worker claim loop"
-        );
-    }
-    if waiting > 0 {
-        tracing::info!(
-            waiting,
-            "startup recovery: {waiting} task(s) waiting for approval left untouched"
-        );
-    }
+    crate::events::reconcile_all_agent_profiles(pool).await?;
     Ok(())
 }
 
@@ -421,6 +362,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("task leases/workers schema")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0020_worker_claim_fencing.sql"))
+        .execute(&pool)
+        .await
+        .context("worker claim fencing schema")?;
     let local_label = crate::models::local_machine_label(&cfg);
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = '' OR host = $2")
         .bind(&local_label)
@@ -434,15 +379,9 @@ async fn main() -> anyhow::Result<()> {
         .await;
 
     // Crash recovery: classify tasks left in flight by the previous process
-    // instead of blindly marking everything interrupted (see recover_in_flight_tasks).
+    // and reconcile agent profiles against actual task state (both handled
+    // inside recover_in_flight_tasks).
     recover_in_flight_tasks(&pool).await?;
-    // Reset agent runtime statuses left over from a previous process.
-    let _ = sqlx::query(
-        "UPDATE pans_agent_profiles SET status = 'idle', current_task_id = NULL \
-         WHERE status IN ('working','blocked') OR current_task_id IS NOT NULL",
-    )
-    .execute(&pool)
-    .await;
 
     let host_monitor = crate::hosts::HostMonitor::new(local_label.clone(), cfg.host_monitors.clone());
     host_monitor.spawn_sampler();

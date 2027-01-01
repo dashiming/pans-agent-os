@@ -36,7 +36,7 @@ EVOLUTION_WINDOW_HOURS=8
 
 - **开窗**：每天 00:00（UTC+8）窗口开启时，内核创建当日进化任务（`pans_tasks`，`agent_id='evolution'`，kind `session` → herdr agent；agent profile 不存在时自动创建，config 含 `agent='evolution'` + `cwd=<CODE_DIR>/pans-agent-os`，运维可后续调）。任务提示词由内核组装：近 7 天任务统计（成功/失败/超限重试）+ 记忆摘要（key_info + 最近对话块，recovery-digest 查询模式）+ 开放 PR 列表（GitHub API，`GITHUB_TOKEN` + `EVOLUTION_GITHUB_REPO` 设置时启用，否则为空）。
 - **开窗前置校验**：先确认 `EVOLUTION_HERDR_TARGET` 在 herdr 核心里存在（`agent_exists`）。不存在则不建任务，只落 `evolution.error` 审计事件——避免每天生成一个必然失败的任务。
-- **派发**：进化任务带 `parent_task_id`（自引用）+ `chain_depth=1`，由链派发器（`run_chain_dispatcher`）按 `MAX_ACTIVE_TASKS` 容量认领执行——与其他后台任务共用并发护栏，窗口内不会抢占人类任务。容量检查与认领在同一个事务里（`LOCK TABLE pans_tasks IN SHARE ROW EXCLUSIVE MODE`），并发派发不会超卖槽位。
+- **派发**：进化任务带 `claimable=true` + `parent_task_id`（自引用）+ `chain_depth=1`，由 worker 领取循环（`worker::claim_one`）按 `MAX_ACTIVE_TASKS` 容量认领执行——与其他队列任务共用并发护栏，窗口内不会抢占人类任务。容量检查与认领在同一条语句里完成（`FOR UPDATE SKIP LOCKED` + 容量子查询计数），并发派发不会超卖槽位；认领写入 `claim_token` 栅栏并置 `claimable=false`，派发事件与认连同事务提交。
 - **幂等**：`idempotency_key='evolution:{agent}:{date}'` 落在 DB 唯一索引上（并发创建只有一个能插入）；循环自身的错误也有按天唯一的 key，不会每次 tick 重复记一条。
 - **中断重排**：窗口仍开着时，当日任务若处于 `interrupted` 会被重新排队一次（不是一次次重排）。
 - **关窗回写**：窗口关闭后（当日任务已创建且已关窗），写入一条 `memory_type='evolution'` 的 post-mortem 记忆（尝试了什么/失败了什么/学到什么），`source_task_id` 指向当日任务，进入记忆管道被挖掘，形成学习闭环。按日期幂等：同一天重复调用只写一条。
