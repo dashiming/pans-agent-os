@@ -1,5 +1,7 @@
 # Pans Agent OS — Phase 1 (single-node kernel)
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/dashiming/pans-agent-os-xdnqxe?v=3978c4dcb97c31d09f68d7daaa550924)](https://m8ven.ai/mcp/dashiming/pans-agent-os-xdnqxe?s=readme)
+
 **v0.1.0** · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)
 
 Single-process Rust kernel that manages tasks, agents, tool policy, approvals, memory, and audit.
