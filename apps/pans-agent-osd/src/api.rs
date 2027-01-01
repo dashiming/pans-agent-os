@@ -1893,6 +1893,685 @@ pub async fn delete_knowledge(
     Ok(Json(json!({"deleted": true, "id": id})).into_response())
 }
 
+// ---------------------------------------------------------------------------
+// Structured knowledge base (Dify-style): knowledge base -> documents -> segments.
+// Every segment is also mirrored into pans_memories (memory_type='knowledge',
+// metadata.source='knowledge-base') so the existing memory_search / recall
+// hybrid pipeline serves KB chunks unchanged.
+// ---------------------------------------------------------------------------
+
+const DEFAULT_RETRIEVAL_MODEL: &str = r#"{"search_method":"hybrid_search","top_k":4,"score_threshold_enabled":false,"score_threshold":0.5,"reranking_enable":false}"#;
+const DEFAULT_PROCESS_RULE: &str = r#"{"mode":"automatic","rules":{"segmentation":{"delimiter":"\n","max_tokens":500,"chunk_overlap":50}}}"#;
+
+/// Paragraph-aware chunking: join blank-line-separated paragraphs into windows
+/// of at most `max_chars`, carrying `overlap_chars` from the end of each window
+/// into the next. Falls back to hard-cutting oversized paragraphs.
+pub(crate) fn split_segments(content: &str, max_chars: usize, overlap_chars: usize) -> Vec<String> {
+    let max_chars = max_chars.max(1);
+    let overlap_chars = overlap_chars.min(max_chars.saturating_sub(1));
+
+    let cleaned: Vec<String> = content
+        .lines()
+        .map(|l| l.trim_end().to_string())
+        .collect();
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for line in cleaned {
+        if line.trim().is_empty() {
+            if !cur.trim().is_empty() {
+                paragraphs.push(cur.trim().to_string());
+            }
+            cur.clear();
+        } else {
+            if !cur.is_empty() {
+                cur.push('\n');
+            }
+            cur.push_str(&line);
+        }
+    }
+    if !cur.trim().is_empty() {
+        paragraphs.push(cur.trim().to_string());
+    }
+    if paragraphs.is_empty() {
+        return Vec::new();
+    }
+
+    let mut segments: Vec<String> = Vec::new();
+    // `cur` accumulates the current window; after flushing it is reset to the
+    // last `overlap_chars` of the flushed window (tail carry-over).
+    let mut cur = String::new();
+    let cur_len = |s: &str| s.chars().count();
+    let tail_of = |s: &str| -> String {
+        let total = s.chars().count();
+        if total <= overlap_chars {
+            s.to_string()
+        } else {
+            s.chars().skip(total - overlap_chars).collect()
+        }
+    };
+    for para in &paragraphs {
+        let mut rest = para.as_str();
+        loop {
+            let used = cur_len(&cur);
+            let sep = if cur.is_empty() { 0 } else { 1 };
+            let room = max_chars.saturating_sub(used + sep);
+            if cur_len(rest) <= room {
+                if !cur.is_empty() {
+                    cur.push('\n');
+                }
+                cur.push_str(rest);
+                rest = "";
+                break;
+            }
+            if room == 0 {
+                // Window already full (e.g. oversized tail carry-over): flush and restart.
+                segments.push(std::mem::take(&mut cur));
+                continue;
+            }
+            // Hard-cut `rest` at a char boundary and flush the window.
+            let cut = rest
+                .char_indices()
+                .nth(room)
+                .map(|(i, _)| i)
+                .unwrap_or(rest.len());
+            if !cur.is_empty() {
+                cur.push('\n');
+            }
+            cur.push_str(&rest[..cut]);
+            segments.push(std::mem::take(&mut cur));
+            cur = tail_of(segments.last().unwrap());
+            rest = &rest[cut..];
+        }
+    }
+    if !cur.trim().is_empty() {
+        segments.push(cur);
+    }
+    segments.retain(|s| !s.trim().is_empty());
+    segments
+}
+
+/// ~tokens estimate for CJK-friendly mixed text (4 chars per token).
+fn approx_tokens(s: &str) -> i32 {
+    (s.chars().count() as f64 / 4.0).ceil() as i32
+}
+
+async fn base_chunk_params(pool: &sqlx::PgPool, kb_id: Uuid) -> (usize, usize) {
+    let rule: Value = sqlx::query_scalar("SELECT process_rule FROM pans_knowledge_bases WHERE id = $1")
+        .bind(kb_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let max_tokens = rule
+        .pointer("/rules/segmentation/max_tokens")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(500)
+        .clamp(50, 8000);
+    let overlap = rule
+        .pointer("/rules/segmentation/chunk_overlap")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(50)
+        .max(0)
+        .min(max_tokens / 2);
+    // Token counts are CJK-ish approximations; convert to a character budget.
+    ((max_tokens as usize) * 2, (overlap as usize) * 2)
+}
+
+/// Insert one chunk as a segment (with embedding when available) and mirror it
+/// into pans_memories. Returns the segment id.
+async fn insert_segment(
+    pool: &sqlx::PgPool,
+    kb_id: Uuid,
+    document_id: Uuid,
+    position: i32,
+    content: &str,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    let embedding = embed_text(content).await;
+    let model = std::env::var("EMBEDDING_MODEL").unwrap_or_default();
+    match &embedding {
+        Some(vec) => {
+            let vec_val = pgvector::Vector::from(vec.clone());
+            sqlx::query(
+                "INSERT INTO pans_knowledge_segments \
+                 (id, kb_id, document_id, position, content, word_count, tokens, enabled, status, embedding, embedding_model, embedding_dim) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,true,'completed',$8::vector,$9,$10)",
+            )
+            .bind(id)
+            .bind(kb_id)
+            .bind(document_id)
+            .bind(position)
+            .bind(content)
+            .bind(content.chars().count() as i32)
+            .bind(approx_tokens(content))
+            .bind(vec_val)
+            .bind(&model)
+            .bind(vec.len() as i32)
+            .execute(pool)
+            .await?;
+        }
+        None => {
+            sqlx::query(
+                "INSERT INTO pans_knowledge_segments \
+                 (id, kb_id, document_id, position, content, word_count, tokens, enabled, status) \
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,true,'completed')",
+            )
+            .bind(id)
+            .bind(kb_id)
+            .bind(document_id)
+            .bind(position)
+            .bind(content)
+            .bind(content.chars().count() as i32)
+            .bind(approx_tokens(content))
+            .execute(pool)
+            .await?;
+        }
+    }
+    let meta = json!({
+        "kb_id": kb_id.to_string(),
+        "document_id": document_id.to_string(),
+        "segment_id": id.to_string(),
+        "position": position,
+        "source": "knowledge-base",
+    });
+    sqlx::query(
+        "INSERT INTO pans_memories (id, content, memory_type, metadata, embedding, embedding_model, embedding_dim, embedding_profile_id) \
+         VALUES (gen_random_uuid(), $1, 'knowledge', $2, $3::vector, $4, $5, 'default')",
+    )
+    .bind(content)
+    .bind(&meta)
+    .bind(embedding.as_ref().map(|vec| pgvector::Vector::from(vec.clone())))
+    .bind(&model)
+    .bind(match &embedding {
+        Some(vec) => vec.len() as i32,
+        None => 0,
+    })
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// Remove mirrored knowledge memories for a deleted kb/document/segment.
+/// `field` is matched against a hardcoded whitelist so the SQL stays injection-free.
+async fn delete_knowledge_memories(pool: &sqlx::PgPool, field: &str, id: Uuid) -> Result<(), sqlx::Error> {
+    let col = match field {
+        "segment_id" => "metadata->>'segment_id'",
+        "document_id" => "metadata->>'document_id'",
+        "kb_id" => "metadata->>'kb_id'",
+        _ => return Ok(()),
+    };
+    let sql = format!(
+        "DELETE FROM pans_memories WHERE memory_type = 'knowledge' AND {col} = $1::text"
+    );
+    sqlx::query(&sql).bind(id.to_string()).execute(pool).await?;
+    Ok(())
+}
+
+/// GET /pans/api/knowledge/bases — list knowledge bases with counts.
+pub async fn list_knowledge_bases(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t) - 'word_total'), '[]'::jsonb) FROM ( \
+         SELECT b.id, b.name, b.description, b.indexing_technique, b.embedding_model, \
+                b.embedding_model_provider, b.retrieval_model, b.process_rule, b.permission, \
+                b.created_at, b.updated_at, \
+                (SELECT count(*) FROM pans_knowledge_documents d WHERE d.kb_id = b.id)::int AS document_count, \
+                (SELECT count(*) FROM pans_knowledge_segments s WHERE s.kb_id = b.id)::int AS segment_count, \
+                (SELECT COALESCE(sum(length(d.content)), 0) FROM pans_knowledge_documents d WHERE d.kb_id = b.id)::int AS word_total \
+         FROM pans_knowledge_bases b ORDER BY b.created_at DESC) t",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let mut out: Vec<Value> = rows.as_array().cloned().unwrap_or_default();
+    for v in out.iter_mut() {
+        let word_total = v
+            .as_object_mut()
+            .and_then(|m| m.remove("word_total"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0);
+        if let Some(m) = v.as_object_mut() {
+            m.insert("word_count".into(), json!(word_total));
+        }
+    }
+    Ok(Json(Value::Array(out)))
+}
+
+/// POST /pans/api/knowledge/bases — create a knowledge base.
+pub async fn create_knowledge_base(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if name.is_empty() {
+        return Ok(client_error("name is required"));
+    }
+    let description = body
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    // Accept objects or JSON-string encodings; sqlx would store a serde String
+    // into jsonb as a quoted JSON string, breaking later pointer lookups.
+    let parse_model = |v: &Value| -> Value {
+        match v {
+            Value::Object(_) => v.clone(),
+            Value::String(s) => serde_json::from_str(s).unwrap_or(json!({})),
+            _ => json!({}),
+        }
+    };
+    let retrieval = body
+        .get("retrieval_model")
+        .map(parse_model)
+        .unwrap_or_else(|| serde_json::from_str(DEFAULT_RETRIEVAL_MODEL).unwrap_or(json!({})));
+    let process = body
+        .get("process_rule")
+        .map(parse_model)
+        .unwrap_or_else(|| serde_json::from_str(DEFAULT_PROCESS_RULE).unwrap_or(json!({})));
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO pans_knowledge_bases (name, description, retrieval_model, process_rule, embedding_model) \
+         VALUES ($1, $2, $3, $4, COALESCE(NULLIF(current_setting('EMBEDDING_MODEL', true), ''), '')) RETURNING id",
+    )
+    .bind(&name)
+    .bind(&description)
+    .bind(&retrieval)
+    .bind(&process)
+    .fetch_one(&state.pool)
+    .await?;
+    let base = fetch_knowledge_base(&state, id).await?;
+    Ok((StatusCode::CREATED, Json(base)).into_response())
+}
+
+async fn fetch_knowledge_base(state: &AppState, id: Uuid) -> ApiResult<Value> {
+    let row: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(b) FROM pans_knowledge_bases b WHERE b.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    row.ok_or_else(|| ApiError("knowledge base not found".into()))
+}
+
+/// PATCH /pans/api/knowledge/bases/{id} — update name/description/retrieval_model/process_rule.
+pub async fn patch_knowledge_base(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return Ok(client_error("invalid knowledge base id"));
+    };
+    let mut sets: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    let bind_name = body.get("name").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+    if let Some(name) = bind_name.as_deref() {
+        if name.is_empty() {
+            return Ok(client_error("name cannot be empty"));
+        }
+        idx += 1;
+        sets.push(format!("name = ${idx}"));
+    }
+    if body.get("description").is_some() {
+        idx += 1;
+        sets.push(format!("description = ${idx}"));
+    }
+    if body.get("retrieval_model").is_some() {
+        idx += 1;
+        sets.push(format!("retrieval_model = ${idx}"));
+    }
+    if body.get("process_rule").is_some() {
+        idx += 1;
+        sets.push(format!("process_rule = ${idx}"));
+    }
+    if sets.is_empty() {
+        return Ok(client_error("nothing to update"));
+    }
+    sets.push("updated_at = now()".to_string());
+    // The id is bound first, so it must be the LAST positional placeholder.
+    let sql = format!(
+        "UPDATE pans_knowledge_bases SET {} WHERE id = $1 RETURNING id",
+        sets.join(", ")
+    );
+    let parse_model = |v: &Value| -> Value {
+        match v {
+            Value::Object(_) => v.clone(),
+            Value::String(s) => serde_json::from_str(s).unwrap_or(json!({})),
+            _ => json!({}),
+        }
+    };
+    let mut q = sqlx::query_scalar::<_, Uuid>(&sql).bind(id);
+    if let Some(name) = bind_name.as_deref() {
+        q = q.bind(name);
+    }
+    if let Some(desc) = body.get("description").and_then(|v| v.as_str()) {
+        q = q.bind(desc);
+    }
+    if let Some(rm) = body.get("retrieval_model") {
+        let rm = parse_model(rm);
+        q = q.bind(rm);
+    }
+    if let Some(pr) = body.get("process_rule") {
+        let pr = parse_model(pr);
+        q = q.bind(pr);
+    }
+    let updated: Option<Uuid> = q.fetch_optional(&state.pool).await?;
+    if updated.is_none() {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "knowledge base not found"}))).into_response());
+    }
+    let base = fetch_knowledge_base(&state, id).await?;
+    Ok(Json(base).into_response())
+}
+
+/// DELETE /pans/api/knowledge/bases/{id} — remove base, documents, segments (FK cascade)
+/// and the mirrored knowledge memories.
+pub async fn delete_knowledge_base(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return Ok(client_error("invalid knowledge base id"));
+    };
+    let deleted: Option<Uuid> = sqlx::query_scalar(
+        "DELETE FROM pans_knowledge_bases WHERE id = $1 RETURNING id",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if deleted.is_none() {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "knowledge base not found"}))).into_response());
+    }
+    delete_knowledge_memories(&state.pool, "kb_id", id).await?;
+    Ok(Json(json!({"deleted": true, "id": id})).into_response())
+}
+
+/// GET /pans/api/knowledge/bases/{id}/documents — list documents of one base.
+pub async fn list_knowledge_documents(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let Ok(kb_id) = Uuid::parse_str(&id) else {
+        return Ok(Json(Value::Array(vec![])));
+    };
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+         SELECT d.id, d.kb_id, d.name, d.data_source_type, d.word_count, d.tokens, d.indexing_status, \
+                d.enabled, d.archived, d.error, d.doc_metadata, d.created_at, d.updated_at, \
+                (SELECT count(*) FROM pans_knowledge_segments s WHERE s.document_id = d.id)::int AS segment_count \
+         FROM pans_knowledge_documents d WHERE d.kb_id = $1 ORDER BY d.created_at DESC) t",
+    )
+    .bind(kb_id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+/// POST /pans/api/knowledge/bases/{id}/documents — add a document, split into
+/// segments, embed each and mirror into pans_memories.
+pub async fn create_knowledge_document(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let Ok(kb_id) = Uuid::parse_str(&id) else {
+        return Ok(client_error("invalid knowledge base id"));
+    };
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if name.is_empty() {
+        return Ok(client_error("name is required"));
+    }
+    let content = body
+        .get("content")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if content.is_empty() {
+        return Ok(client_error("content is required"));
+    }
+    let base_exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM pans_knowledge_bases WHERE id = $1")
+        .bind(kb_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    if base_exists.is_none() {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "knowledge base not found"}))).into_response());
+    }
+    let doc_metadata = body.get("doc_metadata").cloned().unwrap_or_else(|| json!({}));
+
+    let (mut max_chars, mut overlap) = base_chunk_params(&state.pool, kb_id).await;
+    if let Some(cs) = doc_metadata.get("chunk_size").and_then(|v| v.as_i64()) {
+        max_chars = (cs as usize).clamp(100, 8000);
+    }
+    if let Some(co) = doc_metadata.get("chunk_overlap").and_then(|v| v.as_i64()) {
+        overlap = (co as usize).clamp(0, max_chars / 2);
+    }
+
+    let doc_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO pans_knowledge_documents (kb_id, name, data_source_type, content, indexing_status, doc_metadata) \
+         VALUES ($1, $2, 'paste', $3, 'indexing', $4) RETURNING id",
+    )
+    .bind(kb_id)
+    .bind(&name)
+    .bind(&content)
+    .bind(&doc_metadata)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let chunks = split_segments(&content, max_chars, overlap);
+    let mut total = 0i32;
+    let mut err: Option<String> = None;
+    for (i, chunk) in chunks.iter().enumerate() {
+        match insert_segment(&state.pool, kb_id, doc_id, i as i32, chunk).await {
+            Ok(_) => total += 1,
+            Err(e) => {
+                err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let status = if err.is_some() { "error" } else { "completed" };
+    sqlx::query(
+        "UPDATE pans_knowledge_documents SET indexing_status = $2, error = $3, word_count = $4, tokens = $5, updated_at = now() WHERE id = $1",
+    )
+    .bind(doc_id)
+    .bind(status)
+    .bind(&err)
+    .bind(content.chars().count() as i32)
+    .bind(approx_tokens(&content))
+    .execute(&state.pool)
+    .await?;
+    let doc: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(d) - 'content' FROM pans_knowledge_documents d WHERE d.id = $1",
+    )
+    .bind(doc_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let mut doc = doc.unwrap_or_else(|| json!({"id": doc_id}));
+    if let Some(m) = doc.as_object_mut() {
+        m.insert("segment_count".into(), json!(total));
+    }
+    Ok((StatusCode::CREATED, Json(doc)).into_response())
+}
+
+/// DELETE /pans/api/knowledge/documents/{id} — remove document + segments and mirrored memories.
+pub async fn delete_knowledge_document(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return Ok(client_error("invalid document id"));
+    };
+    let deleted: Option<Uuid> = sqlx::query_scalar(
+        "DELETE FROM pans_knowledge_documents WHERE id = $1 RETURNING id",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if deleted.is_none() {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "document not found"}))).into_response());
+    }
+    delete_knowledge_memories(&state.pool, "document_id", id).await?;
+    Ok(Json(json!({"deleted": true, "id": id})).into_response())
+}
+
+/// GET /pans/api/knowledge/documents/{id}/segments — list one document's segments.
+pub async fn list_knowledge_segments(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let Ok(doc_id) = Uuid::parse_str(&id) else {
+        return Ok(Json(Value::Array(vec![])));
+    };
+    let rows: Value = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+         SELECT s.id, s.document_id, s.kb_id, s.position, s.content, s.word_count, s.tokens, \
+                s.keywords, s.enabled, s.status, s.hit_count, s.created_at \
+         FROM pans_knowledge_segments s WHERE s.document_id = $1 ORDER BY s.position) t",
+    )
+    .bind(doc_id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+/// DELETE /pans/api/knowledge/segments/{id} — remove one segment and its mirrored memory.
+pub async fn delete_knowledge_segment(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return Ok(client_error("invalid segment id"));
+    };
+    let deleted: Option<Uuid> = sqlx::query_scalar(
+        "DELETE FROM pans_knowledge_segments WHERE id = $1 RETURNING id",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if deleted.is_none() {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "segment not found"}))).into_response());
+    }
+    delete_knowledge_memories(&state.pool, "segment_id", id).await?;
+    Ok(Json(json!({"deleted": true, "id": id})).into_response())
+}
+
+/// POST /pans/api/knowledge/retrieval — hybrid retrieval over knowledge segments.
+/// Semantic leg (pgvector cosine) + keyword leg (ILIKE), fused with RRF like
+/// search_memories; degrades to keyword-only when embeddings are unavailable.
+pub async fn retrieve_knowledge(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let query = body
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if query.is_empty() {
+        return Ok(client_error("query is required"));
+    }
+    let kb_id = body.get("kb_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok());
+    let top_k = body.get("top_k").and_then(|v| v.as_i64()).unwrap_or(4).clamp(1, 20) as i64;
+    let like = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+    let candidate_limit = top_k * 2;
+
+    // Semantic leg.
+    let mut sem_rows: Vec<Value> = Vec::new();
+    if let Some(vec) = embed_text(&query).await {
+        let vec_val = pgvector::Vector::from(vec);
+        let mut sql = String::from(
+            "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+             SELECT s.id AS segment_id, s.kb_id, b.name AS kb_name, s.document_id, d.name AS document_name, \
+                    s.position, s.content, s.keywords, s.hit_count, \
+                    1 - (s.embedding <=> $1::vector) AS score \
+             FROM pans_knowledge_segments s \
+             JOIN pans_knowledge_documents d ON d.id = s.document_id \
+             JOIN pans_knowledge_bases b ON b.id = s.kb_id \
+             WHERE s.enabled AND d.enabled AND s.embedding IS NOT NULL",
+        );
+        if kb_id.is_some() {
+            sql.push_str(" AND s.kb_id = $2");
+        }
+        sql.push_str(&format!(
+            " ORDER BY s.embedding <=> $1::vector LIMIT {candidate_limit}) t"
+        ));
+        let mut q = sqlx::query_scalar::<_, Value>(&sql).bind(vec_val.clone());
+        if let Some(kb) = kb_id {
+            q = q.bind(kb);
+        }
+        if let Ok(rows) = q.fetch_one(&state.pool).await {
+            sem_rows = rows.as_array().cloned().unwrap_or_default();
+        }
+    }
+
+    // Keyword leg.
+    let mut kw_sql = String::from(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM ( \
+         SELECT s.id AS segment_id, s.kb_id, b.name AS kb_name, s.document_id, d.name AS document_name, \
+                s.position, s.content, s.keywords, s.hit_count, 0.5 AS score \
+         FROM pans_knowledge_segments s \
+         JOIN pans_knowledge_documents d ON d.id = s.document_id \
+         JOIN pans_knowledge_bases b ON b.id = s.kb_id \
+         WHERE s.enabled AND d.enabled \
+           AND (s.content ILIKE $1 ESCAPE '\\' OR d.name ILIKE $1 ESCAPE '\\')",
+    );
+    if kb_id.is_some() {
+        kw_sql.push_str(" AND s.kb_id = $2");
+    }
+    kw_sql.push_str(&format!(" ORDER BY s.position LIMIT {candidate_limit}) t"));
+    let mut kq = sqlx::query_scalar::<_, Value>(&kw_sql).bind(&like);
+    if let Some(kb) = kb_id {
+        kq = kq.bind(kb);
+    }
+    let kw_rows: Vec<Value> = match kq.fetch_one(&state.pool).await {
+        Ok(v) => v.as_array().cloned().unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+
+    // RRF fusion, keeping the best semantic score for display.
+    use std::collections::HashMap;
+    let mut fused: HashMap<Uuid, (Value, f64)> = HashMap::new();
+    for (i, v) in sem_rows.iter().enumerate() {
+        if let Some(id) = v.get("segment_id").and_then(|x| x.as_str()).and_then(|s| Uuid::parse_str(s).ok()) {
+            fused.insert(id, (v.clone(), 1.0 / (60.0 + i as f64 + 1.0)));
+        }
+    }
+    for (i, k) in kw_rows.iter().enumerate() {
+        let Some(id) = k.get("segment_id").and_then(|x| x.as_str()).and_then(|s| Uuid::parse_str(s).ok()) else { continue };
+        let rank_score = 1.0 / (60.0 + i as f64 + 1.0);
+        match fused.get_mut(&id) {
+            Some((_, score)) => *score += rank_score,
+            None => {
+                fused.insert(id, (k.clone(), rank_score));
+            }
+        }
+    }
+    let mut merged: Vec<(f64, Value)> = fused
+        .into_values()
+        .map(|(v, score)| (score, v))
+        .collect();
+    merged.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    merged.truncate(top_k as usize);
+
+    let ids: Vec<Uuid> = merged.iter().filter_map(|(_, v)| v.get("segment_id").and_then(|x| x.as_str()).and_then(|s| Uuid::parse_str(s).ok())).collect();
+    if !ids.is_empty() {
+        // Best-effort hit counting for returned segments.
+        let _ = sqlx::query(
+            "UPDATE pans_knowledge_segments SET hit_count = hit_count + 1 \
+             WHERE id = ANY($1::uuid[])",
+        )
+        .bind(&ids)
+        .execute(&state.pool)
+        .await;
+    }
+    Ok(Json(Value::Array(merged.into_iter().map(|(_, v)| v).collect())).into_response())
+}
+
 /// GET /pans/api/evolution/report?format=markdown — daily evolution report (JSON default).
 pub async fn evolution_report(
     State(state): State<AppState>,
@@ -2091,5 +2770,61 @@ mod tests {
         assert!(normalize_tags(None).is_empty());
         assert!(normalize_tags(Some(&json!(42))).is_empty());
         assert!(normalize_tags(Some(&json!(["", "  "]))).is_empty());
+    }
+
+    #[test]
+    fn split_short_content_single_segment() {
+        let segs = split_segments("你好，世界", 800, 120);
+        assert_eq!(segs, vec!["你好，世界".to_string()]);
+    }
+
+    #[test]
+    fn split_empty_content_no_segments() {
+        assert!(split_segments("", 800, 120).is_empty());
+        assert!(split_segments("   \n\n  ", 800, 120).is_empty());
+    }
+
+    #[test]
+    fn split_paragraphs_merge_into_windows() {
+        let paras: Vec<String> = (0..5).map(|i| format!("段落{i}内容。")).collect();
+        let content = paras.join("\n\n");
+        let segs = split_segments(&content, 40, 5);
+        assert!(!segs.is_empty());
+        for s in &segs {
+            assert!(!s.trim().is_empty());
+            assert!(s.chars().count() <= 45, "segment too long: {}", s.chars().count());
+        }
+        // All original paragraphs are covered across segments.
+        let joined = segs.join("");
+        for p in &paras {
+            assert!(joined.contains(p), "missing paragraph");
+        }
+    }
+
+    #[test]
+    fn split_long_paragraph_hard_cut_with_overlap() {
+        let content = "啊".repeat(1000);
+        let segs = split_segments(&content, 400, 100);
+        assert!(segs.len() >= 2);
+        for s in &segs {
+            assert!(s.chars().count() <= 401);
+        }
+        // Overlap: the tail of one segment appears at the head of the next.
+        let tail: String = segs[0].chars().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
+        assert!(segs[1].contains(&tail), "expected overlap carry-over");
+    }
+
+    #[test]
+    fn split_never_produces_empty_segments() {
+        let content = "开头\n\n\n\n结尾";
+        let segs = split_segments(content, 800, 120);
+        assert_eq!(segs, vec!["开头\n结尾".to_string()]);
+    }
+
+    #[test]
+    fn approx_tokens_rounds_up() {
+        assert_eq!(approx_tokens(""), 0);
+        assert_eq!(approx_tokens("abcd"), 1);
+        assert_eq!(approx_tokens("abcde"), 2);
     }
 }

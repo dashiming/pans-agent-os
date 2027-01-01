@@ -123,14 +123,21 @@
   let memResults = $state([]);
   let minedInsights = $state([]);
   let mineBusy = $state(false);
-  let knowledgeQuery = $state('');
-  let knowledgeItems = $state([]);
-  let knowledgeTitle = $state('');
-  let knowledgeContent = $state('');
-  let knowledgeTags = $state('');
-  let knowledgeBusy = $state(false);
-  let knowledgeLoading = $state(false);
-  let knowledgeMsg = $state('');
+  // structured knowledge base (kb -> documents -> segments)
+  let knowledgeBases = $state([]);
+  let selectedKbId = $state(null);
+  let kbDocs = $state([]);
+  let kbSegmentsByDoc = $state({});
+  let kbOpenDoc = $state(null);
+  let kbQuery = $state('');
+  let kbResults = $state([]);
+  let kbBusy = $state(false);
+  let kbMsg = $state('');
+  let newKbName = $state('');
+  let newKbDesc = $state('');
+  let docName = $state('');
+  let docContent = $state('');
+  let selectedKb = $derived(knowledgeBases.find((b) => b.id === selectedKbId) || null);
   let agentContext = $state(null);
   let activeUserMsg = $state(0);
   let railVisible = $state(false);
@@ -1545,43 +1552,127 @@
     try { minedInsights = await api('/memories/mined'); } catch { minedInsights = []; }
   }
 
-  async function loadKnowledge() {
-    knowledgeLoading = true;
-    try {
-      const q = knowledgeQuery.trim();
-      knowledgeItems = await api('/knowledge' + (q ? '?q=' + encodeURIComponent(q) : ''));
-    } catch { knowledgeItems = []; }
-    finally { knowledgeLoading = false; }
+  async function loadKnowledgeBases() {
+    try { knowledgeBases = await api('/knowledge/bases'); } catch { knowledgeBases = []; }
+    if (selectedKbId && !knowledgeBases.some((b) => b.id === selectedKbId)) {
+      selectedKbId = null;
+      kbDocs = [];
+      kbSegmentsByDoc = {};
+      kbOpenDoc = null;
+    }
   }
 
-  async function extractKnowledge() {
-    await loadKnowledge();
-  }
-
-  async function addKnowledge() {
-    if (knowledgeBusy) return;
-    const content = knowledgeContent.trim();
-    if (!content) { knowledgeMsg = '内容不能为空'; return; }
-    knowledgeBusy = true;
-    knowledgeMsg = '';
+  async function createKnowledgeBase() {
+    if (kbBusy) return;
+    const name = newKbName.trim();
+    if (!name) { kbMsg = '知识库名称不能为空'; return; }
+    kbBusy = true;
+    kbMsg = '';
     try {
-      await api('/knowledge', { method: 'POST', body: JSON.stringify({ title: knowledgeTitle.trim(), content, tags: knowledgeTags.trim() }) });
-      knowledgeTitle = '';
-      knowledgeContent = '';
-      knowledgeTags = '';
-      knowledgeMsg = '已添加到知识库';
-      await Promise.all([loadKnowledge(), loadStats()]);
+      const base = await api('/knowledge/bases', { method: 'POST', body: JSON.stringify({ name, description: newKbDesc.trim() }) });
+      newKbName = '';
+      newKbDesc = '';
+      kbMsg = '知识库已创建';
+      await loadKnowledgeBases();
+      selectedKbId = base.id;
+      await loadKbDocuments();
+      await loadStats();
     } catch (e) {
-      knowledgeMsg = e.message;
-    } finally { knowledgeBusy = false; }
+      kbMsg = e.message;
+    } finally { kbBusy = false; }
   }
 
-  async function deleteKnowledge(id) {
-    if (!confirm('删除这条知识库内容？')) return;
+  async function selectKnowledgeBase(id) {
+    if (selectedKbId === id) return;
+    selectedKbId = id;
+    kbDocs = [];
+    kbSegmentsByDoc = {};
+    kbOpenDoc = null;
+    kbResults = [];
+    if (id) await loadKbDocuments();
+  }
+
+  async function deleteKnowledgeBase(id) {
+    if (!confirm('删除这个知识库？其下所有文档与分段都会一并删除。')) return;
     try {
-      await api('/knowledge/' + id, { method: 'DELETE' });
-      await Promise.all([loadKnowledge(), loadStats()]);
-    } catch (e) { knowledgeMsg = e.message; }
+      await api('/knowledge/bases/' + id, { method: 'DELETE' });
+      if (selectedKbId === id) { selectedKbId = null; kbDocs = []; kbSegmentsByDoc = {}; kbOpenDoc = null; }
+      await Promise.all([loadKnowledgeBases(), loadStats()]);
+    } catch (e) { kbMsg = e.message; }
+  }
+
+  async function loadKbDocuments() {
+    if (!selectedKbId) return;
+    try { kbDocs = await api('/knowledge/bases/' + selectedKbId + '/documents'); } catch { kbDocs = []; }
+  }
+
+  async function addKnowledgeDocument() {
+    if (kbBusy || !selectedKbId) return;
+    const name = docName.trim();
+    const content = docContent.trim();
+    if (!name) { kbMsg = '文档名不能为空'; return; }
+    if (!content) { kbMsg = '文档内容不能为空'; return; }
+    kbBusy = true;
+    kbMsg = '';
+    try {
+      const doc = await api('/knowledge/bases/' + selectedKbId + '/documents', { method: 'POST', body: JSON.stringify({ name, content }) });
+      docName = '';
+      docContent = '';
+      kbMsg = doc.indexing_status === 'error'
+        ? ('文档已保存，但索引失败：' + (doc.error || '未知错误'))
+        : ('已添加文档并切分为 ' + (doc.segment_count ?? 0) + ' 个分段');
+      await Promise.all([loadKbDocuments(), loadKnowledgeBases(), loadStats()]);
+    } catch (e) {
+      kbMsg = e.message;
+    } finally { kbBusy = false; }
+  }
+
+  async function deleteKnowledgeDocument(id) {
+    if (!confirm('删除这个文档？其所有分段会一并删除。')) return;
+    try {
+      await api('/knowledge/documents/' + id, { method: 'DELETE' });
+      await Promise.all([loadKbDocuments(), loadKnowledgeBases(), loadStats()]);
+    } catch (e) { kbMsg = e.message; }
+  }
+
+  async function toggleSegments(docId) {
+    if (kbOpenDoc === docId) { kbOpenDoc = null; return; }
+    kbOpenDoc = docId;
+    if (!kbSegmentsByDoc[docId]) {
+      try {
+        const segs = await api('/knowledge/documents/' + docId + '/segments');
+        kbSegmentsByDoc = { ...kbSegmentsByDoc, [docId]: segs };
+      } catch {
+        kbSegmentsByDoc = { ...kbSegmentsByDoc, [docId]: [] };
+      }
+    }
+  }
+
+  async function deleteSegment(segId) {
+    if (!confirm('删除这个分段？')) return;
+    try {
+      await api('/knowledge/segments/' + segId, { method: 'DELETE' });
+      const next = { ...kbSegmentsByDoc };
+      for (const docId of Object.keys(next)) {
+        if (Array.isArray(next[docId]) && next[docId].some((s) => s.id === segId)) {
+          next[docId] = next[docId].filter((s) => s.id !== segId);
+        }
+      }
+      kbSegmentsByDoc = next;
+      await Promise.all([loadKbDocuments(), loadKnowledgeBases(), loadStats()]);
+    } catch (e) { kbMsg = e.message; }
+  }
+
+  async function retrieveKnowledge() {
+    const q = kbQuery.trim();
+    if (!q || kbBusy) return;
+    kbBusy = true;
+    try {
+      const body = { query: q, top_k: selectedKb ? (Number(selectedKb.retrieval_model?.top_k) || 4) : undefined };
+      if (selectedKbId) body.kb_id = selectedKbId;
+      kbResults = await api('/knowledge/retrieval', { method: 'POST', body: JSON.stringify(body) });
+    } catch (e) { kbResults = []; kbMsg = e.message; }
+    finally { kbBusy = false; }
   }
 
   async function refreshAll() {
@@ -1603,7 +1694,7 @@
     }
     if (next === 'console' || next === 'dashboard') loadLinks();
     if (next === 'models') { loadModels(); loadAgents(); }
-    if (next === 'memory') { loadMined(); loadKnowledge(); }
+    if (next === 'memory') { loadMined(); loadKnowledgeBases(); }
     if (next === 'dashboard') loadAgentContext();
     if (next === 'plugins') loadPlugins();
     if (next === 'chat') {
@@ -1635,7 +1726,7 @@
     const savedTab = localStorage.getItem(TAB_KEY);
     if (['chat', 'dashboard', 'models', 'plugins', 'memory', 'console'].includes(savedTab)) tab = savedTab;
     chatMounted = tab === 'chat';
-    if (tab === 'memory') { loadMined(); loadKnowledge(); }
+    if (tab === 'memory') { loadMined(); loadKnowledgeBases(); }
     // 用户滚轮/触摸接管时立刻停止圆点跳转动画并解除圆点锁定
     window.addEventListener('wheel', () => { cancelScrollAnim(); releasePin(); }, { capture: true, passive: true });
     window.addEventListener('touchstart', () => { cancelScrollAnim(); releasePin(); }, { capture: true, passive: true });
@@ -2573,60 +2664,122 @@
           </div>
         </div>
         <div class="chart-grid" style="margin-top:10px">
-          <section class="chart-card mem-knowledge-card" style="grid-column: 1 / -1">
+          <section class="chart-card kb-card" style="grid-column: 1 / -1">
             <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-              <h2 style="margin:0">知识库 <span class="muted map-sub">· 自定义长期记忆：保存后所有 Agent 可通过 memory_search 检索</span></h2>
-              <span class="pill status-idle">共 {knowledgeItems.length} 条</span>
+              <h2 style="margin:0">知识库 <span class="muted map-sub">· 知识库 → 文档 → 分段：自动切分并向量化，Agent 可通过 memory_search 检索</span></h2>
+              <span class="pill status-idle">{knowledgeBases.length} 个知识库</span>
             </div>
-            <div class="mem-knowledge-form">
-              <div class="mem-knowledge-form-row">
-                <Input bind:value={knowledgeTitle} placeholder="标题（可选）" />
-                <Input bind:value={knowledgeTags} placeholder="标签（逗号分隔，可选）" />
-              </div>
-              <textarea
-                class="mem-knowledge-textarea"
-                bind:value={knowledgeContent}
-                placeholder="内容（支持 Markdown）…"
-              ></textarea>
-              <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
-                <Button type="button" onclick={addKnowledge} disabled={knowledgeBusy || !knowledgeContent.trim()}>{knowledgeBusy ? '添加中…' : '添加到知识库'}</Button>
-                {#if knowledgeMsg}<span class="muted" style="font-size:12px">{knowledgeMsg}</span>{/if}
-              </div>
+            <div class="kb-create-row">
+              <Input bind:value={newKbName} placeholder="知识库名称（必填）" onkeydown={(e) => e.key === 'Enter' && createKnowledgeBase()} />
+              <Input bind:value={newKbDesc} placeholder="描述（可选）" onkeydown={(e) => e.key === 'Enter' && createKnowledgeBase()} />
+              <Button type="button" onclick={createKnowledgeBase} disabled={kbBusy || !newKbName.trim()}>{kbBusy ? '处理中…' : '新建知识库'}</Button>
             </div>
-            <div class="mem-search-row" style="margin-top:10px">
-              <div class="mem-search-field">
-                <span class="mem-search-icon"><IconSearch class="size-4" /></span>
-                <Input class="mem-search-input" bind:value={knowledgeQuery} placeholder="输入关键词提取知识…" onkeydown={(e) => e.key === 'Enter' && extractKnowledge()} />
-              </div>
-              <Button type="button" size="lg" class="mem-search-btn" onclick={extractKnowledge}>提取</Button>
-              {#if knowledgeQuery}
-                <button type="button" class="ghost mini" onclick={() => { knowledgeQuery = ''; loadKnowledge(); }}>清空</button>
-              {/if}
-            </div>
-            <div class="mem-results">
-              {#if knowledgeLoading}
-                <div class="mem-empty">加载中…</div>
-              {:else if knowledgeItems.length === 0}
-                <div class="mem-empty">{knowledgeQuery.trim() ? '没有匹配的知识。' : '还没有知识。添加第一条自定义长期记忆吧。'}</div>
-              {:else}
-                {#each knowledgeItems as k (k.id)}
-                  <div class="mem-item">
-                    <div class="mem-item-head">
-                      <b style="font-size:var(--type-ui)">{k.title || '未命名'}</b>
-                      {#each k.tags || [] as t}
-                        <span class="pill mini-pill">{t}</span>
-                      {/each}
-                      <span class="pill mem-type-knowledge">knowledge</span>
-                      {#if k.created_at}<span class="muted mem-time">{fmtTime(k.created_at)}</span>{/if}
-                    </div>
-                    <div class="mem-content"><SvelteMarkdown source={k.content} /></div>
-                    <div class="row" style="justify-content:flex-end;margin-top:6px">
-                      <button type="button" class="ghost mini" onclick={() => deleteKnowledge(k.id)}>删除</button>
-                    </div>
+            {#if knowledgeBases.length === 0}
+              <div class="mem-empty" style="margin-top:10px">先新建一个知识库，再添加文档；添加时会自动切分成段并写入向量库，Agent 也可通过 memory_search 检索。</div>
+            {:else}
+              <div class="kb-base-list">
+                {#each knowledgeBases as b (b.id)}
+                  <div class="kb-base-pill" class:active={b.id === selectedKbId} role="button" tabindex="0"
+                       onclick={() => selectKnowledgeBase(b.id)}
+                       onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && selectKnowledgeBase(b.id)}>
+                    <b>{b.name}</b>
+                    <span class="muted" style="font-size:12px">文档 {b.document_count || 0} · 分段 {b.segment_count || 0}</span>
+                    <button type="button" class="ghost mini" onclick={(e) => { e.stopPropagation(); deleteKnowledgeBase(b.id); }}>删除</button>
                   </div>
                 {/each}
-              {/if}
-            </div>
+              </div>
+            {/if}
+            {#if selectedKb}
+              <div class="kb-selected">
+                <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                  <b style="font-size:var(--type-ui)">{selectedKb.name}</b>
+                  <span class="muted" style="font-size:12px">
+                    文档 {selectedKb.document_count || 0} · 分段 {selectedKb.segment_count || 0} · 检索 top_k {Number(selectedKb.retrieval_model?.top_k) || 4}
+                  </span>
+                </div>
+                {#if selectedKb.description}
+                  <div class="muted" style="font-size:12px;margin-top:2px">{selectedKb.description}</div>
+                {/if}
+                <div class="kb-doc-form">
+                  <Input bind:value={docName} placeholder="文档名（必填）" />
+                  <textarea
+                    class="mem-knowledge-textarea"
+                    bind:value={docContent}
+                    placeholder="内容（Markdown / 纯文本，自动切分为分段并向量化）…"
+                  ></textarea>
+                  <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
+                    <Button type="button" onclick={addKnowledgeDocument} disabled={kbBusy || !docName.trim() || !docContent.trim()}>{kbBusy ? '索引中…' : '添加文档'}</Button>
+                    {#if kbMsg}<span class="muted" style="font-size:12px">{kbMsg}</span>{/if}
+                  </div>
+                </div>
+                <div class="kb-doc-list">
+                  {#each kbDocs as d (d.id)}
+                    <div class="kb-doc-item">
+                      <div class="mem-item-head">
+                        <b style="font-size:var(--type-ui)">{d.name}</b>
+                        <span class="pill" class:status-error={d.indexing_status === 'error'} class:status-idle={d.indexing_status === 'completed'} class:status-working={d.indexing_status === 'indexing'}>{d.indexing_status}</span>
+                        <span class="muted" style="font-size:12px">分段 {d.segment_count || 0} · 字数 {d.word_count || 0}</span>
+                        <span class="muted mem-time">{fmtTime(d.created_at)}</span>
+                      </div>
+                      {#if d.error}<div class="muted" style="font-size:12px;color:#f45a52">{d.error}</div>{/if}
+                      <div class="row" style="justify-content:flex-end;gap:6px;margin-top:6px">
+                        <button type="button" class="ghost mini" onclick={() => toggleSegments(d.id)}>{kbOpenDoc === d.id ? '收起' : '分段'}</button>
+                        <button type="button" class="ghost mini" onclick={() => deleteKnowledgeDocument(d.id)}>删除</button>
+                      </div>
+                      {#if kbOpenDoc === d.id}
+                        <div class="kb-seg-list">
+                          {#if !kbSegmentsByDoc[d.id]}
+                            <div class="mem-empty">加载中…</div>
+                          {:else if kbSegmentsByDoc[d.id].length === 0}
+                            <div class="mem-empty">没有分段。</div>
+                          {:else}
+                            {#each kbSegmentsByDoc[d.id] as s (s.id)}
+                              <div class="kb-seg-item">
+                                <div class="mem-item-head">
+                                  <span class="pill mini-pill">#{s.position + 1}</span>
+                                  <span class="muted" style="font-size:12px">{s.word_count} 字{#if s.hit_count} · 命中 {s.hit_count}{/if}</span>
+                                  <span class="muted mem-time">{fmtTime(s.created_at)}</span>
+                                </div>
+                                <div class="mem-content kb-seg-content">{s.content.length > 200 ? s.content.slice(0, 200) + '…' : s.content}</div>
+                                <div class="row" style="justify-content:flex-end;margin-top:4px">
+                                  <button type="button" class="ghost mini" onclick={() => deleteSegment(s.id)}>删除</button>
+                                </div>
+                              </div>
+                            {/each}
+                          {/if}
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+                <div class="mem-search-row" style="margin-top:10px">
+                  <div class="mem-search-field">
+                    <span class="mem-search-icon"><IconSearch class="size-4" /></span>
+                    <Input class="mem-search-input" bind:value={kbQuery} placeholder={selectedKbId ? '在当前知识库中检索…' : '检索全部分段…'} onkeydown={(e) => e.key === 'Enter' && retrieveKnowledge()} />
+                  </div>
+                  <Button type="button" size="lg" class="mem-search-btn" onclick={retrieveKnowledge} disabled={kbBusy}>{kbBusy ? '检索中…' : '检索'}</Button>
+                </div>
+                <div class="mem-results">
+                  {#if kbResults.length === 0}
+                    <div class="mem-empty">{kbQuery.trim() ? '没有匹配的检索结果。' : '输入查询后检索：pgvector 语义 + 关键词混合（RRF 融合）。'}</div>
+                  {:else}
+                    {#each kbResults as r (r.segment_id)}
+                      <div class="mem-item">
+                        <div class="mem-item-head">
+                          <span class="pill mem-type-knowledge">{r.kb_name}</span>
+                          <span class="muted" style="font-size:12px">{r.document_name} · 分段 #{r.position + 1}</span>
+                          {#if r.score}
+                            <div class="mem-sim"><div class="mem-sim-fill" style="width:{Math.min(100, Number(r.score) * 100)}%"></div></div>
+                            <span class="muted" style="font-size:12px">{(Number(r.score) * 100).toFixed(1)}%</span>
+                          {/if}
+                        </div>
+                        <div class="mem-content"><SvelteMarkdown source={r.content} /></div>
+                      </div>
+                    {/each}
+                  {/if}
+                </div>
+              </div>
+            {/if}
           </section>
           <section class="chart-card mem-types-card">
             <h2>记忆类型分布</h2>
