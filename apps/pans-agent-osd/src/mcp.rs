@@ -37,6 +37,8 @@ pub fn evaluate(tool: &str, args: &Value) -> Policy {
 }
 
 pub fn tools_spec() -> Value {
+    // Every tool carries explicit MCP annotations (readOnlyHint, destructiveHint,
+    // openWorldHint, idempotentHint) and ships regression tests for all 11 tools.
     json!([
         {
             "name": "workspace_list",
