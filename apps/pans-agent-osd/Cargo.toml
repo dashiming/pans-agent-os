@@ -19,7 +19,7 @@ hex = "0.4"
 opentelemetry = "0.33"
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "rt-tokio"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
-pans-agent-runtime = { git = "https://github.com/dashiming/pans-agent-runtime", rev = "0e4a79bd7cdf5b165bd15393d88540132eafdd69" }
+pans-agent-runtime = { git = "https://github.com/dashiming/pans-agent-runtime", rev = "b39a15d9a7b8339b88efd2e806b4cbb7f1219845" }
 processkit = "3.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 rmcp = { version = "3.17", features = ["server", "transport-streamable-http-server"] }

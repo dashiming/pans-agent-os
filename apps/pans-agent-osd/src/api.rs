@@ -1690,10 +1690,20 @@ pub async fn delete_memory(
     }
 }
 
+/// Predicate excluding memories superseded via metadata.valid_until (an ISO
+/// timestamp written by the runtime). The regex guard makes the timestamptz
+/// cast safe: malformed/empty values are treated as non-expired, never an
+/// error. Bind-parameter-free so it can be spliced into any query.
+const NOT_EXPIRED_SQL: &str = "(metadata->>'valid_until' IS NULL OR metadata->>'valid_until' = '' \
+     OR NOT ((metadata->>'valid_until') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' \
+     AND (metadata->>'valid_until')::timestamptz <= now()))";
+
 /// GET /pans/api/memories — list memories with optional filters for the
 /// shared runtime memory client (preferences, global knowledge browsing).
 /// Optional query params: memory_type, scope (metadata->>'scope'),
-/// user_id (metadata->>'user_id'), pinned, limit (default 100, 1..200).
+/// user_id (metadata->>'user_id'), tier (metadata->>'tier'), pinned,
+/// include_expired=true|1 (expired memories are hidden by default),
+/// limit (default 100, 1..200).
 pub async fn list_memories(
     State(state): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
@@ -1706,6 +1716,10 @@ pub async fn list_memories(
     let memory_type = param("memory_type");
     let scope = param("scope");
     let user_id = param("user_id");
+    let tier = param("tier");
+    let include_expired = param("include_expired")
+        .map(|v| matches!(v.as_str(), "true" | "1"))
+        .unwrap_or(false);
     let pinned = param("pinned")
         .map(|v| matches!(v.as_str(), "true" | "1"))
         .unwrap_or(false);
@@ -1732,8 +1746,16 @@ pub async fn list_memories(
     if let Some(v) = &user_id {
         bind("metadata->>'user_id' = ", v.clone(), &mut conds, &mut binds, &mut next);
     }
+    // Only the documented profile-layer values; an unrecognized tier would
+    // otherwise surface as an operator regex error from Postgres.
+    if let Some(v) = tier.filter(|v| matches!(v.as_str(), "core" | "stable" | "context" | "episodic" | "global")) {
+        bind("metadata->>'tier' = ", v, &mut conds, &mut binds, &mut next);
+    }
     if pinned {
         conds.push("metadata->>'pinned' IN ('true','1')".to_string());
+    }
+    if !include_expired {
+        conds.push(NOT_EXPIRED_SQL.to_string());
     }
 
     let mut sql = "SELECT COALESCE(jsonb_agg(to_jsonb(t) - 'pinned'::text), '[]'::jsonb) FROM ( \
@@ -1755,8 +1777,10 @@ pub async fn list_memories(
 }
 
 /// Parse the body of POST /pans/api/memories/query: trimmed non-empty
-/// `query`, optional memory_type / scope / user_id filters (empty or absent
-/// means no filter), and `limit` defaulting to 5, clamped to 1..20.
+/// `query`, optional memory_type / scope / user_id / tier filters (empty or
+/// absent means no filter), optional `include_expired` bool (default false:
+/// expired memories are hidden), and `limit` defaulting to 5, clamped to
+/// 1..20.
 fn parse_memories_query(body: &Value) -> Result<MemoriesQuery, String> {
     let query = body
         .get("query")
@@ -1776,6 +1800,11 @@ fn parse_memories_query(body: &Value) -> Result<MemoriesQuery, String> {
         memory_type: filter("memory_type"),
         scope: filter("scope"),
         user_id: filter("user_id"),
+        tier: filter("tier"),
+        include_expired: body
+            .get("include_expired")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         limit: body
             .get("limit")
             .and_then(|v| v.as_u64())
@@ -1789,6 +1818,8 @@ pub(crate) struct MemoriesQuery {
     pub memory_type: Option<String>,
     pub scope: Option<String>,
     pub user_id: Option<String>,
+    pub tier: Option<String>,
+    pub include_expired: bool,
     pub limit: i64,
 }
 
@@ -1812,7 +1843,8 @@ pub async fn memories_query(
 /// (pgvector cosine, honoring the quantized halfvec candidate scan) +
 /// keyword (FTS / pg_trgm / ILIKE) legs and RRF fusion as
 /// `search_memories_value`, but both legs additionally respect
-/// memory_type / metadata scope / user_id filters.
+/// memory_type / metadata scope / user_id / tier filters and hides
+/// superseded (valid_until-expired) memories unless include_expired.
 pub(crate) async fn query_memories_value(
     state: &AppState,
     p: &MemoriesQuery,
@@ -1839,6 +1871,16 @@ pub(crate) async fn query_memories_value(
         if let Some(v) = &p.user_id {
             sql.push_str(&format!(" AND metadata->>'user_id' = ${n}"));
             binds.push(v.clone());
+            n += 1;
+        }
+        if let Some(v) = p.tier.as_deref().filter(|v| {
+            matches!(*v, "core" | "stable" | "context" | "episodic" | "global")
+        }) {
+            sql.push_str(&format!(" AND metadata->>'tier' = ${n}"));
+            binds.push(v.to_string());
+        }
+        if !p.include_expired {
+            sql.push_str(&format!(" AND {NOT_EXPIRED_SQL}"));
         }
         (sql, binds)
     };
@@ -3788,6 +3830,8 @@ mod tests {
         assert_eq!(p.query, "hello");
         assert_eq!(p.limit, 5);
         assert!(p.memory_type.is_none() && p.scope.is_none() && p.user_id.is_none());
+        assert!(p.tier.is_none());
+        assert!(!p.include_expired);
 
         let p = parse_memories_query(&json!({"query": "q", "limit": 0})).unwrap();
         assert_eq!(p.limit, 1);
@@ -3808,6 +3852,22 @@ mod tests {
         .unwrap();
         assert_eq!(p.memory_type.as_deref(), Some("knowledge"));
         assert!(p.scope.is_none() && p.user_id.is_none());
+        assert!(p.tier.is_none());
+    }
+
+    #[test]
+    fn parse_memories_query_accepts_tier_and_include_expired() {
+        let p = parse_memories_query(&json!({"query": "q", "tier": "  core ", "include_expired": true})).unwrap();
+        assert_eq!(p.tier.as_deref(), Some("core"));
+        assert!(p.include_expired);
+
+        // blank tier is treated as absent; include_expired only via bool
+        let p = parse_memories_query(&json!({"query": "q", "tier": "  ", "include_expired": false})).unwrap();
+        assert!(p.tier.is_none());
+        assert!(!p.include_expired);
+        let p = parse_memories_query(&json!({"query": "q", "tier": "global", "include_expired": "true"})).unwrap();
+        assert_eq!(p.tier.as_deref(), Some("global"));
+        assert!(!p.include_expired);
     }
 
     #[test]
