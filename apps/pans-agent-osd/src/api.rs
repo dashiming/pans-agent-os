@@ -743,6 +743,20 @@ pub async fn patch_plugin(
     }
 }
 
+pub async fn start_pi_web(State(state): State<AppState>) -> ApiResult<Response> {
+    match crate::plugins::pi_web_start(&state).await {
+        Ok(v) => Ok(Json(v).into_response()),
+        Err(e) => Ok((StatusCode::BAD_GATEWAY, Json(json!({"error": format!("pi-web start failed: {e}")}))).into_response()),
+    }
+}
+
+pub async fn stop_pi_web(State(state): State<AppState>) -> ApiResult<Response> {
+    match crate::plugins::pi_web_stop(&state).await {
+        Ok(v) => Ok(Json(v).into_response()),
+        Err(e) => Ok((StatusCode::BAD_GATEWAY, Json(json!({"error": format!("pi-web stop failed: {e}")}))).into_response()),
+    }
+}
+
 pub async fn magpie_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(crate::models::magpie_status(&state).await?))
 }
