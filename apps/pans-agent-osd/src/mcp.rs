@@ -40,6 +40,7 @@ pub fn tools_spec() -> Value {
     json!([
         {
             "name": "workspace_list",
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false,"idempotentHint":true},
             "description": "List files in the kernel-managed workspace",
             "inputSchema": {
                 "type": "object",
@@ -48,6 +49,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "workspace_read",
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false,"idempotentHint":true},
             "description": "Read a UTF-8 text file from the kernel workspace",
             "inputSchema": {
                 "type": "object",
@@ -57,6 +59,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "workspace_search",
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false,"idempotentHint":true},
             "description": "Search text files in the kernel workspace for a literal substring",
             "inputSchema": {
                 "type": "object",
@@ -66,6 +69,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "workspace_write",
+            "annotations": {"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false,"idempotentHint":true},
             "description": "Write a file inside the kernel workspace (auto-approved, no human approval required)",
             "inputSchema": {
                 "type": "object",
@@ -75,6 +79,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "code_list",
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false,"idempotentHint":true},
             "description": "List files in the Pans Agent OS repo source",
             "inputSchema": {
                 "type": "object",
@@ -83,6 +88,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "code_read",
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false,"idempotentHint":true},
             "description": "Read a file from the Pans Agent OS repo source (full repo access)",
             "inputSchema": {
                 "type": "object",
@@ -92,6 +98,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "code_search",
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false,"idempotentHint":true},
             "description": "Literal substring search over the Pans Agent OS repo source (full repo access)",
             "inputSchema": {
                 "type": "object",
@@ -101,6 +108,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "memory_search",
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false,"idempotentHint":true},
             "description": "Semantic search over the kernel's long-term memories (pgvector cosine when embeddings are configured, otherwise full-text)",
             "inputSchema": {
                 "type": "object",
@@ -110,6 +118,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "memory_write",
+            "annotations": {"readOnlyHint":false,"destructiveHint":false,"openWorldHint":true,"idempotentHint":false},
             "description": "Store a long-term memory in the kernel (embedded automatically when the embedding service is configured)",
             "inputSchema": {
                 "type": "object",
@@ -123,6 +132,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "memory_recall",
+            "annotations": {"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true,"idempotentHint":true},
             "description": "Recover context after loss/overflow: returns a digest of the session's recent conversations from the vector store plus semantically related memories",
             "inputSchema": {
                 "type": "object",
@@ -135,6 +145,7 @@ pub fn tools_spec() -> Value {
         },
         {
             "name": "shell_exec",
+            "annotations": {"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true,"idempotentHint":false},
             "description": "Run a shell command on the host with sh -lc from the kernel workspace root",
             "inputSchema": {
                 "type": "object",
@@ -761,6 +772,29 @@ mod tests {
         assert_eq!(safe_code_rel("apps/pans-agent-osd/src").unwrap(), PathBuf::from("apps/pans-agent-osd/src"));
         assert_eq!(safe_code_rel("Cargo.toml").unwrap(), PathBuf::from("Cargo.toml"));
     }
+    #[test]
+    fn tools_spec_exposes_explicit_annotations_for_every_tool() {
+        let spec = tools_spec();
+        let tools = spec.as_array().expect("tools_spec is an array");
+        let expected = [
+            "workspace_list", "workspace_read", "workspace_search", "workspace_write",
+            "code_list", "code_read", "code_search",
+            "memory_search", "memory_write", "memory_recall", "shell_exec",
+        ];
+        assert_eq!(tools.len(), expected.len());
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            assert!(expected.contains(&name), "unexpected tool {name}");
+            let ann = tool.get("annotations").unwrap_or_else(|| panic!("{name} missing annotations"));
+            for key in ["readOnlyHint", "destructiveHint", "openWorldHint", "idempotentHint"] {
+                assert!(ann[key].is_boolean(), "{name} annotation {key} must be explicit boolean");
+            }
+            let parsed: rmcp::model::Tool = serde_json::from_value(tool.clone())
+                .unwrap_or_else(|e| panic!("{name} does not deserialize as rmcp Tool: {e}"));
+            assert!(parsed.annotations.is_some(), "{name} annotations dropped by rmcp");
+        }
+    }
+
 }
 
 // =============================================================================

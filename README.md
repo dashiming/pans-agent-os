@@ -152,6 +152,7 @@ PANS_MCP_TOKEN=pans-dev-mcp-token \
 | `FRONTEND_DIR` | `./frontend/dist` | static console |
 | `AUTO_APPROVE_MCP_PREFIX` | `mcp_pans` | Hermes tool prefix auto-approved because the kernel gates it itself |
 | `EMBEDDING_API_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | unset | OpenAI-compatible `/v1/embeddings` endpoint |
+| `EMBED_AUTH_TOKEN` | unset | optional Bearer token enforced by `deploy/embed-server.py` and sent as `Authorization: Bearer` when embedding calls are authenticated |
 | `PI_BIN` | `pi` | Pi CLI path (absolute on hosts whose systemd PATH lacks it) |
 | `PI_AGENT_DIR` | `./pi-agent` | isolated Pi config dir containing `mcp.json` (kernel MCP only) |
 | `PI_SESSION_DIR` | `./pi-sessions` | Pi session storage for `--session-id` chat continuity |
