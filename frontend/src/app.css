@@ -676,6 +676,8 @@ button.danger { color: #f45a52; }
 .kb-base-pill.active { border-color: #0770ef; box-shadow: 0 0 0 2px rgba(7,112,239,0.18); }
 .kb-selected { margin-top: 12px; border-top: 1px solid #333333; padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .kb-doc-form { margin-top: 4px; display: flex; flex-direction: column; gap: 8px; }
+.kb-file-row .pill { padding: 5px 12px; font-size: var(--type-ui); background: #121212; border: 1px solid #454545; color: #fcfcfc; }
+.kb-file-row .pill:hover { border-color: #0770ef; }
 .kb-doc-list { margin-top: 4px; display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow-y: auto; }
 .kb-doc-item { background: #1a1a1a; border: 1px solid #333333; border-radius: 10px; padding: 10px 12px; }
 .kb-doc-item:hover { border-color: #454545; }

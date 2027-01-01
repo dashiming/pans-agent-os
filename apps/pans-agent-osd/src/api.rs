@@ -2308,6 +2308,14 @@ pub async fn list_knowledge_documents(
     Ok(Json(rows))
 }
 
+fn normalize_data_source_type(raw: Option<&Value>) -> &'static str {
+    match raw.and_then(|v| v.as_str()).map(|s| s.trim()) {
+        Some("upload_file") => "upload_file",
+        Some("website_crawl") => "website_crawl",
+        _ => "paste",
+    }
+}
+
 /// POST /pans/api/knowledge/bases/{id}/documents — add a document, split into
 /// segments, embed each and mirror into pans_memories.
 pub async fn create_knowledge_document(
@@ -2342,6 +2350,11 @@ pub async fn create_knowledge_document(
         return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "knowledge base not found"}))).into_response());
     }
     let doc_metadata = body.get("doc_metadata").cloned().unwrap_or_else(|| json!({}));
+    let data_source_type = normalize_data_source_type(body.get("data_source_type"));
+    let data_source_info = match body.get("data_source_info") {
+        Some(v @ Value::Object(_)) => v.clone(),
+        _ => json!({}),
+    };
 
     let (mut max_chars, mut overlap) = base_chunk_params(&state.pool, kb_id).await;
     if let Some(cs) = doc_metadata.get("chunk_size").and_then(|v| v.as_i64()) {
@@ -2352,11 +2365,13 @@ pub async fn create_knowledge_document(
     }
 
     let doc_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO pans_knowledge_documents (kb_id, name, data_source_type, content, indexing_status, doc_metadata) \
-         VALUES ($1, $2, 'paste', $3, 'indexing', $4) RETURNING id",
+        "INSERT INTO pans_knowledge_documents (kb_id, name, data_source_type, data_source_info, content, indexing_status, doc_metadata) \
+         VALUES ($1, $2, $3, $4, $5, 'indexing', $6) RETURNING id",
     )
     .bind(kb_id)
     .bind(&name)
+    .bind(data_source_type)
+    .bind(&data_source_info)
     .bind(&content)
     .bind(&doc_metadata)
     .fetch_one(&state.pool)
@@ -2826,5 +2841,15 @@ mod tests {
         assert_eq!(approx_tokens(""), 0);
         assert_eq!(approx_tokens("abcd"), 1);
         assert_eq!(approx_tokens("abcde"), 2);
+    }
+
+    #[test]
+    fn data_source_type_normalizes_to_known_values() {
+        assert_eq!(normalize_data_source_type(None), "paste");
+        assert_eq!(normalize_data_source_type(Some(&json!("paste"))), "paste");
+        assert_eq!(normalize_data_source_type(Some(&json!(" upload_file "))), "upload_file");
+        assert_eq!(normalize_data_source_type(Some(&json!("website_crawl"))), "website_crawl");
+        assert_eq!(normalize_data_source_type(Some(&json!("bogus"))), "paste");
+        assert_eq!(normalize_data_source_type(Some(&json!(42))), "paste");
     }
 }
