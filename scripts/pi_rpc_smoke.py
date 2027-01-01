@@ -6,7 +6,7 @@ prompt = sys.argv[1] if len(sys.argv) > 1 else "只回复: PI_RPC_OK"
 # The smoke test never reads credentials from home-directory dotfiles: pass the key explicitly.
 env = os.environ.copy()
 if not env.get("DEEPSEEK_API_KEY"):
-    raise SystemExit("DEEPSEEK_API_KEY must be set in the environment (the smoke test does not read ~/.hermes/.env)")
+    raise SystemExit("DEEPSEEK_API_KEY must be set in the environment (the smoke test never reads home-directory dotfiles)")
 
 cmd = [
     "pi", "--mode", "rpc",
