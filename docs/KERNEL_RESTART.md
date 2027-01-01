@@ -70,12 +70,12 @@ API 重启只负责让内核**退出**；重新拉起依赖守护脚本：
 
 ## 数据库租约（lease）
 
-migration `0019_task_leases_workers.sql`：
+migration `0020_task_leases_workers.sql`：
 
 - `pans_tasks` 新增 `worker_id`、`lease_until`、`heartbeat_at` 三列（部分索引 `pans_tasks_lease_idx`）。
 - 新表 `pans_workers(id, host, pid, status, started_at, heartbeat_at)`：worker 注册表。
 
-migration `0020_worker_claim_fencing.sql`（认领栅栏）：
+migration `0021_worker_claim_fencing.sql`（认领栅栏）：
 
 - `pans_tasks` 新增 `claimable boolean NOT NULL DEFAULT false`：持久化的队列栅栏。只有当前代码显式写入 `claimable = true` 的任务（API / wecom / chain / 超限恢复 / 进化任务 / resume）才可见于 worker 领取查询；旧内核进程写入的 queued 行默认 false，不会被新 worker 抢走。
 - `pans_tasks` 新增 `claim_token uuid`：每次认领生成新的代令牌（fencing token）。领取时写入并置 `claimable = false`；resume/重新排队清空 `claim_token` 并重新置 `claimable = true`。执行中的任务在续租（`refresh_task_lease`）与完成（`events::complete_task`）时都必须出示该令牌——被取代的执行（租约丢失、任务被 resume 后重新认领）无法再完成或覆盖新执行的任务。

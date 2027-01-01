@@ -1837,3 +1837,83 @@ pub async fn mcp_auth(
 pub fn internal_error(e: impl std::fmt::Display) -> ApiError {
     ApiError(e.to_string())
 }
+
+// --- GitBest catalog --------------------------------------------------------
+
+pub async fn gitbest_categories(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::gitbest::categories(&state).await?))
+}
+
+pub async fn gitbest_projects(
+    State(state): State<AppState>,
+    Query(q): Query<Value>,
+) -> ApiResult<Json<Value>> {
+    let category = q.get("category").and_then(|v| v.as_str());
+    let query = q.get("q").and_then(|v| v.as_str());
+    let sort = q.get("sort").and_then(|v| v.as_str());
+    let order = q.get("order").and_then(|v| v.as_str());
+    Ok(Json(crate::gitbest::projects(&state, category, query, sort, order).await?))
+}
+
+pub async fn gitbest_refresh(State(state): State<AppState>) -> ApiResult<Response> {
+    let fetcher = match crate::gitbest::GitHubStarFetcher::from_env() {
+        Some(f) => f,
+        None => {
+            return Ok((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok": false,
+                    "message": "GITHUB_TOKEN is not set; star refresh disabled",
+                })),
+            )
+                .into_response());
+        }
+    };
+    // Findings #7/#10: the refresh walks every catalog repo over the network
+    // (minutes at scale), so it must not run inside the request. Take the
+    // in-flight guard up front (409 when a pass is already running — no
+    // second pass may interleave and write stale values over fresher ones),
+    // then spawn the pass and acknowledge with 202.
+    if !crate::gitbest::try_acquire_refresh_guard() {
+        return Ok((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "ok": false,
+                "message": "a star refresh is already in flight; try again later",
+            })),
+        )
+            .into_response());
+    }
+    let pool = state.pool.clone();
+    let fetcher = std::sync::Arc::new(fetcher);
+    tokio::spawn(async move {
+        let res = crate::gitbest::refresh_all(&pool, fetcher.as_ref()).await;
+        crate::gitbest::release_refresh_guard();
+        match res {
+            Ok(n) => tracing::info!("gitbest manual refresh: updated stars for {n} projects"),
+            Err(e) => tracing::warn!("gitbest manual refresh failed: {e:#}"),
+        }
+    });
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "ok": true,
+            "accepted": true,
+            "message": "star refresh started in the background",
+        })),
+    )
+        .into_response())
+}
+
+pub async fn create_plugin(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    match crate::plugins::create(&state, &body).await {
+        Ok(v) => Ok(Json(v).into_response()),
+        // Validation failures are the caller's fault -> 400; anything else
+        // (database errors, ...) is a server fault -> 500 via ApiError.
+        Err(crate::plugins::CreateError::Validation(e)) => Ok(client_error(e.to_string())),
+        Err(crate::plugins::CreateError::Db(e)) => Err(ApiError::from(e)),
+    }
+}
