@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use pans_agent_runtime::events::{RunAbort, RunObserver, RuntimeEvent};
 use pans_agent_runtime::llm::{self, LlmConfig};
+use pans_agent_runtime::memory::MemoryConfig;
 use pans_agent_runtime::ops::{self, ExecRequest, RootRequest};
 
 use crate::events::{append_event, complete_task};
@@ -684,6 +685,65 @@ async fn load_session_context(
     Ok((messages, context_tasks))
 }
 
+/// Loopback base URL for the kernel's own REST API, derived from the bind
+/// address (port after the last ':', default 8790). Non-numeric or missing
+/// ports fall back to 8790.
+fn bind_api_base(bind: &str) -> String {
+    let port = bind
+        .rsplit_once(':')
+        .map(|(_, p)| p)
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(8790);
+    format!("http://127.0.0.1:{port}")
+}
+
+/// Pans API base for the runtime memory client: PANS_API_BASE when set and
+/// non-empty, otherwise derived from the bind address.
+fn memory_api_base() -> String {
+    std::env::var("PANS_API_BASE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| bind_api_base(&std::env::var("PANS_AGENT_OS_BIND").unwrap_or_else(|_| "127.0.0.1:8790".to_string())))
+}
+
+/// Memory identity for root tasks: WHITE_MEMORY_USER, else the OS user, else
+/// "default".
+fn memory_user_id() -> String {
+    std::env::var("WHITE_MEMORY_USER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("USER").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| "default".to_string())
+}
+
+/// Build the runtime memory config for a root LLM run: memory tools plus
+/// per-turn prefetch against the kernel's own /pans/api memory endpoints.
+/// The session id is the task's pans_tasks.session_id, falling back to the
+/// task id when no session is set.
+async fn build_memory_config(state: &AppState, task_id: Uuid) -> Option<MemoryConfig> {
+    let session_row: Result<Option<String>, sqlx::Error> =
+        sqlx::query_scalar("SELECT session_id FROM pans_tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_optional(&state.pool)
+            .await;
+    let session_id = session_row
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| task_id.to_string());
+    Some(MemoryConfig {
+        base_url: memory_api_base(),
+        api_token: state.cfg.api_token.clone(),
+        user_id: memory_user_id(),
+        session_id,
+        source: "white".to_string(),
+        prefetch: true,
+    })
+}
+
 /// Run the LLM tool-calling loop against the assigned model endpoint via the
 /// shared runtime.
 async fn run_root_llm(
@@ -742,11 +802,13 @@ async fn run_root_llm(
         .and_then(|v| v.as_u64())
         .unwrap_or(60)
         .clamp(1, 500) as usize;
+    let memory = build_memory_config(&state, task_id).await;
     let cfg = LlmConfig {
         base_url: model.base_url,
         api_key: model.api_key,
         model: model.model,
         max_rounds,
+        memory,
     };
     let deadline = tokio::time::Instant::now()
         + Duration::from_secs(state.cfg.task_timeout_secs.max(60));
@@ -828,6 +890,20 @@ mod tests {
 
     fn row(prompt: &str, result: &str) -> (String, String) {
         (prompt.to_string(), result.to_string())
+    }
+
+    #[test]
+    fn bind_api_base_extracts_port() {
+        assert_eq!(bind_api_base("127.0.0.1:8790"), "http://127.0.0.1:8790");
+        assert_eq!(bind_api_base("0.0.0.0:9000"), "http://127.0.0.1:9000");
+        assert_eq!(bind_api_base("[::1]:8790"), "http://127.0.0.1:8790");
+    }
+
+    #[test]
+    fn bind_api_base_falls_back_to_default_port() {
+        assert_eq!(bind_api_base("no-port"), "http://127.0.0.1:8790");
+        assert_eq!(bind_api_base("127.0.0.1:abc"), "http://127.0.0.1:8790");
+        assert_eq!(bind_api_base(""), "http://127.0.0.1:8790");
     }
 
     #[test]

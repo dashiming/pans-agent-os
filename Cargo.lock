@@ -1572,8 +1572,8 @@ dependencies = [
 
 [[package]]
 name = "pans-agent-runtime"
-version = "0.1.3"
-source = "git+https://github.com/dashiming/pans-agent-runtime?tag=v0.1.3#076a74790cf9c7b979bb7559766e76ce27fdc837"
+version = "0.1.4"
+source = "git+https://github.com/dashiming/pans-agent-runtime?rev=9df7ceea07968d7b334c25975f1840dfcac07abd#9df7ceea07968d7b334c25975f1840dfcac07abd"
 dependencies = [
  "anyhow",
  "async-trait",
