@@ -135,6 +135,7 @@
   let kbMsg = $state('');
   let newKbName = $state('');
   let newKbDesc = $state('');
+  let kbSource = $state('');
   let docName = $state('');
   let docContent = $state('');
   let docFileMeta = $state(null);
@@ -1584,13 +1585,12 @@
   }
 
   async function selectKnowledgeBase(id) {
-    if (selectedKbId === id) return;
     selectedKbId = id;
     kbDocs = [];
     kbSegmentsByDoc = {};
     kbOpenDoc = null;
     kbResults = [];
-    if (id) await loadKbDocuments();
+    if (id) await loadKbDocuments(true);
   }
 
   async function deleteKnowledgeBase(id) {
@@ -1602,9 +1602,12 @@
     } catch (e) { kbMsg = e.message; }
   }
 
-  async function loadKbDocuments() {
+  async function loadKbDocuments(autoOpenFirst = false) {
     if (!selectedKbId) return;
     try { kbDocs = await api('/knowledge/bases/' + selectedKbId + '/documents'); } catch { kbDocs = []; }
+    if (autoOpenFirst && kbDocs.length > 0 && !kbOpenDoc) {
+      await toggleSegments(kbDocs[0].id);
+    }
   }
 
   const KB_TEXT_EXTS = new Set(['md', 'markdown', 'txt', 'json', 'csv', 'jsonl', 'log', 'yaml', 'yml', 'xml', 'svg', 'tsv']);
@@ -1683,7 +1686,32 @@
       kbMsg = doc.indexing_status === 'error'
         ? ('文档已保存，但索引失败：' + (doc.error || '未知错误'))
         : ('已添加文档并切分为 ' + (doc.segment_count ?? 0) + ' 个分段');
-      await Promise.all([loadKbDocuments(), loadKnowledgeBases(), loadStats()]);
+      kbOpenDoc = null;
+      await Promise.all([loadKbDocuments(true), loadKnowledgeBases(), loadStats()]);
+    } catch (e) {
+      kbMsg = e.message;
+    } finally { kbBusy = false; }
+  }
+
+  async function importKnowledgeSource() {
+    if (kbBusy || !selectedKbId) return;
+    const source = kbSource.trim();
+    if (!source) { kbMsg = '请输入链接或本地路径'; return; }
+    kbBusy = true;
+    kbMsg = '';
+    try {
+      const doc = await api('/knowledge/bases/' + selectedKbId + '/documents/import', {
+        method: 'POST',
+        body: JSON.stringify({ source })
+      });
+      kbSource = '';
+      kbMsg = doc.indexing_status === 'error'
+        ? ('文档已保存，但索引失败：' + (doc.error || '未知错误'))
+        : ('已导入「' + (doc.name || source) + '」并切分为 ' + (doc.segment_count ?? 0) + ' 个分段');
+      kbOpenDoc = null;
+      await loadKnowledgeBases();
+      await loadKbDocuments(true);
+      await loadStats();
     } catch (e) {
       kbMsg = e.message;
     } finally { kbBusy = false; }
@@ -2780,7 +2808,15 @@
                   </div>
                   <div class="muted" style="font-size:12px">支持直接粘贴文本，或选择 .md/.txt/.html/.json/.csv 等文本文件；HTML 会自动提取正文与标题/名称（不执行脚本、不索引 CSS）</div>
                 </div>
+                <div class="kb-source-row">
+                  <Input bind:value={kbSource} placeholder="粘贴 file:/// 或 https:// 链接，或本地路径 /Users/…" onkeydown={(e) => e.key === 'Enter' && importKnowledgeSource()} />
+                  <Button type="button" onclick={importKnowledgeSource} disabled={kbBusy || !kbSource.trim()}>{kbBusy ? '导入中…' : '导入链接/路径'}</Button>
+                  <div class="muted" style="font-size:12px">HTML/SVG/XML 会自动提取文字（含 title/alt/卡片名称）；本地路径由内核读取，文件需存在</div>
+                </div>
                 <div class="kb-doc-list">
+                  {#if kbDocs.length === 0}
+                    <div class="mem-empty">这个知识库还没有文档。用上面的「选择文件」或粘贴链接/路径导入。</div>
+                  {/if}
                   {#each kbDocs as d (d.id)}
                     <div class="kb-doc-item">
                       <div class="mem-item-head">
@@ -2791,7 +2827,7 @@
                       </div>
                       {#if d.error}<div class="muted" style="font-size:12px;color:#f45a52">{d.error}</div>{/if}
                       <div class="row" style="justify-content:flex-end;gap:6px;margin-top:6px">
-                        <button type="button" class="ghost mini" onclick={() => toggleSegments(d.id)}>{kbOpenDoc === d.id ? '收起' : '分段'}</button>
+                        <button type="button" class="ghost mini" onclick={() => toggleSegments(d.id)}>{kbOpenDoc === d.id ? '收起' : '查看内容'}</button>
                         <button type="button" class="ghost mini" onclick={() => deleteKnowledgeDocument(d.id)}>删除</button>
                       </div>
                       {#if kbOpenDoc === d.id}
@@ -2808,7 +2844,7 @@
                                   <span class="muted" style="font-size:12px">{s.word_count} 字{#if s.hit_count} · 命中 {s.hit_count}{/if}</span>
                                   <span class="muted mem-time">{fmtTime(s.created_at)}</span>
                                 </div>
-                                <div class="mem-content kb-seg-content">{s.content.length > 200 ? s.content.slice(0, 200) + '…' : s.content}</div>
+                                <div class="mem-content kb-seg-content">{s.content}</div>
                                 <div class="row" style="justify-content:flex-end;margin-top:4px">
                                   <button type="button" class="ghost mini" onclick={() => deleteSegment(s.id)}>删除</button>
                                 </div>

@@ -2316,6 +2316,589 @@ fn normalize_data_source_type(raw: Option<&Value>) -> &'static str {
     }
 }
 
+/// Shared document pipeline: insert document row, chunk it, embed + mirror each
+/// segment, then return the 201 document JSON (same shape as creation, incl.
+/// segment_count). 404 when the knowledge base does not exist.
+pub(crate) async fn create_knowledge_document_from_text(
+    state: &AppState,
+    kb_id: Uuid,
+    name: &str,
+    content: &str,
+    data_source_type: &str,
+    data_source_info: &Value,
+    doc_metadata: &Value,
+) -> Result<Response, ApiError> {
+    let base_exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM pans_knowledge_bases WHERE id = $1")
+        .bind(kb_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    if base_exists.is_none() {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "knowledge base not found"}))).into_response());
+    }
+
+    let (max_chars, overlap) = base_chunk_params(&state.pool, kb_id).await;
+
+    let doc_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO pans_knowledge_documents (kb_id, name, data_source_type, data_source_info, content, indexing_status, doc_metadata) \
+         VALUES ($1, $2, $3, $4, $5, 'indexing', $6) RETURNING id",
+    )
+    .bind(kb_id)
+    .bind(name)
+    .bind(data_source_type)
+    .bind(data_source_info)
+    .bind(content)
+    .bind(doc_metadata)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let chunks = split_segments(content, max_chars, overlap);
+    let mut total = 0i32;
+    let mut err: Option<String> = None;
+    for (i, chunk) in chunks.iter().enumerate() {
+        match insert_segment(&state.pool, kb_id, doc_id, i as i32, chunk).await {
+            Ok(_) => total += 1,
+            Err(e) => {
+                err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let status = if err.is_some() { "error" } else { "completed" };
+    sqlx::query(
+        "UPDATE pans_knowledge_documents SET indexing_status = $2, error = $3, word_count = $4, tokens = $5, updated_at = now() WHERE id = $1",
+    )
+    .bind(doc_id)
+    .bind(status)
+    .bind(&err)
+    .bind(content.chars().count() as i32)
+    .bind(approx_tokens(content))
+    .execute(&state.pool)
+    .await?;
+    let doc: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(d) - 'content' FROM pans_knowledge_documents d WHERE d.id = $1",
+    )
+    .bind(doc_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let mut doc = doc.unwrap_or_else(|| json!({"id": doc_id}));
+    if let Some(m) = doc.as_object_mut() {
+        m.insert("segment_count".into(), json!(total));
+    }
+    Ok((StatusCode::CREATED, Json(doc)).into_response())
+}
+
+/// Extract readable plain text from an HTML/XML document (pure Rust, no JS
+/// execution). Drops script/style/noscript blocks, keeps `<title>` at the top,
+/// breaks on block-level tags, and captures `title="..."` / `img alt="..."`
+/// attributes as their own lines so card/gallery names survive extraction.
+pub(crate) fn html_to_text(html: &str) -> String {
+    const BLOCK_TAGS: &[&str] = &[
+        "p", "li", "tr", "div", "section", "article", "header", "footer", "br", "blockquote", "td", "th",
+    ];
+    const SKIP_TAGS: &[&str] = &["script", "style", "noscript"];
+
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut title = String::new();
+    let mut skip_tag: Option<String> = None; // currently-skipping block tag
+    let mut skip_depth = 0usize;
+    let mut i = 0usize;
+    let mut title_start: Option<usize> = None;
+
+    let mut capped = false;
+
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            // Comments and doctypes/PIs: skip to their closing marker.
+            if html[i..].starts_with("<!--") {
+                i += html[i..]
+                    .find("-->")
+                    .map(|p| i + p + 3)
+                    .unwrap_or(html.len());
+                continue;
+            }
+            if html[i..].starts_with("<!") || html[i..].starts_with("<?") {
+                i += html[i..]
+                    .find('>')
+                    .map(|p| i + p + 1)
+                    .unwrap_or(html.len());
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                if let Some(end) = html[i..].find('>') {
+                    let tag = html[i + 2..i + end].trim().to_ascii_lowercase();
+                    if skip_tag.as_deref() == Some(tag.as_str()) {
+                        skip_depth = skip_depth.saturating_sub(1);
+                        if skip_depth == 0 {
+                            skip_tag = None;
+                        }
+                    }
+                    if BLOCK_TAGS.contains(&tag.as_str()) {
+                        out.push('\n');
+                    }
+                    i += end + 1;
+                    continue;
+                }
+            }
+            if i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
+                let end = html[i..].find('>').map(|p| i + p).unwrap_or(html.len());
+                let mut inner = &html[i + 1..end];
+                let self_closing = inner.trim_end().ends_with('/');
+                if self_closing {
+                    inner = inner.trim_end().trim_end_matches('/');
+                }
+                let mut parts = inner.splitn(2, char::is_whitespace);
+                let tag = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+                let attrs = parts.next().unwrap_or("");
+
+                let is_skip = SKIP_TAGS.contains(&tag.as_str());
+                if let Some(skipping) = skip_tag.as_deref() {
+                    if skipping == tag {
+                        skip_depth += 1;
+                    }
+                } else if is_skip && !self_closing {
+                    skip_tag = Some(tag.clone());
+                    skip_depth = 1;
+                } else if tag == "title" && !self_closing {
+                    title_start = Some(end + 1);
+                }
+
+                // Capture title / alt attributes as standalone lines.
+                if skip_tag.is_none() && !capped {
+                    for attr in ["title", "alt"] {
+                        if let Some(v) = find_attr(attrs, attr) {
+                            let line = collapse_lines(&v);
+                            let last = out.lines().last().unwrap_or("").to_string();
+                            if !line.is_empty() && line != last {
+                                if !out.is_empty() {
+                                    out.push('\n');
+                                }
+                                out.push_str(&line);
+                                if out.len() >= 400_000 {
+                                    capped = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if skip_tag.is_none()
+                    && (BLOCK_TAGS.contains(&tag.as_str())
+                        || matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6"))
+                {
+                    out.push('\n');
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        // Text node: copy until the next '<'.
+        let next = html[i..].find('<').map(|p| i + p).unwrap_or(html.len());
+        if let Some(start) = title_start {
+            if start < next {
+                title.push_str(&html[start..next]);
+            }
+            title_start = None;
+        } else if skip_tag.is_none() && !capped {
+            out.push_str(&html[i..next]);
+        }
+        i = next;
+        if capped {
+            break;
+        }
+    }
+    if let Some(start) = title_start {
+        title.push_str(&html[start..]);
+    }
+
+    let title_line = collapse_lines(&unescape_entities(&title));
+    let mut result = String::new();
+    if !title_line.is_empty() {
+        result.push_str(&title_line);
+        result.push('\n');
+    }
+    // Collapse 3+ newlines and drop trailing ones.
+    let mut blank = 0usize;
+    let mut prev_line: Option<String> = None;
+    for raw in out.lines() {
+        // Entities are decoded after collection: re-collapse `&nbsp;` spacing.
+        let line = collapse_lines(raw);
+        if line.is_empty() {
+            blank += 1;
+            if blank <= 1 && !result.is_empty() && !result.ends_with('\n') {
+                result.push('\n');
+            }
+        } else {
+            blank = 0;
+            if prev_line.as_deref() == Some(line.as_str()) {
+                continue;
+            }
+            prev_line = Some(line.clone());
+            if !result.is_empty() && !result.ends_with('\n') {
+                result.push('\n');
+            }
+            result.push_str(&line);
+            result.push('\n');
+        }
+    }
+    while result.ends_with('\n') {
+        result.pop();
+    }
+    if result.chars().count() > 400_000 {
+        result = result.chars().take(400_000).collect();
+    }
+    result
+}
+
+/// Decode HTML entities first (so `&nbsp;` counts as a collapsible space),
+/// then collapse all whitespace runs to single spaces and trim.
+fn collapse_lines(s: &str) -> String {
+    let decoded = unescape_entities(s);
+    let mut out = String::with_capacity(decoded.len());
+    let mut in_ws = false;
+    for c in decoded.chars() {
+        if c.is_whitespace() || c == '\u{a0}' || c == '\u{200b}' {
+            in_ws = true;
+        } else {
+            if in_ws && !out.is_empty() {
+                out.push(' ');
+            }
+            in_ws = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Extract the first `attr="..."` (double/single-quoted or bare) value from a
+/// tag's attribute string; word-boundary aware so `data-title` never matches
+/// `title`. Returns None when the attribute is absent or boolean (no value).
+fn find_attr(attrs: &str, attr: &str) -> Option<String> {
+    let lower = attrs.to_ascii_lowercase();
+    let needle = attr.to_ascii_lowercase();
+    let bytes = attrs.as_bytes();
+    let is_word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let mut search_from = 0usize;
+    while let Some(pos) = lower[search_from..].find(&needle) {
+        let start = search_from + pos;
+        let after = start + needle.len();
+        // Boundary check on raw bytes: correct for non-ASCII too (a CJK char
+        // before the match has continuation bytes >= 0x80, which are not word bytes).
+        let before_ok = start == 0 || !is_word_byte(bytes[start - 1]);
+        let after_ok = after >= bytes.len() || !is_word_byte(bytes[after]);
+        if before_ok && after_ok {
+            let rest = attrs[after..].trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                let rest = rest.trim_start();
+                let mut chars = rest.chars();
+                return Some(match chars.next() {
+                    Some(q @ ('"' | '\'')) => chars.take_while(|c| *c != q).collect(),
+                    _ => rest.chars().take_while(|c| !c.is_whitespace() && *c != '>').collect(),
+                });
+            }
+            // Boolean attribute (e.g. `<img alt>`): nothing to capture, but keep
+            // scanning — another occurrence may carry a value.
+        }
+        search_from = after;
+    }
+    None
+}
+
+/// Decode the common HTML entities plus numeric references.
+fn unescape_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 1..];
+        // Entity must be `;`-terminated and at most 9 name chars; otherwise keep '&'.
+        let end = match after.find(';') {
+            Some(p) if p >= 1 && p <= 9 => p + 1,
+            _ => {
+                out.push('&');
+                rest = after;
+                continue;
+            }
+        };
+        let entity = &after[..end];
+        let decoded = match entity.trim_end_matches(';').to_ascii_lowercase().as_str() {
+            "amp" => Some("&".to_string()),
+            "lt" => Some("<".to_string()),
+            "gt" => Some(">".to_string()),
+            "quot" => Some("\"".to_string()),
+            "apos" => Some("'".to_string()),
+            "nbsp" => Some(" ".to_string()),
+            "middot" => Some("·".to_string()),
+            "ndash" => Some("–".to_string()),
+            "mdash" => Some("—".to_string()),
+            "hellip" => Some("…".to_string()),
+            "copy" => Some("©".to_string()),
+            "reg" => Some("®".to_string()),
+            "trade" => Some("™".to_string()),
+            other => {
+                if let Some(hex) = other.strip_prefix("#x").or_else(|| other.strip_prefix("#X")) {
+                    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32).map(|c| c.to_string())
+                } else if let Some(dec) = other.strip_prefix('#') {
+                    u32::from_str_radix(dec, 10).ok().and_then(char::from_u32).map(|c| c.to_string())
+                } else {
+                    quick_xml::escape::unescape(&format!("&{entity}")).map(|c| c.to_string()).ok()
+                }
+            }
+        };
+        match decoded {
+            Some(c) => out.push_str(&c),
+            None => out.push_str(&rest[..pos + end]),
+        }
+        rest = &rest[pos + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Resolve the user-supplied `source` of POST .../documents/import into a local
+/// file path. Accepts `file:///...` URLs (percent-decoded) and absolute or
+/// `~/`-rooted filesystem paths.
+fn resolve_local_source(source: &str) -> Result<std::path::PathBuf, String> {
+    let raw = source.trim();
+    if raw.is_empty() {
+        return Err("source 不能为空".into());
+    }
+    let path_str = if let Some(rest) = raw.strip_prefix("file://") {
+        percent_decode(rest)
+    } else {
+        raw.to_string()
+    };
+    if path_str.is_empty() {
+        return Err("source 不能为空".into());
+    }
+    let path = if path_str.starts_with("~/") {
+        let home = std::env::var("HOME").map_err(|_| "无法展开 ~（HOME 未设置）")?;
+        std::path::PathBuf::from(home).join(&path_str[2..])
+    } else if path_str.starts_with('/') {
+        std::path::PathBuf::from(path_str)
+    } else {
+        return Err(format!("无法识别的本地路径：{raw}（请提供绝对路径或 file:/// 链接）"));
+    };
+    Ok(path)
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn guess_ext(path: &std::path::Path, url: Option<&str>) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .or_else(|| url.and_then(|u| u.rsplit('/').next().map(|s| s.to_string())))
+        .unwrap_or_default();
+    std::path::Path::new(&name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+const KB_IMPORT_MAX_BYTES: u64 = 5 * 1024 * 1024;
+const KB_HTML_EXTS: &[&str] = &["html", "htm", "svg", "xml"];
+const KB_TEXT_EXTS: &[&str] = &[
+    "md", "markdown", "txt", "json", "csv", "jsonl", "log", "yaml", "yml", "tsv", "text", "rst", "ini", "toml",
+];
+
+fn kb_mime_for(ext: &str) -> &'static str {
+    match ext {
+        "html" | "htm" => "text/html",
+        "svg" => "image/svg+xml",
+        "xml" => "application/xml",
+        "json" | "jsonl" => "application/json",
+        "csv" => "text/csv",
+        "md" | "markdown" => "text/markdown",
+        _ => "text/plain",
+    }
+}
+
+/// Turn raw bytes into (content, extracted_format). HTML-like input goes
+/// through `html_to_text`; known text formats pass through unchanged; anything
+/// else is rejected with a clear message. `ext` must be non-empty (the caller
+/// resolves extensionless inputs before calling).
+fn kb_bytes_to_content(ext: &str, bytes: &[u8]) -> Result<(String, String), String> {
+    if KB_HTML_EXTS.contains(&ext) {
+        let text = html_to_text(&String::from_utf8_lossy(bytes));
+        return Ok((text, "html".to_string()));
+    }
+    if KB_TEXT_EXTS.contains(&ext) {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        return Ok((text, ext.to_string()));
+    }
+    if ext.is_empty() {
+        Err("无法识别文件类型（缺少扩展名）".to_string())
+    } else {
+        Err(format!("暂不支持的文件类型：.{ext}"))
+    }
+}
+
+/// POST /pans/api/knowledge/bases/{id}/documents/import — import a document
+/// from a local filesystem path (`file:///...`, `/abs/path`, `~/...`) or an
+/// `http(s)://` URL. HTML/SVG/XML gets server-side text extraction; other
+/// known text formats are stored as-is.
+pub async fn import_knowledge_document(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<Response> {
+    let Ok(kb_id) = Uuid::parse_str(&id) else {
+        return Ok(client_error("invalid knowledge base id"));
+    };
+    let source = body
+        .get("source")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if source.is_empty() {
+        return Ok(client_error("source is required"));
+    }
+    let name_override = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
+    let (bytes, display_name, mut ext, file_size, is_url) = if source.starts_with("http://") || source.starts_with("https://") {
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(25))
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => return Ok(client_error(format!("HTTP 客户端初始化失败：{e}"))),
+        };
+        let resp = match client.get(&source).send().await {
+            Ok(r) => r,
+            Err(e) => return Ok(client_error(format!("下载失败：{source} — {e}"))),
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            return Ok(client_error(format!("下载失败：HTTP {status} — {source}")));
+        }
+        let ctype = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => return Ok(client_error(format!("下载失败：{e}"))),
+        };
+        if bytes.len() as u64 > KB_IMPORT_MAX_BYTES {
+            return Ok(client_error(format!(
+                "文件超过 5MB 上限（实际 {} KB），无法导入",
+                bytes.len() / 1024
+            )));
+        }
+        let from_path = reqwest::Url::parse(&source)
+            .ok()
+            .map(|u| u.path().to_string())
+            .unwrap_or_default();
+        let name = std::path::Path::new(&from_path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let mut ext = guess_ext(std::path::Path::new(&name), None);
+        if ext.is_empty() {
+            let ctype_root = ctype.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            ext = match ctype_root.as_str() {
+                "text/html" | "application/xhtml+xml" => "html".into(),
+                "image/svg+xml" => "svg".into(),
+                "application/xml" | "text/xml" => "xml".into(),
+                _ => String::new(),
+            };
+        }
+        let name = if name.is_empty() { source.clone() } else { name };
+        (bytes.to_vec(), name, ext, bytes.len() as u64, true)
+    } else {
+        let path = match resolve_local_source(&source) {
+            Ok(p) => p,
+            Err(e) => return Ok(client_error(e)),
+        };
+        if !path.exists() {
+            return Ok(client_error(format!("文件不存在：{}", path.display())));
+        }
+        if !path.is_file() {
+            return Ok(client_error(format!("不是文件：{}", path.display())));
+        }
+        let file_size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if file_size > KB_IMPORT_MAX_BYTES {
+            return Ok(client_error(format!(
+                "文件超过 5MB 上限（实际 {} KB），无法导入",
+                file_size / 1024
+            )));
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => return Ok(client_error(format!("读取文件失败：{e}"))),
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| source.clone());
+        let ext = guess_ext(&path, None);
+        (bytes, name, ext, file_size, false)
+    };
+
+    // Extensionless URLs: sniff a leading '<' as HTML.
+    if ext.is_empty() {
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
+        if head.trim_start().starts_with('<') {
+            ext = "html".to_string();
+        }
+    }
+
+    let (content, original_format) = match kb_bytes_to_content(&ext, &bytes) {
+        Ok(v) => v,
+        Err(e) => return Ok(client_error(e)),
+    };
+    let content = content.trim().to_string();
+    if content.is_empty() {
+        return Ok(client_error(format!("未能从 {display_name} 提取到文本")));
+    }
+
+    let name = if name_override.is_empty() { display_name.clone() } else { name_override };
+    let data_source_type = if is_url { "website_crawl" } else { "upload_file" };
+    let mut data_source_info = json!({
+        "source": source,
+        "file_name": display_name,
+        "file_size": file_size,
+        "mime_type": kb_mime_for(&original_format),
+        "original_format": original_format,
+    });
+    if is_url {
+        data_source_info["url"] = json!(source);
+    } else {
+        data_source_info["file_path"] = json!(source);
+    }
+
+    create_knowledge_document_from_text(&state, kb_id, &name, &content, data_source_type, &data_source_info, &json!({}))
+        .await
+}
+
 /// POST /pans/api/knowledge/bases/{id}/documents — add a document, split into
 /// segments, embed each and mirror into pans_memories.
 pub async fn create_knowledge_document(
@@ -2342,75 +2925,22 @@ pub async fn create_knowledge_document(
     if content.is_empty() {
         return Ok(client_error("content is required"));
     }
-    let base_exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM pans_knowledge_bases WHERE id = $1")
-        .bind(kb_id)
-        .fetch_optional(&state.pool)
-        .await?;
-    if base_exists.is_none() {
-        return Ok((StatusCode::NOT_FOUND, Json(json!({"error": "knowledge base not found"}))).into_response());
-    }
     let doc_metadata = body.get("doc_metadata").cloned().unwrap_or_else(|| json!({}));
     let data_source_type = normalize_data_source_type(body.get("data_source_type"));
     let data_source_info = match body.get("data_source_info") {
         Some(v @ Value::Object(_)) => v.clone(),
         _ => json!({}),
     };
-
-    let (mut max_chars, mut overlap) = base_chunk_params(&state.pool, kb_id).await;
-    if let Some(cs) = doc_metadata.get("chunk_size").and_then(|v| v.as_i64()) {
-        max_chars = (cs as usize).clamp(100, 8000);
-    }
-    if let Some(co) = doc_metadata.get("chunk_overlap").and_then(|v| v.as_i64()) {
-        overlap = (co as usize).clamp(0, max_chars / 2);
-    }
-
-    let doc_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO pans_knowledge_documents (kb_id, name, data_source_type, data_source_info, content, indexing_status, doc_metadata) \
-         VALUES ($1, $2, $3, $4, $5, 'indexing', $6) RETURNING id",
+    Ok(create_knowledge_document_from_text(
+        &state,
+        kb_id,
+        &name,
+        &content,
+        data_source_type,
+        &data_source_info,
+        &doc_metadata,
     )
-    .bind(kb_id)
-    .bind(&name)
-    .bind(data_source_type)
-    .bind(&data_source_info)
-    .bind(&content)
-    .bind(&doc_metadata)
-    .fetch_one(&state.pool)
-    .await?;
-
-    let chunks = split_segments(&content, max_chars, overlap);
-    let mut total = 0i32;
-    let mut err: Option<String> = None;
-    for (i, chunk) in chunks.iter().enumerate() {
-        match insert_segment(&state.pool, kb_id, doc_id, i as i32, chunk).await {
-            Ok(_) => total += 1,
-            Err(e) => {
-                err = Some(e.to_string());
-                break;
-            }
-        }
-    }
-    let status = if err.is_some() { "error" } else { "completed" };
-    sqlx::query(
-        "UPDATE pans_knowledge_documents SET indexing_status = $2, error = $3, word_count = $4, tokens = $5, updated_at = now() WHERE id = $1",
-    )
-    .bind(doc_id)
-    .bind(status)
-    .bind(&err)
-    .bind(content.chars().count() as i32)
-    .bind(approx_tokens(&content))
-    .execute(&state.pool)
-    .await?;
-    let doc: Option<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(d) - 'content' FROM pans_knowledge_documents d WHERE d.id = $1",
-    )
-    .bind(doc_id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let mut doc = doc.unwrap_or_else(|| json!({"id": doc_id}));
-    if let Some(m) = doc.as_object_mut() {
-        m.insert("segment_count".into(), json!(total));
-    }
-    Ok((StatusCode::CREATED, Json(doc)).into_response())
+    .await?)
 }
 
 /// DELETE /pans/api/knowledge/documents/{id} — remove document + segments and mirrored memories.
@@ -2834,6 +3364,96 @@ mod tests {
         let content = "开头\n\n\n\n结尾";
         let segs = split_segments(content, 800, 120);
         assert_eq!(segs, vec!["开头\n结尾".to_string()]);
+    }
+
+    #[test]
+    fn html_to_text_extracts_title_body_and_card_names() {
+        let html = r#"<!DOCTYPE html>
+<html><head><title>Logo 参考 &amp; 预览</title>
+<script>var x = 1; console.log("hidden");</script>
+<style>.card { color: red; }</style>
+<noscript>enable js</noscript>
+</head>
+<body>
+<h1>Gallery</h1>
+<div class="card" title="Vercel 图标"><span>Vercel</span></div>
+<div class="card" title="Linear"><span>Linear</span><img alt="Linear logo" src="l.svg"></div>
+<p>说明文字 &mdash; 支持 &lt;b&gt; 标签</p>
+</body></html>"#;
+        let text = html_to_text(html);
+        // Title first.
+        assert!(text.starts_with("Logo 参考 & 预览"), "got: {text}");
+        // Scripts/styles/noscript content is dropped.
+        assert!(!text.contains("hidden"));
+        assert!(!text.contains("color: red"));
+        assert!(!text.contains("enable js"));
+        // Card title attributes and span text captured as lines.
+        assert!(text.contains("Vercel 图标"));
+        assert!(text.contains("Vercel"));
+        assert!(text.contains("Linear"));
+        assert!(text.contains("Linear logo"));
+        // Entities decoded, block tags become line breaks.
+        assert!(text.contains("说明文字 — 支持 <b> 标签"));
+        assert!(text.contains("Gallery"));
+    }
+
+    #[test]
+    fn html_to_text_handles_self_closing_and_skip_nesting() {
+        let html = "<svg><title>图标</title><br/><path d='M0 0'/><script><style>inner</style>still script</script></svg>\
+                    <p>a &nbsp; b</p>";
+        let text = html_to_text(html);
+        assert!(text.starts_with("图标"), "got: {text}");
+        assert!(!text.contains("still script"));
+        assert!(!text.contains("inner"));
+        assert!(text.contains("a b"));
+    }
+
+    #[test]
+    fn html_to_text_dedups_consecutive_lines() {
+        let html = "<div title='同名'>同名</div><div title='同名'>同名</div>";
+        let text = html_to_text(html);
+        assert_eq!(text.lines().collect::<Vec<_>>(), vec!["同名"]);
+    }
+
+    #[test]
+    fn find_attr_matches_whole_attribute_names() {
+        let attrs = r#" data-title="x" title='hello world' alt=plain other="y" title="second""#;
+        assert_eq!(find_attr(attrs, "title").as_deref(), Some("hello world"));
+        let attrs2 = "title=\"a\" data-title=\"b\"";
+        assert_eq!(find_attr(attrs2, "title").as_deref(), Some("a"));
+        assert_eq!(find_attr("disabled", "title"), None);
+        assert_eq!(find_attr("title", "alt"), None);
+    }
+
+    #[test]
+    fn unescape_entities_decodes_named_and_numeric() {
+        assert_eq!(unescape_entities("a &amp; b &lt;c&gt;"), "a & b <c>");
+        assert_eq!(unescape_entities("&#x4F60;&#22909;"), "你好");
+        // `&nbsp;` decodes to a plain space here; run-collapse happens in collapse_lines.
+        assert_eq!(unescape_entities("&quot;q&quot; &nbsp;x"), "\"q\"  x");
+        assert_eq!(collapse_lines("a &nbsp; b"), "a b");
+        assert_eq!(unescape_entities("no entities"), "no entities");
+        assert_eq!(unescape_entities("dangling & trailing"), "dangling & trailing");
+    }
+
+    #[test]
+    fn percent_decode_handles_spaces_and_cjk() {
+        assert_eq!(percent_decode("/Users/a/My%20Docs/%E4%B8%AD.html"), "/Users/a/My Docs/中.html");
+        assert_eq!(percent_decode("plain/path.md"), "plain/path.md");
+    }
+
+    #[test]
+    fn resolve_local_source_accepts_file_url_and_paths() {
+        let p = resolve_local_source("file:///Users/a/My%20Doc.html").unwrap();
+        assert_eq!(p, std::path::PathBuf::from("/Users/a/My Doc.html"));
+        let p = resolve_local_source("/tmp/x.md").unwrap();
+        assert_eq!(p, std::path::PathBuf::from("/tmp/x.md"));
+        let p = resolve_local_source("~/notes.md").unwrap();
+        assert!(p.ends_with("notes.md"));
+        assert!(p.is_absolute());
+        assert!(resolve_local_source("relative/path.md").is_err());
+        assert!(resolve_local_source("").is_err());
+        assert!(resolve_local_source("http://example.com/x").is_err());
     }
 
     #[test]

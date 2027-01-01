@@ -551,6 +551,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/knowledge/bases", get(api::list_knowledge_bases).post(api::create_knowledge_base))
         .route("/knowledge/bases/{id}", patch(api::patch_knowledge_base).delete(api::delete_knowledge_base))
         .route("/knowledge/bases/{id}/documents", get(api::list_knowledge_documents).post(api::create_knowledge_document))
+        .route("/knowledge/bases/{id}/documents/import", post(api::import_knowledge_document))
         .route("/knowledge/documents/{id}", delete(api::delete_knowledge_document))
         .route("/knowledge/documents/{id}/segments", get(api::list_knowledge_segments))
         .route("/knowledge/segments/{id}", delete(api::delete_knowledge_segment))
