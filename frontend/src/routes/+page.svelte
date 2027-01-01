@@ -137,6 +137,7 @@
   let newKbDesc = $state('');
   let docName = $state('');
   let docContent = $state('');
+  let docFileMeta = $state(null);
   let selectedKb = $derived(knowledgeBases.find((b) => b.id === selectedKbId) || null);
   let agentContext = $state(null);
   let activeUserMsg = $state(0);
@@ -1606,6 +1607,63 @@
     try { kbDocs = await api('/knowledge/bases/' + selectedKbId + '/documents'); } catch { kbDocs = []; }
   }
 
+  const KB_TEXT_EXTS = new Set(['md', 'markdown', 'txt', 'json', 'csv', 'jsonl', 'log', 'yaml', 'yml', 'xml', 'svg', 'tsv']);
+  const KB_MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+  function htmlToReadableText(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    doc.querySelectorAll('script, style, noscript').forEach((n) => n.remove());
+    const lines = [];
+    const push = (s) => { const t = (s || '').replace(/\s+/g, ' ').trim(); if (t) lines.push(t); };
+    const labelsIn = (el) => Array.from(el.querySelectorAll('img[alt], img[title], [title]'))
+      .map((n) => (n.getAttribute('alt') || n.getAttribute('title') || '').trim())
+      .filter(Boolean);
+    if (doc.title) lines.push(doc.title.trim());
+    const walk = (node) => {
+      for (const el of node.querySelectorAll('*')) {
+        const tag = el.tagName.toLowerCase();
+        if (['script', 'style', 'noscript'].includes(tag)) continue;
+        if (el.closest('script, style, noscript')) continue;
+        if (/^h[1-6]$/.test(tag)) { push(el.textContent); continue; }
+        if (tag === 'li' || tag === 'tr' || tag === 'p' || tag === 'blockquote') {
+          const labels = labelsIn(el);
+          push(el.textContent + (labels.length ? '（' + labels.join(' / ') + '）' : ''));
+          continue;
+        }
+        const title = (el.getAttribute('title') || '').trim();
+        if (title) push(title);
+      }
+    };
+    walk(doc.body || doc.documentElement);
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n').slice(0, 400000);
+  }
+
+  async function onKbFilePick(e) {
+    const input = e.currentTarget;
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > KB_MAX_FILE_BYTES) { kbMsg = '文件超过 2MB，无法导入'; return; }
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    let text = '';
+    let format = ext || 'txt';
+    try {
+      const raw = await file.text();
+      if (ext === 'html' || ext === 'htm') text = htmlToReadableText(raw);
+      else if (ext === 'svg' || ext === 'xml') {
+        const doc = new DOMParser().parseFromString(raw, 'text/xml');
+        text = doc.documentElement ? doc.documentElement.textContent : raw;
+      } else if (KB_TEXT_EXTS.has(ext)) text = raw;
+      else { kbMsg = '暂不支持 .' + (ext || '?') + ' 文件（支持 .md/.txt/.html/.json/.csv 等文本文件）'; return; }
+    } catch (err) { kbMsg = '读取文件失败：' + err.message; return; }
+    const chars = text.trim().length;
+    if (!chars) { kbMsg = '未能从 ' + file.name + ' 提取到文本'; return; }
+    if (!docName.trim()) docName = file.name;
+    docContent = text;
+    docFileMeta = { file_name: file.name, file_size: file.size, mime_type: file.type || '', original_format: ext };
+    kbMsg = '已载入 ' + file.name + '：提取 ' + chars + ' 字符（' + format + '）';
+  }
+
   async function addKnowledgeDocument() {
     if (kbBusy || !selectedKbId) return;
     const name = docName.trim();
@@ -1615,9 +1673,13 @@
     kbBusy = true;
     kbMsg = '';
     try {
-      const doc = await api('/knowledge/bases/' + selectedKbId + '/documents', { method: 'POST', body: JSON.stringify({ name, content }) });
+      const doc = await api('/knowledge/bases/' + selectedKbId + '/documents', {
+        method: 'POST',
+        body: JSON.stringify({ name, content, data_source_type: docFileMeta ? 'upload_file' : 'paste', data_source_info: docFileMeta || {} })
+      });
       docName = '';
       docContent = '';
+      docFileMeta = null;
       kbMsg = doc.indexing_status === 'error'
         ? ('文档已保存，但索引失败：' + (doc.error || '未知错误'))
         : ('已添加文档并切分为 ' + (doc.segment_count ?? 0) + ' 个分段');
@@ -2707,10 +2769,16 @@
                     bind:value={docContent}
                     placeholder="内容（Markdown / 纯文本，自动切分为分段并向量化）…"
                   ></textarea>
+                  <div class="row kb-file-row" style="align-items:center;gap:8px;flex-wrap:wrap">
+                    <input type="file" id="kb-file-input" accept=".md,.markdown,.txt,.html,.htm,.json,.csv,.jsonl,.log,.yaml,.yml,.xml,.svg,.tsv" style="display:none" onchange={onKbFilePick} />
+                    <label for="kb-file-input" class="pill" style="cursor:pointer">选择文件</label>
+                    {#if docFileMeta}<span class="muted" style="font-size:12px">来自文件：{docFileMeta.file_name}</span>{/if}
+                  </div>
                   <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
                     <Button type="button" onclick={addKnowledgeDocument} disabled={kbBusy || !docName.trim() || !docContent.trim()}>{kbBusy ? '索引中…' : '添加文档'}</Button>
                     {#if kbMsg}<span class="muted" style="font-size:12px">{kbMsg}</span>{/if}
                   </div>
+                  <div class="muted" style="font-size:12px">支持直接粘贴文本，或选择 .md/.txt/.html/.json/.csv 等文本文件；HTML 会自动提取正文与标题/名称（不执行脚本、不索引 CSS）</div>
                 </div>
                 <div class="kb-doc-list">
                   {#each kbDocs as d (d.id)}
