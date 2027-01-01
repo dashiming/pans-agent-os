@@ -395,6 +395,10 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("worker claim fencing schema")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0022_knowledge_base.sql"))
+        .execute(&pool)
+        .await
+        .context("knowledge base schema")?;
     let local_label = crate::models::local_machine_label(&cfg);
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = '' OR host = $2")
         .bind(&local_label)
@@ -544,6 +548,13 @@ async fn main() -> anyhow::Result<()> {
         .route("/memories/recall", get(api::memories_recall))
         .route("/memories/search", get(api::search_memories))
         .route("/knowledge", get(api::list_knowledge).post(api::create_knowledge))
+        .route("/knowledge/bases", get(api::list_knowledge_bases).post(api::create_knowledge_base))
+        .route("/knowledge/bases/{id}", patch(api::patch_knowledge_base).delete(api::delete_knowledge_base))
+        .route("/knowledge/bases/{id}/documents", get(api::list_knowledge_documents).post(api::create_knowledge_document))
+        .route("/knowledge/documents/{id}", delete(api::delete_knowledge_document))
+        .route("/knowledge/documents/{id}/segments", get(api::list_knowledge_segments))
+        .route("/knowledge/segments/{id}", delete(api::delete_knowledge_segment))
+        .route("/knowledge/retrieval", post(api::retrieve_knowledge))
         .route("/knowledge/{id}", delete(api::delete_knowledge))
         .route("/artifacts", get(api::list_artifacts))
         .route("/stats", get(api::stats))
