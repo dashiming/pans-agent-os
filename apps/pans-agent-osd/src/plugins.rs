@@ -14,6 +14,7 @@ pub struct PluginManager {
     nanochat: Arc<Mutex<NanochatCache>>,
     autoresearch: Arc<Mutex<NanochatCache>>,
     pi_web: Arc<Mutex<NanochatCache>>,
+    pi_web_process: Arc<Mutex<Option<tokio::process::Child>>>,
 }
 
 #[derive(Clone, Default)]
@@ -40,6 +41,7 @@ impl PluginManager {
             nanochat: Arc::new(Mutex::new(NanochatCache::default())),
             autoresearch: Arc::new(Mutex::new(NanochatCache::default())),
             pi_web: Arc::new(Mutex::new(NanochatCache::default())),
+            pi_web_process: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -248,6 +250,161 @@ fn pi_web_dir(state: &AppState) -> PathBuf {
 
 async fn pi_web_latest(_state: &AppState) -> anyhow::Result<(String, Option<String>)> {
     git_remote_head("https://github.com/agegr/pi-web.git", "main").await
+}
+
+fn pi_web_port() -> u16 {
+    std::env::var("PI_WEB_PORT")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(30141)
+}
+
+fn pi_web_url() -> String {
+    format!("http://127.0.0.1:{}", pi_web_port())
+}
+
+async fn pi_web_port_open() -> bool {
+    tokio::net::TcpStream::connect(("127.0.0.1", pi_web_port())).await.is_ok()
+}
+
+/// Running = something serving our port. Prefer that over the managed-child
+/// handle: the UI may have been started outside Pans, and a crashed launcher
+/// must not report a stale pid as running.
+async fn pi_web_running() -> bool {
+    pi_web_port_open().await
+}
+
+async fn tail_file(path: &Path, max_bytes: usize) -> String {
+    let text = match std::fs::read(path) {
+        Ok(b) => String::from_utf8_lossy(&b).to_string(),
+        Err(_) => return "(no log)".to_string(),
+    };
+    let mut start = text.len().saturating_sub(max_bytes);
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_string()
+}
+
+pub async fn pi_web_start(state: &AppState) -> anyhow::Result<Value> {
+    let dir = pi_web_dir(state);
+    let has_bin = dir.join("package.json").is_file() && dir.join("bin").join("pi-web.js").is_file();
+    let built = dir.join("node_modules").is_dir() && dir.join(".next").is_dir();
+    if !has_bin || !built {
+        bail!("pi-web 未安装依赖或未构建，请在源码目录运行 npm install && npm run build");
+    }
+    let url = pi_web_url();
+    if pi_web_running().await {
+        return Ok(json!({
+            "started": false,
+            "running": true,
+            "url": url,
+            "message": "Pi Web 已在运行",
+        }));
+    }
+    let log_path = dir.join("pi-web.log");
+    let log = std::fs::File::create(&log_path)
+        .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", log_path.display()))?;
+    let mut cmd = tokio::process::Command::new("node");
+    cmd.arg("bin/pi-web.js")
+        .arg("--no-open")
+        .current_dir(&dir)
+        .env("PI_WEB_NO_OPEN", "1")
+        .env("PI_WEB_SKIP_VERSION_CHECK", "1")
+        .env("PORT", pi_web_port().to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log.try_clone()?))
+        .stderr(std::process::Stdio::from(log))
+        .kill_on_drop(true);
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    {
+        let mut slot = state.plugins.pi_web_process.lock().await;
+        *slot = Some(child);
+    }
+    // pi-web exits when its IPC channel to the launcher closes (SIGKILL
+    // included), so kill_on_drop plus this wait covers the server lifecycle.
+    let mut ready = pi_web_running().await;
+    for _ in 0..200 {
+        if ready { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let exited = {
+            let mut slot = state.plugins.pi_web_process.lock().await;
+            match slot.as_mut() {
+                Some(c) => c.try_wait().ok().flatten().is_some(),
+                None => true,
+            }
+        };
+        if exited {
+            let tail = tail_file(&log_path, 2000).await;
+            *state.plugins.pi_web_process.lock().await = None;
+            bail!("pi-web 启动失败，日志末尾：\n{tail}");
+        }
+        ready = pi_web_running().await;
+    }
+    if !ready {
+        if let Some(mut child) = state.plugins.pi_web_process.lock().await.take() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+        let tail = tail_file(&log_path, 2000).await;
+        bail!("pi-web 启动超时（20s 未监听端口 {}），日志末尾：\n{tail}", pi_web_port());
+    }
+    Ok(json!({
+        "started": true,
+        "running": true,
+        "url": url,
+        "pid": pid,
+        "message": format!("Pi Web 已启动：{url}"),
+    }))
+}
+
+pub async fn pi_web_stop(state: &AppState) -> anyhow::Result<Value> {
+    let dir = pi_web_dir(state);
+    let url = pi_web_url();
+    if let Some(mut child) = {
+        let mut slot = state.plugins.pi_web_process.lock().await;
+        slot.take()
+    } {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+    for _ in 0..80 {
+        if !pi_web_port_open().await {
+            return Ok(json!({
+                "stopped": true,
+                "running": false,
+                "url": url,
+                "message": "Pi Web 已停止",
+            }));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    // Port still serving: the server was started outside Pans (no managed
+    // child). Ask its own CLI to stop it via the run record.
+    if dir.join("bin").join("pi-web.js").is_file() {
+        let _ = tokio::process::Command::new("node")
+            .arg("bin/pi-web.js")
+            .args(["stop", "--port", &pi_web_port().to_string()])
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await;
+        for _ in 0..80 {
+            if !pi_web_port_open().await {
+                return Ok(json!({
+                    "stopped": true,
+                    "running": false,
+                    "url": url,
+                    "message": "Pi Web 已停止（外部进程）",
+                }));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+    bail!("Pi Web 仍在 {url} 上运行，无法停止");
 }
 
 async fn git_harness_update(label: &str, dir: &Path, repo_url: &str, branch: &str, force: bool) -> anyhow::Result<Value> {
@@ -459,6 +616,7 @@ pub async fn status(state: &AppState, id: &str) -> anyhow::Result<Value> {
             let commit = if installed { git_head_short(&dir).await } else { None };
             let commit_date = if installed { git_head_date(&dir).await } else { None };
             let node_modules = dir.join("node_modules").is_dir();
+            let running = pi_web_running().await;
             let cache = state.plugins.pi_web.lock().await;
             let latest = cache.latest_commit.clone();
             let latest_at = cache.latest_commit_at.clone();
@@ -481,6 +639,8 @@ pub async fn status(state: &AppState, id: &str) -> anyhow::Result<Value> {
                 "checked_at": checked_at,
                 "last_error": last_error,
                 "update_available": update_available,
+                "running": running,
+                "url": pi_web_url(),
             });
         }
         // Registered repos (GitBest or hand-registered slugs) are
@@ -957,6 +1117,28 @@ mod tests {
         let caps = m["capabilities"].as_array().unwrap();
         assert!(caps.iter().any(|c| c == "source-management"));
         assert!(caps.iter().any(|c| c == "web-ui"));
+    }
+
+    #[test]
+    fn pi_web_port_env_override_and_default() {
+        // Mutating process env in a parallel test would race, so pin this to
+        // one thread; the value read must match what we just set.
+        use std::sync::{Mutex, OnceLock};
+        static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let _guard = ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+        let saved = std::env::var("PI_WEB_PORT").ok();
+        std::env::remove_var("PI_WEB_PORT");
+        assert_eq!(pi_web_port(), 30141);
+        assert_eq!(pi_web_url(), "http://127.0.0.1:30141");
+        std::env::set_var("PI_WEB_PORT", "39999");
+        assert_eq!(pi_web_port(), 39999);
+        assert_eq!(pi_web_url(), "http://127.0.0.1:39999");
+        std::env::set_var("PI_WEB_PORT", "not-a-port");
+        assert_eq!(pi_web_port(), 30141);
+        match saved {
+            Some(v) => std::env::set_var("PI_WEB_PORT", v),
+            None => std::env::remove_var("PI_WEB_PORT"),
+        }
     }
 
     #[test]

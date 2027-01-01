@@ -518,6 +518,24 @@
     } catch (e) { setPluginMsg(id, e.message); alert(e.message); }
     finally { pluginBusy = false; }
   }
+  async function startPiWeb() {
+    pluginBusy = true; setPluginMsg('pi-web', '启动中…');
+    try {
+      const r = await api('/plugins/pi-web/start', { method: 'POST', body: '{}' });
+      setPluginMsg('pi-web', r.message || 'Pi Web 已启动');
+      await loadPlugins();
+    } catch (e) { setPluginMsg('pi-web', e.message); alert(e.message); }
+    finally { pluginBusy = false; }
+  }
+  async function stopPiWeb() {
+    pluginBusy = true; setPluginMsg('pi-web', '停止中…');
+    try {
+      const r = await api('/plugins/pi-web/stop', { method: 'POST', body: '{}' });
+      setPluginMsg('pi-web', r.message || 'Pi Web 已停止');
+      await loadPlugins();
+    } catch (e) { setPluginMsg('pi-web', e.message); alert(e.message); }
+    finally { pluginBusy = false; }
+  }
   async function togglePlugin(id, enabled) {
     try {
       await api(`/plugins/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
@@ -2453,7 +2471,7 @@
           <section class="chart-card">
             <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
               <h2>Pi Web <span class="muted map-sub">· Pi coding agent Web UI</span></h2>
-              <span class="pill {piWebEntry?.enabled === false ? 'status-error' : (piWeb?.installed ? (piWeb?.update_available ? 'status-working' : 'status-idle') : 'status-error')}">{piWebEntry?.enabled === false ? '已停用' : piWeb?.installed ? (piWeb?.update_available ? '可更新' : '已就绪') : '未安装'}</span>
+              <span class="pill {piWeb?.running ? 'status-idle' : (piWebEntry?.enabled === false ? 'status-error' : (piWeb?.installed ? (piWeb?.update_available ? 'status-working' : 'status-idle') : 'status-error'))}">{piWeb?.running ? '运行中' : piWebEntry?.enabled === false ? '已停用' : piWeb?.installed ? (piWeb?.update_available ? '可更新' : '已就绪') : '未安装'}</span>
             </div>
             <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">
               <Gauge percent={piWebRingPct} color={piWebColor} size={92} text={piWeb?.commit ? String(piWeb.commit).slice(0, 7) : 'N/A'} sub="源码 commit" />
@@ -2467,13 +2485,24 @@
                 <div class="muted" style="font-size:12px;margin-top:6px;word-break:break-all">源码目录：{piWeb?.dir || '—'} · node_modules：{piWeb?.node_modules ? '已安装' : '未安装'}{#if piWeb?.checked_at} · 检查于 {fmtClock(Date.parse(piWeb.checked_at))}{/if}</div>
                 {#if piWeb?.last_error}<div class="muted" style="font-size:12px;color:#f45a52">· {piWeb.last_error}</div>{/if}
                 {#if pluginMsg['pi-web']}<div class="muted" style="font-size:12px;color:#56e3c2">· {pluginMsg['pi-web']}</div>{/if}
-                <div class="muted" style="font-size:12px;margin-top:4px">当前只做源码管理与版本检查；Web UI 运行接口后续接入。</div>
+                <div class="muted" style="font-size:12px;margin-top:4px">
+                  {#if piWeb?.running}
+                    运行地址：<a href={piWeb?.url || ''} target="_blank" rel="noopener" style="color:#57a1f9">{piWeb?.url || ''}</a>
+                  {:else if piWeb?.installed}
+                    Web UI 未运行 · 端口 {piWeb?.url ? piWeb.url.split(':').pop() : '30141'}，点「启动 UI」运行
+                  {:else}
+                    源码未安装；安装后需在源码目录 npm install &amp;&amp; npm run build 才能启动
+                  {/if}
+                </div>
               </div>
             </div>
             <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
               <button class="ghost mini" onclick={() => checkPlugin('pi-web')} disabled={pluginBusy}>检查更新</button>
               <button class="mini" onclick={() => updatePlugin('pi-web')} disabled={pluginBusy}>{piWeb?.installed ? '同步源码' : '安装源码'}</button>
               <button class="ghost mini" onclick={() => togglePlugin('pi-web', piWebEntry?.enabled === false)} disabled={pluginBusy}>{piWebEntry?.enabled === false ? '启用' : '停用'}</button>
+              <button class="mini" onclick={startPiWeb} disabled={pluginBusy || !piWeb?.installed || piWeb?.running}>启动 UI</button>
+              <button class="ghost mini" onclick={stopPiWeb} disabled={pluginBusy || !piWeb?.running}>停止 UI</button>
+              {#if piWeb?.running}<a class="ghost mini" href={piWeb?.url || ''} target="_blank" rel="noopener">打开 Pi Web</a>{/if}
             </div>
           </section>
         </div>

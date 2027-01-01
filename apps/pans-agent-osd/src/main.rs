@@ -558,6 +558,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/plugins/{id}", get(api::get_plugin).patch(api::patch_plugin))
         .route("/plugins/{id}/check", post(api::check_plugin))
         .route("/plugins/{id}/update", post(api::update_plugin))
+        .route("/plugins/pi-web/start", post(api::start_pi_web))
+        .route("/plugins/pi-web/stop", post(api::stop_pi_web))
         .route("/plugins", post(api::create_plugin))
         .route("/gitbest/refresh", post(api::gitbest_refresh))
         .route("/hosts/memory", get(api::host_memory))
