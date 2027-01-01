@@ -4,12 +4,12 @@
 
 **v0.1.0** · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)
 
-Single-process Rust kernel that manages tasks, agents, tool policy, approvals, memory, and audit.
-Agents are untrusted executors: everything they do to files, code, memory, or the host goes through
-the kernel's MCP tool gateway (10 tools, allow / require-approval / deny policy) and is recorded in
-PostgreSQL. Ships with a SvelteKit console (chat dialog + control room), a Hermes adapter, a Pi
-adapter, a native Echo test agent, and a CPU embedding service (Qwen3-Embedding-0.6B) for semantic
-memory search on pgvector.
+Local-first Rust control plane for running untrusted AI agents safely: task execution runs in an
+isolated, lease-backed worker process, and every shell/file/memory action goes through the
+kernel's audited MCP tool gateway with approval policy and PostgreSQL audit trails. The kernel
+also manages agents, tool policy, memory, and a SvelteKit console (chat dialog + control room),
+with Hermes, Pi, and native Echo adapters plus a CPU embedding service (Qwen3-Embedding-0.6B)
+for semantic memory search on pgvector.
 
 Full design (access-control whitelists, MCP permission matrix, chat mechanism, data model, adapters,
 embedding): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
