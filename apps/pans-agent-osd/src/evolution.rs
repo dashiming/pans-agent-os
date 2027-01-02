@@ -1943,11 +1943,33 @@ mod db {
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
+    /// Refuses to run DB integration tests against the production database.
+    /// Parses the target dbname out of a postgres URL
+    /// (postgres://user:pass@host[:port]/dbname?opts) and returns true if it
+    /// matches the production DB name.
+    fn prod_db_guard(url: &str) -> bool {
+        let after_scheme = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+        let after_auth = after_scheme.rsplit_once('@').map(|(_, r)| r).unwrap_or(after_scheme);
+        let dbname = after_auth
+            .split_once('/')
+            .map(|(_, r)| r)
+            .unwrap_or("")
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("");
+        dbname == "pans_agent_os"
+    }
+
     fn test_url() -> Option<String> {
-        std::env::var("PANS_TEST_DATABASE_URL")
+        let url = std::env::var("PANS_TEST_DATABASE_URL")
             .ok()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty())?;
+        if prod_db_guard(&url) {
+            eprintln!("PANS_TEST_DATABASE_URL 指向生产库 pans_agent_os —— 拒绝运行 DB 集成测试（会污染生产）。请用独立测试库（如 pans_agent_os_test）或干脆不设这个变量。");
+            return None;
+        }
+        Some(url)
     }
 
     /// Shared test DB role: created + granted once per database, keyed by a
