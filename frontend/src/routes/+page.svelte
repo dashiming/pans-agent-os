@@ -11,6 +11,8 @@
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
   import * as Sheet from '$lib/components/ui/sheet/index.js';
   import * as Table from '$lib/components/ui/table/index.js';
+  import { confirmDialog } from '$lib/stores/confirm.svelte.js';
+  import { toast } from '$lib/stores/toast.svelte.js';
   import Bars from '$lib/components/charts/Bars.svelte';
   import Donut from '$lib/components/charts/Donut.svelte';
   import Gauge from '$lib/components/charts/Gauge.svelte';
@@ -212,6 +214,11 @@
   let magpieOk = $derived(!!magpie?.online && !magpie?.update_available);
   let magpieColor = $derived(!magpie?.online ? chartStatusColors().danger : magpie?.update_available ? chartStatusColors().warning : chartStatusColors().success);
   let magpieRingPct = $derived(magpieOk ? 100 : magpie?.online ? 72 : 22);
+  let obscuraEntry = $derived((plugins?.plugins || []).find((p) => p.id === 'obscura') || null);
+  let obscura = $derived(obscuraEntry?.plugin || null);
+  let obscuraOk = $derived(!!obscura?.installed && !obscura?.update_available);
+  let obscuraColor = $derived(!obscura?.installed ? chartStatusColors().danger : obscura?.update_available ? chartStatusColors().warning : chartStatusColors().success);
+  let obscuraRingPct = $derived(obscuraOk ? 100 : obscura?.installed ? 72 : 22);
   const APPROVAL_C = 2 * Math.PI * 38;
 
   let timer = null;
@@ -488,7 +495,7 @@
       await api(`/plugins/${id}/check`, { method: 'POST', body: '{}' });
       setPluginMsg(id, '已检查最新');
       await loadPlugins();
-    } catch (e) { setPluginMsg(id, e.message); alert(e.message); }
+    } catch (e) { setPluginMsg(id, e.message); toast(e.message, 'error'); }
     finally { pluginBusy = false; }
   }
   async function updatePlugin(id) {
@@ -497,14 +504,14 @@
       const r = await api(`/plugins/${id}/update`, { method: 'POST', body: JSON.stringify({}) });
       setPluginMsg(id, r.updated ? `已升级：${r.from_version || '?'} → ${r.to_version}` : (r.message || '已是最新版本'));
       await loadPlugins();
-    } catch (e) { setPluginMsg(id, e.message); alert(e.message); }
+    } catch (e) { setPluginMsg(id, e.message); toast(e.message, 'error'); }
     finally { pluginBusy = false; }
   }
   async function togglePlugin(id, enabled) {
     try {
       await api(`/plugins/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
       await loadPlugins();
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
   }
 
   async function loadModels() {
@@ -524,14 +531,14 @@
       const ep = await api('/models/endpoints', { method: 'POST', body: JSON.stringify({ base_url: magpie.url, name: 'Magpie 网关' }) });
       await Promise.all([loadModels(), loadAgents()]);
       return ep;
-    } catch (e) { alert(e.message); return null; }
+    } catch (e) { toast(e.message, 'error'); return null; }
   }
   async function assignPiMagpie() {
     const existing = magpieEndpoint();
     const ep = existing || await addMagpieEndpoint();
-    if (!ep?.id) { alert('未找到 Magpie 端点'); return; }
+    if (!ep?.id) { toast('未找到 Magpie 端点', 'error'); return; }
     const model = (ep.models && ep.models[0] && ep.models[0].id) || (magpie?.models && magpie.models[0] && magpie.models[0].id);
-    if (!model) { alert('Magpie 没有可用模型'); return; }
+    if (!model) { toast('Magpie 没有可用模型', 'error'); return; }
     await assignModel('pi', ep.id + '|' + model);
   }
   function fmtCtx(n) {
@@ -554,14 +561,14 @@
     try {
       modelsEndpoints = await api('/models/scan', { method: 'POST', body: '{}' });
       await Promise.all([loadAgents(), loadStats()]);
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
     finally { modelsScanning = false; }
   }
   async function refreshModels() {
     try {
       modelsEndpoints = await api('/models/refresh', { method: 'POST', body: '{}' });
       await loadAgents();
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
   }
   async function addModelEndpoint() {
     if (!newModelUrl.trim()) return;
@@ -569,14 +576,16 @@
       await api('/models/endpoints', { method: 'POST', body: JSON.stringify({ base_url: newModelUrl.trim(), name: newModelName.trim(), api_key: newModelKey }) });
       newModelUrl = ''; newModelName = ''; newModelKey = '';
       await Promise.all([loadModels(), loadAgents()]);
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
   }
   async function deleteModelEndpoint(id) {
-    if (!confirm('移除该模型端点？')) return;
+    const ok = await confirmDialog({ title: '移除该模型端点？', destructive: true });
+    if (!ok) return;
     try {
       await api('/models/endpoints/' + id, { method: 'DELETE' });
       await Promise.all([loadModels(), loadAgents()]);
-    } catch (e) { alert(e.message); }
+      toast('已移除模型端点', 'success');
+    } catch (e) { toast(e.message, 'error'); }
   }
   async function editEndpoint(ep) {
     const machine = window.prompt('机器名称（如 DGX Spark / Mac M5）', ep.machine || '');
@@ -586,7 +595,7 @@
     try {
       await api('/models/endpoints/' + ep.id, { method: 'PATCH', body: JSON.stringify({ machine: machine.trim(), name: name.trim() }) });
       await loadModels();
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
   }
 
   async function assignModel(agentId, value) {
@@ -595,7 +604,7 @@
     try {
       await api('/agents/' + agentId + '/model', { method: 'POST', body: JSON.stringify({ endpoint_id: ep || null, model }) });
       await Promise.all([loadModels(), loadAgents()]);
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
   }
 
   function fmtTime(iso) {
@@ -662,7 +671,7 @@
       await loadChat(true);
       await loadSessions();
     } catch (e) {
-      alert(e.message);
+      toast(e.message, 'error');
     } finally {
       retrying = false;
     }
@@ -682,7 +691,7 @@
     try {
       await api('/sessions/' + encodeURIComponent(s.session_id), { method: 'PATCH', body: JSON.stringify({ title }) });
       await loadSessions();
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
   }
   function sessionTitle(s) {
     const t = (s.title || '').replace(/\s+/g, ' ').trim();
@@ -745,7 +754,8 @@
   }
   async function deleteConversation(s) {
     if (!s?.session_id) return;
-    if (!confirm('删除这个对话及其全部消息？')) return;
+    const ok = await confirmDialog({ title: '删除这个对话及其全部消息？', destructive: true });
+    if (!ok) return;
     try {
       const r = await api('/sessions/' + encodeURIComponent(s.session_id), { method: 'DELETE' });
       await loadSessions();
@@ -766,7 +776,8 @@
       }
       await loadStats();
       if (r && r.deleted === 0) await loadSessions();
-    } catch (e) { alert(e.message); }
+      toast('已删除对话', 'success');
+    } catch (e) { toast(e.message, 'error'); }
   }
   function nearBottom() {
     if (chatViewport?.isAtBottom) return chatViewport.isAtBottom();
@@ -1124,7 +1135,7 @@
     try {
       await api('/agents/' + id, { method: 'PATCH', body: JSON.stringify({ enabled }) });
       await loadAgents();
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
   }
 
   function startEditAgent(a) {
@@ -1338,15 +1349,17 @@
       editingAgent = null;
       mapPanelOpen = null;
       await Promise.all([loadAgents(), loadLinks(), loadModels()]);
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
   }
   async function deleteAgent(id) {
-    if (!confirm('删除 Agent ' + id + '？')) return;
+    const ok = await confirmDialog({ title: '删除 Agent ' + id + '？', destructive: true });
+    if (!ok) return;
     try {
       await api('/agents/' + id, { method: 'DELETE' });
       if (editingAgent === id) editingAgent = null;
       await Promise.all([loadAgents(), loadLinks(), loadModels()]);
-    } catch (e) { alert(e.message); }
+      toast('已删除 Agent', 'success');
+    } catch (e) { toast(e.message, 'error'); }
   }
 
   async function sendChat() {
@@ -1375,7 +1388,7 @@
       await api('/tasks/' + t.id + '/cancel', { method: 'POST', body: '{}' });
       await loadChat(true);
     } catch (e) {
-      alert(e.message);
+      toast(e.message, 'error');
     } finally {
       stopping = false;
     }
@@ -1412,7 +1425,7 @@
 
   async function dispatchTo(a) {
     if (!a.enabled) {
-      alert('该 Agent 已停用，请先在「智能体」中启用');
+      toast('该 Agent 已停用，请先在「智能体」中启用', 'info');
       return;
     }
     setChatAgent(a.id);
@@ -1428,7 +1441,7 @@
       await api('/links', { method: 'POST', body: JSON.stringify({ from_agent: from, to_agent: to, label }) });
       await loadLinks();
       await loadStats();
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
   }
 
   async function loadApprovals() {
@@ -1442,7 +1455,7 @@
     try {
       await api('/approvals/' + id + '/decide', { method: 'POST', body: JSON.stringify({ choice }) });
       await Promise.all([loadApprovals(), loadTasks(), loadStats(), loadArtifacts()]);
-    } catch (e) { alert(e.message); } finally { decidingApprovalId = ''; }
+    } catch (e) { toast(e.message, 'error'); } finally { decidingApprovalId = ''; }
   }
 
   async function loadTasks() {
@@ -1479,7 +1492,7 @@
       await loadStats();
       await loadMined();
       if (memQuery.trim()) await searchMemories();
-    } catch (e) { alert(e.message); }
+    } catch (e) { toast(e.message, 'error'); }
     finally { mineBusy = false; }
   }
 
@@ -2352,6 +2365,31 @@
                 <button class="ghost mini" onclick={addMagpieEndpoint}>加入模型列表</button>
                 <button class="ghost mini" onclick={assignPiMagpie}>pi 切到 Magpie</button>
               {/if}
+            </div>
+          </section>
+          <section class="chart-card">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <h2>Obscura <span class="muted map-sub">· 无头浏览器引擎（Agent 网页渲染）</span></h2>
+              <span class="pill {obscuraEntry?.enabled === false ? 'status-error' : (obscura?.cdp_online ? 'status-idle' : 'status-error')}">{obscuraEntry?.enabled === false ? '已停用' : obscura?.cdp_online ? 'CDP 在线' : 'CDP 离线'}</span>
+            </div>
+            <div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">
+              <Gauge percent={obscuraRingPct} color={obscuraColor} size={92} text={obscura?.version || 'N/A'} sub="引擎版本" />
+              <div style="flex:1;min-width:220px">
+                <div class="chart-legend">
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[0]}"></span><span class="legend-label">类型</span><span class="legend-val">{obscuraEntry?.manifest?.kind || 'headless-browser'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[1]}"></span><span class="legend-label">上游</span><span class="legend-val">{obscuraEntry?.manifest?.upstream || 'h4ckf0r0day/obscura'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{CHART_COLORS[2]}"></span><span class="legend-label">最新版本</span><span class="legend-val">{obscura?.latest_version || '—'}</span></div>
+                  <div class="legend-row"><span class="legend-dot" style="background:{obscuraColor}"></span><span class="legend-label">状态</span><span class="legend-val">{obscura?.update_available ? '可更新' : obscura?.installed ? '正常' : '未安装'}</span></div>
+                </div>
+                <div class="muted" style="font-size:12px;margin-top:6px;word-break:break-all">引擎：{obscura?.bin || 'obscura'} · CDP：{obscura?.cdp_url || '—'}{#if obscura?.checked_at} · 检查于 {fmtClock(Date.parse(obscura.checked_at))}{/if}</div>
+                {#if obscura?.last_error}<div class="muted" style="font-size:12px;color:#f45a52">· {obscura.last_error}</div>{/if}
+                {#if pluginMsg.obscura}<div class="muted" style="font-size:12px;color:#56e3c2">· {pluginMsg.obscura}</div>{/if}
+              </div>
+            </div>
+            <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+              <button class="ghost mini" onclick={() => checkPlugin('obscura')} disabled={pluginBusy}>检查更新</button>
+              <button class="mini" onclick={() => updatePlugin('obscura')} disabled={pluginBusy}>升级引擎</button>
+              <button class="ghost mini" onclick={() => togglePlugin('obscura', obscuraEntry?.enabled === false)} disabled={pluginBusy}>{obscuraEntry?.enabled === false ? '启用' : '停用'}</button>
             </div>
           </section>
         </div>
