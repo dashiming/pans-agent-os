@@ -4,6 +4,9 @@
 use crate::state::AppState;
 use serde_json::json;
 
+/// Cosine similarity above which a mined memory is treated as a duplicate.
+const DEDUP_SIM: f32 = 0.9;
+
 const STOP: &[&str] = &[
     "the", "and", "for", "that", "this", "with", "have", "from", "been", "was", "are", "not", "you",
     "your", "can", "will", "one", "all", "our", "out", "about", "into", "then", "them", "their",
@@ -77,9 +80,14 @@ pub async fn mine_once(state: &AppState) -> anyhow::Result<usize> {
         for it in items {
             let mtype = it.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let content = it.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            if !matches!(mtype, "preference" | "habit" | "key_info") || content.trim().is_empty() {
+            if !matches!(
+                mtype,
+                "preference" | "habit" | "key_info" | "decision" | "constraint" | "fact"
+            ) || content.trim().is_empty()
+            {
                 continue;
             }
+            // --- dedup: exact match, then embedding cosine similarity > 0.9 ---
             let dup: i64 = sqlx::query_scalar("SELECT count(*) FROM pans_memories WHERE mined = true AND content = $1")
                 .bind(content)
                 .fetch_one(&state.pool)
@@ -87,8 +95,62 @@ pub async fn mine_once(state: &AppState) -> anyhow::Result<usize> {
             if dup > 0 {
                 continue;
             }
-            let metadata = json!({"mined": true, "agent": agent, "sources": sources, "mined_at": chrono_now()});
-            crate::ingest::insert_memory_src(state, content, mtype, &metadata, None, Some(&agent), None, 0, true).await?;
+            if let Some(vec) = crate::api::embed_text(content).await {
+                let vec_val = pgvector::Vector::from(vec);
+                let near: Option<(uuid::Uuid, f32)> = sqlx::query_as(
+                    "SELECT id, 1 - (embedding <=> $1::vector) AS sim FROM pans_memories \
+                     WHERE embedding IS NOT NULL AND mined = true ORDER BY embedding <=> $1::vector LIMIT 1",
+                )
+                .bind(&vec_val)
+                .fetch_optional(&state.pool)
+                .await?;
+                if let Some((_near_id, sim)) = near {
+                    if sim >= DEDUP_SIM {
+                        tracing::debug!("mine: skip dup ({sim:.2}) {content}");
+                        continue;
+                    }
+                }
+            }
+            let entities: Vec<String> = it
+                .get("entities")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| s.len() >= 2 && s.chars().count() <= 32)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let confidence = it.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.6);
+            let metadata = json!({
+                "mined": true, "agent": agent, "sources": sources,
+                "mined_at": chrono_now(), "confidence": confidence, "entities": entities,
+            });
+            let (id, _embedded) =
+                crate::ingest::insert_memory_src(state, content, mtype, &metadata, None, Some(&agent), None, 0, true).await?;
+            // --- entity linking: connect this memory to existing memories sharing an entity ---
+            for ent in &entities {
+                let related: Vec<(uuid::Uuid,)> = sqlx::query_as(
+                    "SELECT id FROM pans_memories \
+                     WHERE id <> $1 AND metadata->'entities' ? $2 LIMIT 5",
+                )
+                .bind(id)
+                .bind(ent)
+                .fetch_all(&state.pool)
+                .await?;
+                for (rid,) in related {
+                    let _ = sqlx::query(
+                        "INSERT INTO pans_memory_links (id, src_id, dst_id, relation, weight) \
+                         VALUES (gen_random_uuid(), $1, $2, 'entity', 0.7) \
+                         ON CONFLICT (src_id, dst_id, relation) DO NOTHING",
+                    )
+                    .bind(id)
+                    .bind(rid)
+                    .execute(&state.pool)
+                    .await;
+                }
+            }
             inserted += 1;
         }
     }
@@ -125,7 +187,7 @@ async fn llm_mine(state: &AppState, corpus: &str) -> anyhow::Result<Vec<serde_js
         "temperature": 0.2,
         "max_tokens": 800,
         "messages": [
-            {"role": "system", "content": "你是记忆挖掘器。从对话摘录中提取用户偏好(preference)、习惯(habit)、关键信息(key_info)。只输出 JSON 数组 [{\"type\":...,\"content\":...,\"confidence\":...}]，content 用中文一句话。没有就输出 []。"},
+            {"role": "system", "content": "你是记忆挖掘器。从对话摘录中提取值得长期记忆的事实，分类为 preference(偏好)/habit(习惯)/decision(决策)/constraint(约束)/fact(事实)/key_info(关键信息)。只输出 JSON 数组，元素形 {\"type\":...,\"content\":...,\"confidence\":0-1,\"entities\":[\"实体名\"]}，content 用中文一句话，entities 是该事实涉及的主体(人/项目/系统/概念)，最多 3 个。没有就输出 []。"},
             {"role": "user", "content": corpus},
         ],
     });

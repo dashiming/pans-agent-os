@@ -11,6 +11,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub herdr: crate::herdr::HerdrCore,
     pub plugins: crate::plugins::PluginManager,
+    pub obscura: crate::obscura::Obscura,
     pub host_monitor: crate::hosts::HostMonitor,
     /// Evolution PR listing + creation client; Some when GITHUB_TOKEN and
     /// EVOLUTION_GITHUB_REPO are both set. Built once in main and shared with

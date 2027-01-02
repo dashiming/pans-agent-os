@@ -2046,6 +2046,11 @@ mod db {
             pool,
             http: reqwest::Client::new(),
             herdr: crate::herdr::HerdrCore::new("/nonexistent/herdr-core".into()),
+            obscura: crate::obscura::Obscura::new(
+                "/nonexistent/obscura".into(),
+                "http://127.0.0.1:9222".into(),
+                false,
+            ),
             plugins: crate::plugins::PluginManager::new(),
             host_monitor: crate::hosts::HostMonitor::new("test-node".into(), vec![]),
             evolution: None,

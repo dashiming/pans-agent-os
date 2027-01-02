@@ -28,6 +28,7 @@ pub fn evaluate(tool: &str, args: &Value) -> Policy {
         "workspace_list" | "workspace_read" | "workspace_search" => Policy::Allow,
         "code_list" | "code_read" | "code_search" => Policy::Allow,
         "memory_search" | "memory_write" | "memory_recall" => Policy::Allow,
+        "web_fetch" | "web_screenshot" => Policy::Allow,
         "workspace_write" | "shell_exec" => {
             let _ = args;
             Policy::Allow
@@ -153,6 +154,31 @@ pub fn tools_spec() -> Value {
                 "type": "object",
                 "properties": {"command": {"type": "string"}},
                 "required": ["command"]
+            }
+        },
+        {
+            "name": "web_fetch",
+            "description": "Render a URL with the Obscura headless browser and return its text content",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "http(s) URL to render"},
+                    "dump": {"type": "string", "enum": ["text", "html", "links", "assets"], "description": "extraction mode, defaults to text"},
+                    "timeout_secs": {"type": "integer", "description": "render timeout, capped at 90"}
+                },
+                "required": ["url"]
+            }
+        },
+        {
+            "name": "web_screenshot",
+            "description": "Screenshot a URL with the Obscura headless browser and store it as a kernel artifact",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "http(s) URL to render"},
+                    "path": {"type": "string", "description": "artifact stem; a random uuid is used when omitted"}
+                },
+                "required": ["url"]
             }
         }
     ])
@@ -575,6 +601,26 @@ async fn run_allowed(state: &AppState, tool: &str, args: &Value) -> anyhow::Resu
             ws.write(&path, content.as_bytes())?;
             let hash = hex::encode(Sha256::digest(content.as_bytes()));
             Ok(json!({"path": rel, "bytes": content.len(), "sha256": hash}))
+        }
+        "web_fetch" => {
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("url is required"))?;
+            let dump = args.get("dump").and_then(|v| v.as_str()).unwrap_or("text");
+            let timeout_secs = args
+                .get("timeout_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(45);
+            state.obscura.fetch(url, dump, timeout_secs).await
+        }
+        "web_screenshot" => {
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("url is required"))?;
+            let stem = args.get("path").and_then(|v| v.as_str());
+            crate::obscura::Obscura::screenshot(state, None, url, stem).await
         }
         "shell_exec" => {
             let command = args
