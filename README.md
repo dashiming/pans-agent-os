@@ -2,7 +2,7 @@
 
 [![M8ven Verified](https://m8ven.ai/badge/mcp/dashiming/pans-agent-os?variant=verified)](https://m8ven.ai/mcp/dashiming/pans-agent-os?s=readme)
 
-**v0.1.0** · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)
+**v0.1.0** · [Architecture](docs/ARCHITECTURE.md) · [运维经验](docs/EXPERIENCE.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)
 
 Local-first Rust control plane for running untrusted AI agents safely: task execution runs in an
 isolated, lease-backed worker process, and every shell/file/memory action goes through the
@@ -111,7 +111,7 @@ frontend/           SvelteKit console (adapter-static -> frontend/dist)
 frontend/dist/      Built static console served by the kernel
 migrations/         PostgreSQL schema (8 core tables + pgvector)
 deploy/             docker-compose (PG+pgvector), systemd units, hermes/pi config
-docs/               ARCHITECTURE.md (this design)
+docs/               ARCHITECTURE.md (this design), EXPERIENCE.md (运维经验)
 config/             example environment
 ```
 
