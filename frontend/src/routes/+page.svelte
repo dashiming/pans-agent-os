@@ -11,7 +11,7 @@
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
   import * as Sheet from '$lib/components/ui/sheet/index.js';
   import * as Table from '$lib/components/ui/table/index.js';
-  import { confirmDialog } from '$lib/stores/confirm.svelte.js';
+  import { confirmDialog, promptDialog } from '$lib/stores/confirm.svelte.js';
   import { toast } from '$lib/stores/toast.svelte.js';
   import Bars from '$lib/components/charts/Bars.svelte';
   import Donut from '$lib/components/charts/Donut.svelte';
@@ -579,18 +579,16 @@
     } catch (e) { toast(e.message, 'error'); }
   }
   async function deleteModelEndpoint(id) {
-    const ok = await confirmDialog({ title: '移除该模型端点？', destructive: true });
-    if (!ok) return;
-    try {
+    await confirmDialog({ title: '移除该模型端点？', destructive: true }, async () => {
       await api('/models/endpoints/' + id, { method: 'DELETE' });
       await Promise.all([loadModels(), loadAgents()]);
       toast('已移除模型端点', 'success');
-    } catch (e) { toast(e.message, 'error'); }
+    });
   }
   async function editEndpoint(ep) {
-    const machine = window.prompt('机器名称（如 DGX Spark / Mac M5）', ep.machine || '');
+    const machine = await promptDialog('机器名称（如 DGX Spark / Mac M5）', { value: ep.machine || '' });
     if (machine === null) return;
-    const name = window.prompt('端点名称（可选）', ep.name || '');
+    const name = await promptDialog('端点名称（可选）', { value: ep.name || '' });
     if (name === null) return;
     try {
       await api('/models/endpoints/' + ep.id, { method: 'PATCH', body: JSON.stringify({ machine: machine.trim(), name: name.trim() }) });
@@ -754,9 +752,7 @@
   }
   async function deleteConversation(s) {
     if (!s?.session_id) return;
-    const ok = await confirmDialog({ title: '删除这个对话及其全部消息？', destructive: true });
-    if (!ok) return;
-    try {
+    await confirmDialog({ title: '删除这个对话及其全部消息？', destructive: true }, async () => {
       const r = await api('/sessions/' + encodeURIComponent(s.session_id), { method: 'DELETE' });
       await loadSessions();
       if (sessionId === s.session_id) {
@@ -777,7 +773,7 @@
       await loadStats();
       if (r && r.deleted === 0) await loadSessions();
       toast('已删除对话', 'success');
-    } catch (e) { toast(e.message, 'error'); }
+    });
   }
   function nearBottom() {
     if (chatViewport?.isAtBottom) return chatViewport.isAtBottom();
@@ -1352,14 +1348,12 @@
     } catch (e) { toast(e.message, 'error'); }
   }
   async function deleteAgent(id) {
-    const ok = await confirmDialog({ title: '删除 Agent ' + id + '？', destructive: true });
-    if (!ok) return;
-    try {
+    await confirmDialog({ title: '删除 Agent ' + id + '？', destructive: true }, async () => {
       await api('/agents/' + id, { method: 'DELETE' });
       if (editingAgent === id) editingAgent = null;
       await Promise.all([loadAgents(), loadLinks(), loadModels()]);
       toast('已删除 Agent', 'success');
-    } catch (e) { toast(e.message, 'error'); }
+    });
   }
 
   async function sendChat() {
