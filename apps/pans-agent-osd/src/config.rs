@@ -30,6 +30,12 @@ pub struct Config {
     pub model_scan_ports: String,
     pub magpie_url: String,
     pub magpie_bin: String,
+    /// Obscura headless-browser engine binary (plugin `obscura`).
+    pub obscura_bin: String,
+    /// CDP endpoint of a running `obscura serve`, for Puppeteer/Playwright clients.
+    pub obscura_cdp_url: String,
+    /// Let the engine reach loopback/RFC1918 targets (local dev servers).
+    pub obscura_allow_private_network: bool,
     pub node_name: String,
     pub host_monitors: Vec<(String, String)>,
     /// Serve the semantic memory-search leg from the half-precision mirror
@@ -113,6 +119,20 @@ impl Config {
             }),
             magpie_url: env::var("MAGPIE_URL").unwrap_or_else(|_| "http://127.0.0.1:3425".to_string()),
             magpie_bin: env::var("MAGPIE_BIN").unwrap_or_else(|_| "magpie".to_string()),
+            obscura_bin: env::var("OBSCURA_BIN")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "obscura".to_string()),
+            obscura_cdp_url: env::var("OBSCURA_CDP_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "http://127.0.0.1:9222".to_string()),
+            obscura_allow_private_network: matches!(
+                env::var("OBSCURA_ALLOW_PRIVATE_NETWORK").ok().as_deref(),
+                Some("1") | Some("on") | Some("true") | Some("yes")
+            ),
             host_monitors: parse_host_monitors(&env::var("HOST_MONITORS").unwrap_or_default()),
             memory_quantized: matches!(
                 env::var("MEMORY_QUANTIZED").ok().as_deref(),

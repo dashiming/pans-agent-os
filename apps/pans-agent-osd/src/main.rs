@@ -15,6 +15,7 @@ mod mine;
 mod plugins;
 mod mcp;
 mod models;
+mod obscura;
 mod root;
 mod scheduler;
 mod state;
@@ -258,6 +259,11 @@ fn build_worker_state(cfg: &Config, pool: sqlx::PgPool) -> anyhow::Result<AppSta
             .build()?,
         herdr: crate::herdr::HerdrCore::new(cfg.herdr_bin.clone()),
         plugins: crate::plugins::PluginManager::new(),
+        obscura: crate::obscura::Obscura::new(
+            cfg.obscura_bin.clone(),
+            cfg.obscura_cdp_url.clone(),
+            cfg.obscura_allow_private_network,
+        ),
         host_monitor: crate::hosts::HostMonitor::new(local_label, cfg.host_monitors.clone()),
         evolution: None,
     })
@@ -399,6 +405,14 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await
         .context("knowledge base schema")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0017_plugins_obscura.sql"))
+        .execute(&pool)
+        .await
+        .context("register obscura plugin")?;
+    sqlx::raw_sql(include_str!("../../../migrations/0023_memory_links.sql"))
+        .execute(&pool)
+        .await
+        .context("memory links migration")?;
     let local_label = crate::models::local_machine_label(&cfg);
     let _ = sqlx::query("UPDATE pans_agent_profiles SET host = $1 WHERE host = '' OR host = $2")
         .bind(&local_label)
@@ -427,6 +441,11 @@ async fn main() -> anyhow::Result<()> {
             .build()?,
         herdr: crate::herdr::HerdrCore::new(cfg.herdr_bin.clone()),
         plugins: crate::plugins::PluginManager::new(),
+        obscura: crate::obscura::Obscura::new(
+            cfg.obscura_bin.clone(),
+            cfg.obscura_cdp_url.clone(),
+            cfg.obscura_allow_private_network,
+        ),
         host_monitor,
         evolution: evolution.map(std::sync::Arc::new),
     };

@@ -14,6 +14,7 @@ async-trait = "0.1"
 axum = "0.8"
 cap-std = "4.0"
 chrono = { version = "0.4", features = ["serde"] }
+flate2 = "1"
 futures-util = "0.3"
 hex = "0.4"
 opentelemetry = "0.33"
@@ -42,6 +43,7 @@ aes = "0.8.4"
 cipher = "0.4"
 pgvector = { version = "0.4", features = ["sqlx"] }
 sysinfo = "0.38"  # local host memory sampling (0.39+ requires rustc 1.95; Mac toolchain is 1.94.1)
+tar = "0.4"
 
 [dev-dependencies]
 wiremock = "0.6"

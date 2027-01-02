@@ -54,6 +54,12 @@ fn default_manifest(id: &str) -> Value {
             "upstream": "herdrdev/herdr", "update_url": "https://herdr.dev/latest.json",
             "bin_env": "HERDR_BIN", "capabilities": ["agent-fleet","terminal-session","task-dispatch","core-update"]
         }),
+        "obscura" => json!({
+            "id": "obscura", "name": "Obscura", "kind": "headless-browser", "version": "0.3.0",
+            "description": "Obscura 无头浏览器引擎：为 Agent 提供网页渲染、抓取与截图能力", "source": "built-in",
+            "upstream": "h4ckf0r0day/obscura", "update_url": "https://api.github.com/repos/h4ckf0r0day/obscura/releases/latest",
+            "bin_env": "OBSCURA_BIN", "capabilities": ["web-fetch","web-screenshot","cdp-endpoint","core-update"]
+        }),
         "magpie" => json!({
             "id": "magpie", "name": "Magpie", "kind": "model-gateway", "version": "0.1.6653",
             "description": "Magpie 本地模型网关", "source": "built-in",
@@ -120,7 +126,10 @@ fn is_builtin_plugin(id: &str) -> bool {
 async fn registry_rows(state: &AppState) -> HashMap<String, Value> {
     let mut out = HashMap::new();
     let rows: Vec<(String, bool, Value, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT id, enabled, config, installed_version, last_checked_at, last_error FROM pans_plugins",
+        // last_checked_at is TIMESTAMPTZ: decode via ::text (sqlx cannot map
+        // timestamptz bytes to String directly; the failure used to sink the
+        // whole registry and hide registered plugins from the list).
+        "SELECT id, enabled, config, installed_version, last_checked_at::text, last_error FROM pans_plugins",
     )
     .fetch_all(&state.pool)
     .await
@@ -538,6 +547,13 @@ pub async fn status(state: &AppState, id: &str) -> anyhow::Result<Value> {
             }
             base["plugin"] = gateway;
         }
+        "obscura" => {
+            let mut s = state.obscura.status().await;
+            if let Some(obj) = s.as_object_mut() {
+                obj.insert("enabled".into(), json!(enabled));
+            }
+            base["plugin"] = s;
+        }
         "nanochat" => {
             let dir = nanochat_dir(state);
             let installed = dir.join("pyproject.toml").is_file()
@@ -705,6 +721,16 @@ pub async fn check(state: &AppState, id: &str) -> anyhow::Result<Value> {
                     c.last_error = Some(e.to_string());
                     drop(c);
                     let _ = sqlx::query("UPDATE pans_plugins SET last_checked_at = now(), last_error = $1 WHERE id = 'magpie'")
+                        .bind(e.to_string()).execute(&state.pool).await;
+                    return Err(e);
+                }
+            }
+        }
+        "obscura" => {
+            match state.obscura.check_update(&state.pool).await {
+                Ok(_) => {}
+                Err(e) => {
+                    let _ = sqlx::query("UPDATE pans_plugins SET last_checked_at = now(), last_error = $1 WHERE id = 'obscura'")
                         .bind(e.to_string()).execute(&state.pool).await;
                     return Err(e);
                 }
@@ -898,6 +924,7 @@ pub async fn update(state: &AppState, id: &str, force: bool) -> anyhow::Result<V
     match id {
         "herdr" => state.herdr.update(force).await,
         "magpie" => magpie_update(state, force).await,
+        "obscura" => state.obscura.update(&state.pool, force).await,
         "nanochat" => git_harness_update("nanochat", &nanochat_dir(state), "https://github.com/karpathy/nanochat.git", "master", force).await,
         "autoresearch" => git_harness_update("autoresearch", &autoresearch_dir(state), "https://github.com/karpathy/autoresearch.git", "master", force).await,
         "pi-web" => git_harness_update("pi-web", &pi_web_dir(state), "https://github.com/agegr/pi-web.git", "main", force).await,
